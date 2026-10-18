@@ -149,6 +149,56 @@ $SITE_DOMAIN {
         respond "ok" 200
     }
 
+    # >>> RELAIS JSON-RPC SOUS LE DOMAINE PRINCIPAL <<<
+    # Le 15 octobre 2026, explorer.coinbosa.com a disparu de la zone DNS : le
+    # relais public est devenu injoignable alors que le nœud repondait toujours.
+    # On publie donc le MEME relais sous le nom qui resout, aux MEMES conditions
+    # qu'a l'explorateur — POST seul, corps borne, Host pose pour geth, plafond
+    # de travail simultane. Un point d'acces qui ne depend d'aucun sous-domaine.
+    @rpc_post {
+        path /rpc
+        method POST
+    }
+    handle @rpc_post {
+        # geth sert son API JSON-RPC a la RACINE (/), pas sur /rpc : sans cette
+        # reecriture il repond 404 et le relais semble branche sans rien rendre.
+        rewrite * /
+        request_body {
+            max_size 512KB
+        }
+        reverse_proxy 127.0.0.1:8547 {
+            transport http {
+                # Memes bornes que le relais de l'explorateur : mesure sur 11 536
+                # requetes reelles, mediane 1,09 ms mais p99,9 a 2,13 s. Borner la
+                # SIMULTANEITE, pas le nombre, protege les 4 cœurs que le
+                # validateur partage avec le RPC.
+                max_conns_per_host 24
+                dial_timeout 2s
+                response_header_timeout 15s
+            }
+            # geth verifie l'en-tete Host (--http.vhosts) contre le « DNS
+            # rebinding » : c'est Caddy qui pose le Host attendu.
+            header_up Host {upstream_hostport}
+        }
+    }
+    @ws {
+        path /ws
+        header Connection *Upgrade*
+        header Upgrade    websocket
+    }
+    handle @ws {
+        rewrite * /
+        reverse_proxy 127.0.0.1:8548 {
+            header_up Host {upstream_hostport}
+        }
+    }
+    handle /ws* {
+        respond "method not allowed" 405
+    }
+    handle /rpc* {
+        respond "method not allowed" 405
+    }
+
     handle_path /whitepaper* {
         root * /var/www/coinbosa/whitepaper
         header @versionnee Cache-Control "public, max-age=31536000, immutable"

@@ -57,6 +57,15 @@ NODE_USER=coinbosa
 VAL_USER=coinbosa-val
 ETAT=/var/lib/coinbosa-monitoring/derniere-hauteur
 DOMAINE=explorer.coinbosa.com
+# Points d'acces publics au JSON-RPC, dans l'ordre d'essai. Une sonde qui
+# n'interroge qu'UN SEUL nom confond « la chaine est illisible » et « ce nom-la
+# n'existe plus » : le 16 octobre 2026 elle a ouvert « RPC public muet » parce
+# que explorer.coinbosa.com avait disparu de la zone DNS, pendant que le nœud
+# repondait normalement. On essaie donc chaque porte, et on ne declare le defaut
+# que si AUCUNE ne repond.
+RPC_PUBLICS="${COINBOSA_RPC_PUBLICS:-https://coinbosa.com/rpc https://explorer.coinbosa.com/rpc}"
+# Noms publics a surveiller : resolution DNS et certificat TLS.
+NOMS_PUBLICS="${COINBOSA_NOMS_PUBLICS:-coinbosa.com explorer.coinbosa.com}"
 DISQUE_SEUIL=85
 CERT_JOURS=21
 STAGNATION_MAX=60   # 12 blocs manques a 5 s : au-dela, la chaine est reellement arretee
@@ -95,11 +104,38 @@ alerte() {  # $1=niveau  $2=titre  $3=détail  [$4=ponctuel]
     | curl -sS --config - --max-time 10 -o /dev/null -w '%{http_code}' -X POST "$url" \
     -H "Content-Type: application/json" \
     --data "$charge" 2>/dev/null || echo 000)
+  # Les 13, 14 et 16 octobre 2026, l'ingestion Sentry a repondu 503 — une panne
+  # passagere de leur cote — et la supervision a ecrit « les alertes ne partent
+  # PAS ». C'etait FAUX : le journal et Telegram avaient recu l'alerte. Un
+  # message d'alarme inexact use la confiance aussi surement qu'un silence.
+  # Deux essais de plus, espaces, puis un constat exact.
+  local essai=1
+  while [ "$essai" -lt 3 ]; do
+    case "$code" in 200|201|202) break ;; esac
+    sleep $(( essai * 3 ))
+    code=$(printf 'header = "X-Sentry-Auth: Sentry sentry_version=7, sentry_client=coinbosa-watchdog/1.0, sentry_key=%s"\n' "$cle" \
+      | curl -sS --config - --max-time 10 -o /dev/null -w '%{http_code}' -X POST "$url" \
+      -H "Content-Type: application/json" \
+      --data "$charge" 2>/dev/null || echo 000)
+    essai=$(( essai + 1 ))
+  done
   case "$code" in
     200|201|202) ;;
     *) logger -t coinbosa-watchdog -p daemon.crit \
-         "CANAL D ALERTE HORS SERVICE — Sentry a repondu $code. Les alertes ne partent PAS." ;;
+         "SENTRY REFUSE (HTTP $code apres $essai essais) — l alerte « $titre » est bien partie dans le journal et dans Telegram, mais PAS dans Sentry." ;;
   esac
+}
+
+# Un defaut d'INFRASTRUCTURE n'a rien a faire dans le canal Telegram : celui-ci
+# est public (@Coinbosaofficial). Un enregistrement DNS manquant, une
+# surveillance devenue aveugle — cela se dit dans le journal et dans Sentry, qui
+# sont prives. La communaute n'a pas a lire nos pannes internes, et noyer un
+# canal public de messages rouges finit par rendre le canal inutile.
+# L'etat de l'incident reste suivi normalement : seule la publication est muette.
+alerte_discrete() {  # $1=niveau  $2=titre  $3=detail
+  TELEGRAM_MUET=1; export TELEGRAM_MUET
+  alerte "$1" "$2" "$3"
+  unset TELEGRAM_MUET
 }
 
 hauteur() { sudo -u "$2" "$GETH" attach --exec 'eth.blockNumber' "$1" 2>/dev/null | tr -cd '0-9'; }
@@ -231,12 +267,42 @@ pct=$(df --output=pcent / 2>/dev/null | tail -1 | tr -cd '0-9')
 [ -n "${pct:-}" ] && [ "$pct" -ge "$DISQUE_SEUIL" ] && alerte error "disque presque plein" "${pct}% utilises sur /"
 
 # --- 5. certificat TLS ------------------------------------------------------
-fin=$(echo | timeout 15 openssl s_client -connect "$DOMAINE:443" -servername "$DOMAINE" 2>/dev/null \
-      | openssl x509 -noout -enddate 2>/dev/null | cut -d= -f2)
-if [ -n "${fin:-}" ]; then
+# MESURE DU 18 OCTOBRE 2026 : ce controle ne regardait qu'explorer.coinbosa.com.
+# Ce nom ayant disparu du DNS, openssl ne se connectait plus, $fin restait vide,
+# et le « if » sautait tout le controle SANS RIEN DIRE — la surveillance du
+# certificat etait aveugle depuis le 16 octobre. Un silence pris pour un feu
+# vert : exactement la famille de panne du faux vert du 12 aout 2026. On
+# parcourt donc tous les noms publics, et « aucun nom controlable » est un
+# defaut qu'on NOMME au lieu de le taire.
+cert_controles=0
+for nom in $NOMS_PUBLICS; do
+  getent hosts "$nom" >/dev/null 2>&1 || continue
+  fin=$(echo | timeout 15 openssl s_client -connect "$nom:443" -servername "$nom" 2>/dev/null \
+        | openssl x509 -noout -enddate 2>/dev/null | cut -d= -f2)
+  [ -n "${fin:-}" ] || continue
+  cert_controles=$(( cert_controles + 1 ))
   reste=$(( ( $(date -d "$fin" +%s 2>/dev/null || echo 0) - $(date +%s) ) / 86400 ))
-  [ "$reste" -lt "$CERT_JOURS" ] 2>/dev/null && alerte error "certificat TLS expire bientot" "$reste jours restants ($DOMAINE)"
+  if [ "$reste" -lt "$CERT_JOURS" ] 2>/dev/null; then
+    alerte error "certificat TLS expire bientot" "$reste jours restants ($nom)"
+  fi
+done
+if [ "$cert_controles" = 0 ]; then
+  alerte_discrete error "surveillance TLS aveugle" \
+    "aucun nom parmi [$NOMS_PUBLICS] n'a pu etre controle — resolution DNS, ou port 443 ferme"
 fi
+
+# --- 5 bis. les noms publics resolvent-ils encore ? --------------------------
+# Rien ne regardait le DNS. Le 15 octobre 2026 la zone a ete reecrite par le
+# parking de l'hebergeur et l'enregistrement A d'explorer.coinbosa.com a
+# disparu ; cote machine tout etait vert, et la seule trace etait un « RPC
+# public muet » qu'on pouvait croire interne. Un nom public qui ne resout plus
+# est un incident a part entiere : on le dit avec ses mots.
+for nom in $NOMS_PUBLICS; do
+  if ! getent hosts "$nom" >/dev/null 2>&1; then
+    alerte_discrete error "nom public absent du DNS" \
+      "$nom ne resout plus — recreer l'enregistrement A vers l'IP publique dans la zone DNS du registraire"
+  fi
+done
 
 # --- 6. le RPC public est-il UTILISABLE par un tiers ? (sonde n6) -------------
 # Le 12 aout 2026, FilterMaps — l'index des journaux de geth — a echoue a demarrer
@@ -251,9 +317,17 @@ fi
 # nœud RPC.
 LOGS_SEUIL=8   # secondes ; un index sain repond en 1 s
 
-hex_h=$(curl -s -X POST "https://$DOMAINE/rpc" -H 'content-type: application/json' \
-  -d '{"jsonrpc":"2.0","id":1,"method":"eth_blockNumber","params":[]}' -m 20 \
-  | sed -n 's/.*"result"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')
+hex_h=""; RPC_UTILISE=""; RPC_ESSAYES=""
+for porte in $RPC_PUBLICS; do
+  RPC_ESSAYES="${RPC_ESSAYES:+$RPC_ESSAYES, }$porte"
+  hex_h=$(curl -s -X POST "$porte" -H 'content-type: application/json' \
+    -d '{"jsonrpc":"2.0","id":1,"method":"eth_blockNumber","params":[]}' -m 20 \
+    | sed -n 's/.*"result"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')
+  # Une porte qui repond suffit : un tiers peut lire la chaine. On garde LAQUELLE,
+  # car la suite de la sonde doit interroger la meme — melanger deux points
+  # d'acces ferait porter la mesure sur deux chemins differents.
+  if [ -n "${hex_h:-}" ]; then RPC_UTILISE="$porte"; break; fi
+done
 
 # --- filtre de confiance sur ce que le RPC vient de repondre -----------------
 # ACCIDENT EVITE. La valeur ci-dessus ne vient pas de nous : elle vient du
@@ -277,7 +351,7 @@ case "${hex_h:-}" in
 esac
 
 if [ -z "${hex_h:-}" ]; then
-  alerte_transitoire error "RPC public muet" "eth_blockNumber sans reponse sur https://$DOMAINE/rpc"
+  alerte_transitoire error "RPC public muet" "eth_blockNumber sans reponse sur AUCUN point d'acces public : $RPC_ESSAYES"
 elif [ "$hex_ok" = 0 ]; then
   # Voix pleine, pas alerte_transitoire : un redemarrage produit du SILENCE,
   # jamais une quantite malformee. Ce defaut-la n'a aucune excuse transitoire,
@@ -288,7 +362,7 @@ else
   t0=$(date +%s)
   # $hex_h est ici PROUVE « 0x »+hexadecimal par le filtre ci-dessus : il ne peut
   # plus contenir de guillemet, donc plus reecrire le JSON qui l'entoure.
-  rep=$(curl -s -X POST "https://$DOMAINE/rpc" -H 'content-type: application/json' \
+  rep=$(curl -s -X POST "$RPC_UTILISE" -H 'content-type: application/json' \
     -d "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"eth_getLogs\",\"params\":[{\"fromBlock\":\"$hex_h\",\"toBlock\":\"$hex_h\"}]}" \
     -m $(( LOGS_SEUIL + 4 )))
   duree=$(( $(date +%s) - t0 ))

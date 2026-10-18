@@ -63,7 +63,11 @@ ignoreip = $IGNORE
 [caddy-rpc]
 enabled  = true
 filter   = caddy-rpc
+# Deux journaux : le relais de l'explorateur ET celui du domaine principal,
+# qui sert le meme /rpc depuis la disparition DNS du 15 octobre 2026. Un
+# chemin JSON-RPC non surveille est un trou dans la protection anti-flood.
 logpath  = /var/log/caddy/explorer-access.log
+           /var/log/caddy/site-access.log
 backend  = auto
 port     = http,https
 # Seuil calibré sur l'usage RÉEL de l'explorateur, pas sur une intuition.

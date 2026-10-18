@@ -42,7 +42,12 @@ JETON=/etc/coinbosa-telegram-token
 AIDE=/usr/local/bin/coinbosa-telegram-alerte
 CHIEN=/usr/local/bin/coinbosa-watchdog
 ETAT=/var/lib/coinbosa-alertes
-CANAL="${TELEGRAM_CANAL:-@Coinbosaofficial}"
+# Le canal par defaut est PUBLIC. Les alertes techniques y sont lisibles par
+# toute la communaute : ecrire un identifiant de salon prive dans
+# /etc/coinbosa-telegram-canal suffit a les y envoyer a la place, sans toucher
+# au code ni redeployer.
+CANAL="${TELEGRAM_CANAL:-$(cat /etc/coinbosa-telegram-canal 2>/dev/null | tr -d '\r\n')}"
+CANAL="${CANAL:-@Coinbosaofficial}"
 ANNULER="${ANNULER:-0}"
 ESSAI=0; [ "${1:-}" = "--essai" ] && ESSAI=1
 
@@ -95,7 +100,12 @@ cat > "$AIDE" <<'AIDE_FIN'
 set -uo pipefail
 JETON=/etc/coinbosa-telegram-token
 ETAT=/var/lib/coinbosa-alertes
-CANAL="${TELEGRAM_CANAL:-@Coinbosaofficial}"
+# Le canal par defaut est PUBLIC. Les alertes techniques y sont lisibles par
+# toute la communaute : ecrire un identifiant de salon prive dans
+# /etc/coinbosa-telegram-canal suffit a les y envoyer a la place, sans toucher
+# au code ni redeployer.
+CANAL="${TELEGRAM_CANAL:-$(cat /etc/coinbosa-telegram-canal 2>/dev/null | tr -d '\r\n')}"
+CANAL="${CANAL:-@Coinbosaofficial}"
 RAPPEL=${COINBOSA_RAPPEL_SEC:-21600}      # six heures
 
 # LE JETON NE DOIT PAS PASSER PAR LA LIGNE DE COMMANDE.
@@ -114,6 +124,11 @@ RAPPEL=${COINBOSA_RAPPEL_SEC:-21600}      # six heures
 # La parade : l'URL — seule partie qui porte le secret — arrive par l'ENTREE
 # STANDARD, via `curl --config -`. Le reste des options peut rester en clair.
 envoyer() {  # $1 = texte
+  # TELEGRAM_MUET=1 : l'incident est suivi normalement (premiere
+  # occurrence, rappels, resolution) mais RIEN n'est publie. C'est ce qui
+  # permet de surveiller une panne d'infrastructure sans l'annoncer dans un
+  # canal public.
+  [ "${TELEGRAM_MUET:-0}" = 1 ] && return 0
   local t
   t=$(cat "$JETON" 2>/dev/null | tr -d '\r\n') || return 0
   [ -n "$t" ] || return 0
@@ -152,7 +167,12 @@ case "${1:-}" in
     f="$ETAT/actives/$k"
     maintenant=$(date +%s)
     if [ ! -f "$f" ]; then
-      printf '%s\n%s\n%s\n' "$titre" "$maintenant" "$maintenant" > "$f"
+      # 4e ligne : « muet » si cet incident ne doit pas etre publie (panne
+      # d'infrastructure, canal public). Les incidents deja ouverts n'ont que
+      # trois lignes : la 4e est alors vide, donc « publie » — c'est le bon
+      # comportement pour une panne que le canal a reellement annoncee.
+      printf '%s\n%s\n%s\n%s\n' "$titre" "$maintenant" "$maintenant" \
+        "$([ "${TELEGRAM_MUET:-0}" = 1 ] && echo muet || echo publie)" > "$f"
       envoyer "🔴 Coinbosa — $titre
 $detail
 
@@ -190,8 +210,15 @@ $detail"
       k=$(basename "$f")
       [ -e "$ETAT/passe/$k" ] && continue
       titre=$(sed -n 1p "$f"); depuis=$(sed -n 2p "$f" 2>/dev/null || echo 0)
+      publication=$(sed -n 4p "$f" 2>/dev/null)
       duree=$(( ($(date +%s) - depuis) / 60 ))
       rm -f "$f"
+      # Jamais annonce, donc jamais « resolu » : on ferme l'incident dans le
+      # journal, sans rien publier.
+      if [ "${publication:-publie}" = muet ]; then
+        logger -t coinbosa-telegram "resolu sans publication : $titre apres ${duree} min"
+        continue
+      fi
       envoyer "🟢 Coinbosa — résolu : $titre
 Durée : ${duree} min."
     done
