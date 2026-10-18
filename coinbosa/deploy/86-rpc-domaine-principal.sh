@@ -141,7 +141,21 @@ def lire(p):
     with io.open(p, encoding="utf-8") as f: return f.read()
 
 def ecrire(p, t):
-    with io.open(p, "w", encoding="utf-8") as f: f.write(t)
+    # ECRITURE ATOMIQUE, et pas « ouvrir en ecriture ».
+    # MESURE DU 18 OCTOBRE 2026 : la premiere version tronquait le fichier sur
+    # place. La minuterie de la sonde a demarre une passe a 13:45:01, le fichier
+    # a ete reecrit a 13:45:03, et bash — qui relit son script au fil de
+    # l'execution — est mort en code 1 au milieu de la passe. On ecrit donc a
+    # cote puis on renomme : le processus en cours garde l'ancien inode et
+    # termine sa passe normalement, le suivant lit la nouvelle version.
+    import os, stat
+    etat = os.stat(p)
+    tmp = p + ".ecriture-en-cours"
+    with io.open(tmp, "w", encoding="utf-8") as f: f.write(t)
+    os.chmod(tmp, stat.S_IMODE(etat.st_mode))
+    try: os.chown(tmp, etat.st_uid, etat.st_gid)
+    except (PermissionError, AttributeError): pass
+    os.replace(tmp, p)
 
 def remplacer(texte, avant, apres, attendu, ou):
     n = texte.count(avant)
