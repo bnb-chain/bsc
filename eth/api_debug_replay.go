@@ -21,6 +21,7 @@ import (
 	"fmt"
 
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/consensus"
 	"github.com/ethereum/go-ethereum/core"
 	"github.com/ethereum/go-ethereum/core/rawdb"
 	"github.com/ethereum/go-ethereum/core/state"
@@ -124,9 +125,29 @@ func (api *DebugAPI) replayBuild(ctx context.Context, block *types.Block, stated
 		blockAL   = bal.NewConstructionBlockAccessList()
 		blockHash = block.Hash()
 		committed = block.Transactions()
-		receipts  types.Receipts
+		receipts  []*types.Receipt
 		tcount    = 0
 	)
+	// Parlia executes its signed system transactions during Finalize.
+	var err error
+	var posa consensus.PoSA
+	if config.IsInBSC() {
+		receipts = make([]*types.Receipt, 0, len(committed))
+		var ok bool
+		posa, ok = bc.Engine().(consensus.PoSA)
+		if !ok {
+			return nil, nil, 0, common.Hash{}, fmt.Errorf("BSC replay requires PoSA engine")
+		}
+	}
+	var commonTxs, systemTxs []*types.Transaction
+	lane := new(core.LaneState)
+	if config.IsInBSC() && !statedb.NoTries() {
+		lane, err = core.ResolveLaneState(config, bc.Engine(), parent, header, statedb)
+		if err != nil {
+			return nil, nil, 0, common.Hash{}, err
+		}
+	}
+
 	// Pre-execution system calls.
 	blockAL.Merge(core.PreExecution(ctx, header.ParentBeaconRoot, parent, config, evm, header.Number, header.Time))
 
@@ -161,21 +182,67 @@ func (api *DebugAPI) replayBuild(ctx context.Context, block *types.Block, stated
 			break
 		}
 		tx := committed[k]
+		if config.IsInBSC() {
+			system, err := posa.IsSystemTransaction(tx, block.Header())
+			if err != nil {
+				return nil, nil, 0, common.Hash{}, err
+			}
+			if system {
+				systemTxs = append(systemTxs, tx)
+				continue
+			}
+			if config.IsCancun(block.Number(), block.Time()) && len(systemTxs) > 0 {
+				return nil, nil, 0, common.Hash{}, fmt.Errorf("normal tx %d after system transaction", k)
+			}
+		}
 		msg, err := core.TransactionToMessage(tx, signer, header.BaseFee)
 		if err != nil {
 			return nil, nil, 0, common.Hash{}, fmt.Errorf("could not convert tx %d [%v]: %w", k, tx.Hash().Hex(), err)
 		}
+		laneType := lane.Classify(tx)
+		usedBefore := gp.Snapshot()
 		statedb.SetTxContext(tx.Hash(), tcount, uint32(tcount+1))
 		receipt, txBal, err := core.ApplyTransactionWithEVM(ctx, msg, gp, statedb, header.Number, blockHash, header.Time, tx, evm)
 		if err != nil {
 			return nil, nil, 0, common.Hash{}, fmt.Errorf("could not apply committed tx %d [%v]: %w", k, tx.Hash().Hex(), err)
 		}
+		lane.RecordUsedFrom(laneType, gp, usedBefore)
+		commonTxs = append(commonTxs, tx)
 		receipts = append(receipts, receipt)
 		if tx.Type() == types.BlobTxType && header.BlobGasUsed != nil {
 			*header.BlobGasUsed += receipt.BlobGasUsed
 		}
 		tcount++
 		blockAL.Merge(txBal)
+	}
+
+	if config.IsInBSC() {
+		gasUsed := gp.Used()
+		var finalizeState vm.StateDB = statedb
+		if config.IsAmsterdam(header.Number, header.Time) {
+			finalizeState = core.NewSystemTxStateDB(statedb, blockAL)
+		}
+		body := &types.Body{Transactions: commonTxs, Uncles: block.Uncles(), Withdrawals: block.Withdrawals()}
+		// Use the original header hash for system receipts and logs.
+		if err := bc.Engine().Finalize(bc, block.Header(), finalizeState, body, &receipts, &systemTxs, &gasUsed, nil); err != nil {
+			return nil, nil, 0, common.Hash{}, err
+		}
+		if len(receipts) != len(committed) {
+			return nil, nil, 0, common.Hash{}, fmt.Errorf("receipt count mismatch: have %d, want %d", len(receipts), len(committed))
+		}
+		var allLogs []*types.Log
+		for _, receipt := range receipts {
+			allLogs = append(allLogs, receipt.Logs...)
+		}
+		_, postBAL, err := core.PostExecution(ctx, config, header.Number, header.Time, allLogs, body.Withdrawals, evm, uint32(len(committed)+1))
+		if err != nil {
+			return nil, nil, 0, common.Hash{}, err
+		}
+		blockAL.Merge(postBAL)
+		if err := lane.Verify(gasUsed, gp); err != nil {
+			return nil, nil, 0, common.Hash{}, err
+		}
+		return blockAL.ToEncodingObj(), receipts, gasUsed, statedb.IntermediateRoot(evm.GetRules()), nil
 	}
 
 	// Post-execution system calls and finalize.
