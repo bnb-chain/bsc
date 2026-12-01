@@ -270,6 +270,9 @@ type Config struct {
 	// OverrideJenner (TODO: remove after the fork)
 	OverrideJenner *uint64 `toml:",omitempty"`
 
+	// OverridePtolemy (TODO: remove after the fork)
+	OverridePtolemy *uint64 `toml:",omitempty"`
+
 	// OverrideAmsterdam (TODO: remove after the fork)
 	OverrideAmsterdam *uint64 `toml:",omitempty"`
 

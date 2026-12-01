@@ -16,7 +16,12 @@
 
 package params
 
-import "testing"
+import (
+	"math/big"
+	"testing"
+
+	"github.com/ethereum/go-ethereum/params/forks"
+)
 
 var bscConfigs = []struct {
 	name string
@@ -55,5 +60,44 @@ func TestBSCAmsterdamIsNotScheduled(t *testing.T) {
 		if tc.cfg.AmsterdamTime != nil {
 			t.Errorf("%s: Amsterdam is scheduled before BSC BAL block production is ready", tc.name)
 		}
+	}
+}
+
+func TestPtolemyFork(t *testing.T) {
+	base := *BSCChainConfig
+	base.PtolemyTime = nil
+	base.AmsterdamTime = nil
+	cfg := base
+	number := new(big.Int).SetUint64(100_000_000)
+	activation := *cfg.JennerTime + 10
+	cfg.PtolemyTime = &activation
+	if err := cfg.CheckConfigForkOrder(); err != nil {
+		t.Fatal(err)
+	}
+	if got := cfg.LatestFork(activation - 1); got != forks.Jenner {
+		t.Fatalf("fork before activation = %v, want Jenner", got)
+	}
+	if got := cfg.LatestFork(activation); got != forks.Ptolemy || cfg.Timestamp(got) != cfg.PtolemyTime {
+		t.Fatalf("fork at activation = %v, want Ptolemy at %d", got, activation)
+	}
+	if !cfg.IsOnPtolemy(number, activation-1, activation) || cfg.IsOnPtolemy(number, activation, activation+1) {
+		t.Fatal("IsOnPtolemy must identify only the activation block")
+	}
+	if rules := cfg.Rules(number, false, activation); !rules.IsPtolemy || rules.IsAmsterdam {
+		t.Fatalf("activation rules: Ptolemy=%t, Amsterdam=%t", rules.IsPtolemy, rules.IsAmsterdam)
+	}
+	if err := cfg.CheckCompatible(&base, number.Uint64(), activation); err == nil || err.RewindToTime != activation-1 {
+		t.Fatalf("incompatible activation: got %v, want rewind to %d", err, activation-1)
+	}
+	early := *cfg.JennerTime - 1
+	cfg.PtolemyTime = &early
+	if err := cfg.CheckConfigForkOrder(); err == nil {
+		t.Fatal("Ptolemy must not be scheduled before Jenner")
+	}
+
+	ethereum := *MainnetChainConfig
+	ethereum.PtolemyTime = &activation
+	if ethereum.IsPtolemy(number, activation) || ethereum.CheckConfigForkOrder() == nil {
+		t.Fatal("Ethereum must not activate or schedule Ptolemy")
 	}
 }

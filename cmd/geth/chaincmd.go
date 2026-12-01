@@ -78,6 +78,7 @@ var (
 			utils.OverrideMendel,
 			utils.OverridePasteur,
 			utils.OverrideJenner,
+			utils.OverridePtolemy,
 			utils.OverrideBPO1,
 			utils.OverrideBPO2,
 			utils.OverrideUBT,
@@ -377,6 +378,10 @@ func initGenesis(ctx *cli.Context) error {
 	if ctx.IsSet(utils.OverrideJenner.Name) {
 		v := ctx.Uint64(utils.OverrideJenner.Name)
 		overrides.OverrideJenner = &v
+	}
+	if ctx.IsSet(utils.OverridePtolemy.Name) {
+		v := ctx.Uint64(utils.OverridePtolemy.Name)
+		overrides.OverridePtolemy = &v
 	}
 	if ctx.IsSet(utils.OverrideAmsterdam.Name) {
 		v := ctx.Uint64(utils.OverrideAmsterdam.Name)

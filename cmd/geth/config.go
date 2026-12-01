@@ -297,6 +297,10 @@ func makeFullNode(ctx *cli.Context) (*node.Node, ethapi.Backend) {
 		v := ctx.Uint64(utils.OverrideJenner.Name)
 		cfg.Eth.OverrideJenner = &v
 	}
+	if ctx.IsSet(utils.OverridePtolemy.Name) {
+		v := ctx.Uint64(utils.OverridePtolemy.Name)
+		cfg.Eth.OverridePtolemy = &v
+	}
 	if ctx.IsSet(utils.OverrideAmsterdam.Name) {
 		v := ctx.Uint64(utils.OverrideAmsterdam.Name)
 		cfg.Eth.OverrideAmsterdam = &v
