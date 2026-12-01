@@ -58,7 +58,7 @@ jobs:
           tar -xvf ./x86_64-linux-musl-cross.tgz
           GIT_COMMIT=$(git rev-parse HEAD)
           GIT_COMMIT_DATE=$(git log -n1 --pretty='format:%cd' --date=format:'%Y%m%d')
-          GOOS=linux GOARCH=amd64 CGO_ENABLED=1 CC=$(pwd)/x86_64-linux-musl-cross/bin/x86_64-linux-musl-gcc go build -ldflags "-X main.gitCommit=$GIT_COMMIT -X main.gitDate=$GIT_COMMIT_DATE -extldflags=-static" -o ./build/bin/geth -a ./cmd/geth
+          GOOS=linux GOARCH=amd64 CGO_ENABLED=1 CC=$(pwd)/x86_64-linux-musl-cross/bin/x86_64-linux-musl-gcc go build -ldflags "-X github.com/ethereum/go-ethereum/internal/version.gitCommit=$GIT_COMMIT -X github.com/ethereum/go-ethereum/internal/version.gitDate=$GIT_COMMIT_DATE -extldflags=-static" -o ./build/bin/geth -a ./cmd/geth
       
       - name: Temporary replace BLS for Windows
         if: matrix.os == 'windows-latest'
@@ -67,9 +67,10 @@ jobs:
 
       - name: Build Binary for ${{matrix.os}}
         if: matrix.os != 'ubuntu-latest'
+        shell: bash
         run: |
           go mod download
-          make geth
+          GITHUB_SHA=$(git rev-parse HEAD) make geth
 
       # ==============================
       #       Cross Compile for ARM
@@ -83,7 +84,7 @@ jobs:
           tar -xvf ./aarch64-linux-musl-cross.tgz
           GIT_COMMIT=$(git rev-parse HEAD)
           GIT_COMMIT_DATE=$(git log -n1 --pretty='format:%cd' --date=format:'%Y%m%d')
-          GOOS=linux GOARCH=arm64 CGO_ENABLED=1 CC=$(pwd)/aarch64-linux-musl-cross/bin/aarch64-linux-musl-gcc go build -ldflags "-X main.gitCommit=$GIT_COMMIT -X main.gitDate=$GIT_COMMIT_DATE -extldflags=-static" -o ./build/bin/geth-linux-arm64 -a ./cmd/geth
+          GOOS=linux GOARCH=arm64 CGO_ENABLED=1 CC=$(pwd)/aarch64-linux-musl-cross/bin/aarch64-linux-musl-gcc go build -ldflags "-X github.com/ethereum/go-ethereum/internal/version.gitCommit=$GIT_COMMIT -X github.com/ethereum/go-ethereum/internal/version.gitDate=$GIT_COMMIT_DATE -extldflags=-static" -o ./build/bin/geth-linux-arm64 -a ./cmd/geth
 
       # ==============================
       #       Upload artifacts
