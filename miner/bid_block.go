@@ -144,6 +144,9 @@ func (w *worker) prepareBidBlockTask(
 	decoded *buildertypes.DecodedBidBlock,
 	start time.Time,
 ) (*task, error) {
+	// TODO(BEP-732): Verify BAL RLP (including 0xc0) through MEV-Sentry and keep
+	// SendBid's RawBid signature distinct from the BidBlock header signature.
+	// Recheck the parent and BAL after signing system txs.
 	prepareStart := time.Now()
 	defer bidBlockPrepareTimer.UpdateSince(prepareStart)
 
@@ -385,6 +388,8 @@ func (w *worker) handleBidBlockResult(block *types.Block, task *task) {
 	//   - System tx value / params (e.g. deposit value vs. SystemAddress balance)
 	//   - Blob sidecar checks (KZG proofs, blob hashes)
 	//   - BEP-703's payment lane rule
+	// TODO(BEP-732): Prefetch from a validated BAL within a fixed budget. Revoke
+	// only for confirmed invalid execution; classify attachment and local state errors.
 	verifyStart := time.Now()
 	_, insertErr := w.chain.InsertChain(types.Blocks{block})
 	bidBlockVerifyTimer.UpdateSince(verifyStart)

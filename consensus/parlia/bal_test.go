@@ -24,6 +24,8 @@ import (
 )
 
 func TestParliaSystemTransactionBAL(t *testing.T) {
+	// TODO(BEP-732): Compare normal and early builds with fixed inputs through state
+	// commit, including receipt root, gas used, BAL hash, import failure, and reorg.
 	config := *params.ParliaTestChainConfig
 	config.Parlia = &params.ParliaConfig{}
 	config.HaberTime, config.HaberFixTime, config.BohrTime, config.PascalTime = new(uint64), new(uint64), new(uint64), new(uint64)

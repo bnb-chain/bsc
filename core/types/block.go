@@ -714,6 +714,8 @@ func SealHash(header *Header, chainId *big.Int) (hash common.Hash) {
 }
 
 func EncodeSigHeader(w io.Writer, header *Header, chainId *big.Int) {
+	// TODO(BEP-732): Align light client and bridge seal verification with this layout.
+	// Keep legacy double-sign evidence valid in 0x68 after activation.
 	toEncode := []interface{}{
 		chainId,
 		header.ParentHash,

@@ -107,6 +107,8 @@ var (
 	generalLaneYieldedCounter     = metrics.NewRegisteredCounter("paymentlane/generalLaneYielded", nil) // txs dropped for the quota
 	paymentLaneDeclineCounter     = metrics.NewRegisteredCounter("paymentlane/produceDeclined", nil)
 
+	// TODO(BEP-732): Compare p50/p95 time to seal under the same load.
+	// Measure BAL apply time, import/build overlap, and candidate cancellations.
 	writeBlockTimer      = metrics.NewRegisteredTimer("worker/writeblock", nil)
 	finalizeBlockTimer   = metrics.NewRegisteredTimer("worker/finalizeblock", nil)
 	pendingPlainTxsTimer = metrics.NewRegisteredTimer("worker/pendingPlainTxs", nil)
@@ -454,6 +456,8 @@ func (w *worker) close() {
 
 // newWorkLoop is a standalone goroutine to submit new sealing work upon received events.
 func (w *worker) newWorkLoop(recommit time.Duration) {
+	// TODO(BEP-732): At handover or during BidBlock verification, build ahead on a
+	// single pending parent extending the head. Wait for import if its BAL is unusable.
 	defer w.wg.Done()
 	var (
 		interruptCh chan int32
@@ -744,6 +748,8 @@ func (w *worker) recordMinedBlock(block *types.Block) bool {
 // makeEnv creates a new environment for the sealing block.
 func (w *worker) makeEnv(parent *types.Header, header *types.Header, coinbase common.Address,
 	prevEnv *environment, witness bool) (*environment, error) {
+	// TODO(BEP-732): Derive an isolated parent state from its verified ancestor and
+	// prechecked BAL. Commit the child's changes against the imported parent's root.
 	// Retrieve the parent state to execute on top and start a prefetcher for
 	// the miner to speed block sealing up a bit
 	// TODO(BSC): Handle the MPT-to-UBT transition before enabling UBT.

@@ -1310,6 +1310,8 @@ func (d *Downloader) fetchReceipts(from uint64, beaconMode bool) error {
 // best-effort component: blocks are imported without one if it does not arrive
 // by the time all their mandatory components are downloaded.
 func (d *Downloader) fetchBALs(from uint64, beaconMode bool) error {
+	// TODO(BEP-732): Verify eth/71 sync and near-head retrieval against the same
+	// retention and fallback rules as BlocksByRange and the freezer.
 	log.Debug("Downloading block access lists", "origin", from)
 	err := d.concurrentFetch((*balQueue)(d), beaconMode)
 

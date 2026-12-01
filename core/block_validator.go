@@ -197,6 +197,8 @@ func (v *BlockValidator) ValidateState(block *types.Block, statedb *state.StateD
 	if err := v.bc.engine.VerifyRequests(header, res.Requests); err != nil {
 		return err
 	}
+	// TODO(BEP-732): Enforce the same BAL limit before sealing. Rebuild a missing or
+	// unusable attachment and reject the block if execution disagrees with the commitment.
 	// Verify Block-level accessList once Amsterdam is enabled
 	if v.config.IsAmsterdam(block.Number(), block.Time()) {
 		enc, local := res.encodedAccessList()

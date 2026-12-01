@@ -667,6 +667,7 @@ func (p *Parlia) VerifyUnsealedHeader(chain consensus.ChainHeaderReader, header 
 	// BlockAccessListHash (EIP-7928) and SlotNumber (EIP-7843) are required
 	// after Amsterdam and forbidden before it. Their presence selects the
 	// seal-signing encoding; the BAL is also checked against execution.
+	// TODO(BEP-732): Gate BSC BAL rules on Ptolemy and settle the first block's MEV policy.
 	amsterdam := chain.Config().IsAmsterdam(header.Number, header.Time)
 	if !amsterdam {
 		if header.BlockAccessListHash != nil {
@@ -1189,6 +1190,8 @@ func (p *Parlia) Prepare(chain consensus.ChainHeaderReader, header *types.Header
 
 // prepare is shared by Prepare and PrepareForBidBlock; caller sets Coinbase/Number/ParentHash.
 func (p *Parlia) prepare(chain consensus.ChainHeaderReader, header *types.Header) error {
+	// TODO(BEP-732): Resolve snapshots, turn, time, and BLOCKHASH on the candidate
+	// parent's branch. Use its read-only state for epoch and breathe-block queries.
 	header.Nonce = types.BlockNonce{}
 
 	number := header.Number.Uint64()
@@ -1635,6 +1638,8 @@ func (p *Parlia) finalizeAndAssemble(chain consensus.ChainHeaderReader, header *
 		}
 	}
 
+	// TODO(BEP-732): Compare BALs across mining, SendBid, BidBlock packing, and import.
+	// Cover indices 0 and n+1, system txs, upgrades, omitted attempts, CAS20, and payment lane.
 	var allLogs []*types.Log
 	for _, receipt := range receipts {
 		allLogs = append(allLogs, receipt.Logs...)
@@ -1838,6 +1843,8 @@ func (p *Parlia) Seal(chain consensus.ChainHeaderReader, block *types.Block, res
 			log.Warn("Assemble vote attestation failed when sealing", "err", err)
 		}
 
+		// TODO(BEP-732): Seal reused work only after parent import and root verification.
+		// Recheck canonical head and signer eligibility here; discard stale work.
 		// Sign all the things!
 		sig, err := signFn(accounts.Account{Address: val}, accounts.MimetypeParlia, ParliaRLP(header, p.chainConfig.ChainID))
 		if err != nil {
