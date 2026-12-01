@@ -287,6 +287,10 @@ func New(stack *node.Node, config *ethconfig.Config) (*Ethereum, error) {
 		chainConfig.JennerTime = config.OverrideJenner
 		overrides.OverrideJenner = config.OverrideJenner
 	}
+	if config.OverridePtolemy != nil {
+		chainConfig.PtolemyTime = config.OverridePtolemy
+		overrides.OverridePtolemy = config.OverridePtolemy
+	}
 	if config.OverrideAmsterdam != nil {
 		chainConfig.AmsterdamTime = config.OverrideAmsterdam
 		overrides.OverrideAmsterdam = config.OverrideAmsterdam
