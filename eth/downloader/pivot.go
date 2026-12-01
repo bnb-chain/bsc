@@ -81,7 +81,7 @@ func (d *Downloader) queryHeader(hash common.Hash, number uint64, cancel <-chan 
 		return nil, err
 	}
 	if len(headers) == 0 {
-		return nil, fmt.Errorf("missing sync header %d (%s)", number, hash)
+		return nil, fmt.Errorf("%w: missing sync header %d (%s)", errEmptyHeaderSet, number, hash)
 	}
 	if len(headers) > count {
 		return nil, fmt.Errorf("%w: too many sync headers", errBadPeer)
