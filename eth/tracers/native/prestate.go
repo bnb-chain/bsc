@@ -25,6 +25,7 @@ import (
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
+	"github.com/ethereum/go-ethereum/consensus"
 	"github.com/ethereum/go-ethereum/core/tracing"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/core/vm"
@@ -213,6 +214,9 @@ func (t *prestateTracer) OnTxStart(env *tracing.VMContext, tx *types.Transaction
 	t.lookupAccount(from)
 	t.lookupAccount(t.to)
 	t.lookupAccount(env.Coinbase)
+	if t.config.DiffMode && t.chainConfig.IsInBSC() {
+		t.lookupAccount(consensus.SystemAddress)
+	}
 
 	// Add accounts with authorizations to the prestate before they get applied.
 	for _, auth := range tx.SetCodeAuthorizations() {
@@ -270,6 +274,11 @@ func (t *prestateTracer) Stop(err error) {
 
 func (t *prestateTracer) processDiffState() {
 	for addr, state := range t.pre {
+		if addr == consensus.SystemAddress && t.chainConfig.IsInBSC() &&
+			state.empty && !t.env.StateDB.Exist(addr) {
+			delete(t.pre, addr)
+			continue
+		}
 		// The deleted account's state is pruned from `post` but kept in `pre`
 		if _, ok := t.deleted[addr]; ok {
 			continue
