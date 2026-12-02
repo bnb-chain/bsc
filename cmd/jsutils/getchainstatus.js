@@ -31,8 +31,8 @@ function printUsage() {
     console.log("  GetLargeTxs: get large txs of a block range");
     console.log("\nOptions:");
     console.log("  --rpc        specify the url of RPC endpoint");
-    console.log("               mainnet: https://bsc-mainnet.nodereal.io/v1/cc07638d01a64904a662599433827378");
-    console.log("               testnet: https://bsc-testnet.nodereal.io/v1/cc07638d01a64904a662599433827378");
+    console.log("               mainnet: https://bsc-mainnet.nodereal.io/v1/<APIKey>");
+    console.log("               testnet: https://bsc-testnet.nodereal.io/v1/<APIKey>");
     console.log("  --startNum   the start block number");
     console.log("  --endNum     the end block number");
     console.log("  --miner      the miner address");
