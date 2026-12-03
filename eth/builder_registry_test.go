@@ -34,10 +34,10 @@ func encodeRegistryBuilders(t *testing.T, builders ...registryTestBuilder) []byt
 }
 
 func TestBuilderRegistryTransitions(t *testing.T) {
-	oldKey, newKey := common.HexToAddress("0x1"), common.HexToAddress("0x2")
+	newKey := common.HexToAddress("0x2")
 	chain := &registryTestChain{header: &types.Header{Number: big.NewInt(100), Time: uint64(time.Now().Unix())}}
-	cfg := minerconfig.BuilderRegistryConfig{Enabled: true, ContractAddress: common.HexToAddress("0x1234")}
-	active := map[common.Address]string{oldKey: "http://old"}
+	cfg := minerconfig.BuilderRegistryConfig{ContractAddress: common.HexToAddress("0x1234")}
+	var active map[common.Address]string
 	var output []byte
 	var callErr error
 	r := &builderRegistry{
@@ -57,11 +57,14 @@ func TestBuilderRegistryTransitions(t *testing.T) {
 		require.Equal(t, want, active)
 	}
 
-	// A missing reply preserves the static fallback. An encoded empty list clears it.
-	fallback := map[common.Address]string{oldKey: "http://old"}
-	check("error", fallback)
+	// Missing finalized state or an invalid reply publishes no builders.
+	header := chain.header
+	chain.header = nil
+	check("error", nil)
+	chain.header = header
+	check("error", nil)
 	output = make([]byte, 64) // Noncanonical ABI encoding of an empty array.
-	check("error", fallback)
+	check("error", nil)
 	output = encodeRegistryBuilders(t)
 	check("applied", map[common.Address]string{})
 
@@ -69,14 +72,19 @@ func TestBuilderRegistryTransitions(t *testing.T) {
 	output = encodeRegistryBuilders(t, registryTestBuilder{Addr: newKey, Url: "http://new"})
 	rotated := map[common.Address]string{newKey: "http://new"}
 	check("applied", rotated)
+	chain.header.Number = big.NewInt(102)
+	output = encodeRegistryBuilders(t, registryTestBuilder{Addr: newKey, Url: "https://updated.example"})
+	updated := map[common.Address]string{newKey: "https://updated.example"}
+	check("applied", updated)
+	check("unchanged", updated)
 	callErr = errors.New("state unavailable")
-	check("error", rotated)
+	check("error", updated)
 	callErr = nil
 
 	output = encodeRegistryBuilders(t)
 	chain.header.Number = big.NewInt(100)
-	check("error", rotated)
-	chain.header.Number = big.NewInt(102)
+	check("error", updated)
+	chain.header.Number = big.NewInt(103)
 	check("applied", map[common.Address]string{})
 }
 
@@ -84,7 +92,7 @@ func TestBuilderRegistryStopWaitsForRead(t *testing.T) {
 	started := make(chan struct{})
 	finished := make(chan struct{})
 	r := &builderRegistry{
-		config: minerconfig.BuilderRegistryConfig{Enabled: true, ContractAddress: common.HexToAddress("0x1234")},
+		config: minerconfig.BuilderRegistryConfig{ContractAddress: common.HexToAddress("0x1234")},
 		chain:  &registryTestChain{header: &types.Header{Number: big.NewInt(1), Time: uint64(time.Now().Unix())}},
 		readRegistry: func(ctx context.Context, _ rpc.BlockNumberOrHash, _ common.Address, _ []byte, _ uint64) ([]byte, error) {
 			close(started)
@@ -101,6 +109,7 @@ func TestBuilderRegistryStopWaitsForRead(t *testing.T) {
 		r.stop()
 		t.Fatal("registry did not start its first read")
 	}
+	r.start() // An explicit miner_startMev must reuse the running poller.
 	r.stop()
 	select {
 	case <-finished:

@@ -36,18 +36,22 @@ func TestBuilderRegistryConfig(t *testing.T) {
 	var cfg Config
 	ApplyDefaultMinerConfig(&cfg)
 	registry := &cfg.Mev.BuilderRegistry
-	require.False(t, registry.Enabled)
+	require.False(t, cfg.Mev.DelegateAdmissionToSentry)
 	require.Equal(t, 10*time.Minute, time.Duration(registry.PollInterval))
-	registry.Enabled = true
-	require.Error(t, registry.Validate())
+	require.Error(t, cfg.Mev.ValidateAdmission())
+	require.NoError(t, toml.NewDecoder(strings.NewReader(`[Mev]
+DelegateAdmissionToSentry = true
+`)).Decode(&cfg))
+	require.NoError(t, cfg.Mev.ValidateAdmission())
 
-	require.NoError(t, toml.NewDecoder(strings.NewReader(`[Mev.BuilderRegistry]
-Enabled = true
+	require.NoError(t, toml.NewDecoder(strings.NewReader(`[Mev]
+DelegateAdmissionToSentry = false
+[Mev.BuilderRegistry]
 ContractAddress = "0x0000000000000000000000000000000000000001"
 PollInterval = "250ms"
 `)).Decode(&cfg))
 	ApplyDefaultMinerConfig(&cfg)
-	require.NoError(t, registry.Validate())
+	require.NoError(t, cfg.Mev.ValidateAdmission())
 	require.Equal(t, 250*time.Millisecond, time.Duration(registry.PollInterval))
 
 	registry.PollInterval = RegistryDuration(-time.Second)

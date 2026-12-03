@@ -225,22 +225,8 @@ func newBidSimulator(
 	}
 
 	b.chainHeadSub = b.chain.SubscribeChainHeadEvent(b.chainHeadCh)
-	if config.BuilderRegistry.Enabled {
-		for _, builder := range config.Builders {
-			b.builders[builder.Address] = builderEndpoint{url: builder.URL}
-		}
-	}
-	if config.SentryURL != "" {
-		log.Warn("Builder admission delegated to sentry; restrict MEV RPC access to trusted sentries")
-	}
-
 	if config.Enabled != nil && *config.Enabled {
-		b.bidReceiving.Store(true)
-		b.dialSentryAndBuilders()
-
-		if len(b.builders) == 0 && !config.BuilderRegistry.Enabled && config.SentryURL == "" {
-			log.Warn("BidSimulator: no valid builders")
-		}
+		b.startReceivingBid()
 	}
 
 	go b.clearLoop()
@@ -263,7 +249,7 @@ func (b *bidSimulator) dialSentryAndBuilders() {
 		}
 	}
 	b.sentryMu.Unlock()
-	if b.config.BuilderRegistry.Enabled {
+	if !b.config.DelegateAdmissionToSentry {
 		return // Registry membership never depends on successfully dialing a URL.
 	}
 
@@ -294,6 +280,9 @@ func (b *bidSimulator) receivingBid() bool {
 }
 
 func (b *bidSimulator) startReceivingBid() {
+	if b.config.DelegateAdmissionToSentry {
+		log.Warn("Builder admission delegated to sentry; restrict MEV RPC access to trusted sentries")
+	}
 	b.dialSentryAndBuilders()
 	b.bidReceiving.Store(true)
 }
@@ -303,7 +292,7 @@ func (b *bidSimulator) stopReceivingBid() {
 }
 
 func (b *bidSimulator) AddBuilder(builder common.Address, url string) error {
-	if b.config != nil && b.config.BuilderRegistry.Enabled {
+	if !b.config.DelegateAdmissionToSentry {
 		return errors.New("builder allowlist is managed by Mev.BuilderRegistry")
 	}
 	b.buildersMu.Lock()
@@ -334,7 +323,7 @@ func (b *bidSimulator) AddBuilder(builder common.Address, url string) error {
 }
 
 func (b *bidSimulator) RemoveBuilder(builder common.Address) error {
-	if b.config != nil && b.config.BuilderRegistry.Enabled {
+	if !b.config.DelegateAdmissionToSentry {
 		return errors.New("builder allowlist is managed by Mev.BuilderRegistry")
 	}
 	b.buildersMu.Lock()
@@ -355,9 +344,9 @@ func (b *bidSimulator) ExistBuilder(builder common.Address) bool {
 }
 
 // builderAllowed selects the allowlist for both bid entry points and mev_hasBuilder.
-// With a sentry configured, the operator delegates the check to the upstream sentry.
+// Delegated admission relies on the operator restricting ingress to trusted sentries.
 func (b *bidSimulator) builderAllowed(builder common.Address) bool {
-	if b.config != nil && b.config.SentryURL != "" {
+	if b.config.DelegateAdmissionToSentry {
 		return true
 	}
 	return b.ExistBuilder(builder)
@@ -1330,7 +1319,7 @@ func (b *bidSimulator) reportIssue(bidRuntime *BidRuntime, err error) {
 // Registry URLs are dialed only for reports. Short-lived RPC clients share the
 // HTTP transport, and cannot accumulate across key rotations or URL changes.
 func (b *bidSimulator) issueClient(ctx context.Context, builder common.Address) (*builderclient.Client, func(), error) {
-	if b.config != nil && b.config.SentryURL != "" {
+	if b.config.SentryURL != "" {
 		b.sentryMu.RLock()
 		cli := b.sentryCli
 		b.sentryMu.RUnlock()

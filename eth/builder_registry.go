@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"maps"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/ethereum/go-ethereum/accounts/abi"
@@ -61,17 +62,18 @@ type builderRegistry struct {
 	readRegistry registryCallFunc
 	apply        func(map[common.Address]string)
 	last         *builderRegistrySnapshot // accessed only by the polling goroutine
+	startOnce    sync.Once
 	cancel       context.CancelFunc
 	done         chan struct{}
 }
 
 func newBuilderRegistry(eth *Ethereum, api *ethapi.BlockChainAPI) *builderRegistry {
-	cfg := eth.config.Miner.Mev.BuilderRegistry
-	if !cfg.Enabled {
+	mev := eth.config.Miner.Mev
+	if mev.DelegateAdmissionToSentry {
 		return nil
 	}
 	return &builderRegistry{
-		config: cfg,
+		config: mev.BuilderRegistry,
 		chain:  eth.blockchain,
 		apply:  eth.miner.ReplaceRegistryBuilders,
 		readRegistry: func(ctx context.Context, block rpc.BlockNumberOrHash, to common.Address, data []byte, gas uint64) ([]byte, error) {
@@ -82,16 +84,20 @@ func newBuilderRegistry(eth *Ethereum, api *ethapi.BlockChainAPI) *builderRegist
 }
 
 func (r *builderRegistry) start() {
-	ctx, cancel := context.WithCancel(context.Background())
-	r.cancel = cancel
-	r.done = make(chan struct{})
-	go func() {
-		defer close(r.done)
-		r.run(ctx)
-	}()
+	r.startOnce.Do(func() {
+		ctx, cancel := context.WithCancel(context.Background())
+		r.cancel = cancel
+		r.done = make(chan struct{})
+		go func() {
+			defer close(r.done)
+			r.run(ctx)
+		}()
+	})
 }
 
 func (r *builderRegistry) stop() {
+	// Wait for a concurrent start, or prevent a late start during shutdown.
+	r.startOnce.Do(func() {})
 	if r.cancel != nil {
 		r.cancel()
 		<-r.done
@@ -144,11 +150,8 @@ func (r *builderRegistry) sync(ctx context.Context) string {
 func (r *builderRegistry) refresh(ctx context.Context) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, builderRegistryTimeout)
 	defer cancel()
-	if err := r.config.Validate(); err != nil {
-		return "", err
-	}
 	header := r.chain.CurrentFinalBlock()
-	if header == nil || header.Number == nil || !header.Number.IsUint64() {
+	if header == nil {
 		return "", errors.New("finalized block unavailable")
 	}
 	// During catch-up, a successful read of old registry state would
@@ -170,9 +173,6 @@ func (r *builderRegistry) refresh(ctx context.Context) (string, error) {
 	output, err := r.readRegistry(ctx, rpc.BlockNumberOrHashWithHash(hash, true), r.config.ContractAddress, data, 10_000_000)
 	if err != nil {
 		return "", fmt.Errorf("getBuilders: %w", err)
-	}
-	if err := ctx.Err(); err != nil {
-		return "", err
 	}
 	if len(output) == 0 {
 		return "", errors.New("empty getBuilders return data; check registry contract address")

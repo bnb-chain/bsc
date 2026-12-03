@@ -553,8 +553,15 @@ func (b *EthAPIBackend) MevParams() *buildertypes.MevParams {
 	return b.Miner().MevParams()
 }
 
-func (b *EthAPIBackend) StartMev() {
+func (b *EthAPIBackend) StartMev() error {
+	if err := b.eth.config.Miner.Mev.ValidateAdmission(); err != nil {
+		return err
+	}
+	if b.eth.builderRegistry != nil {
+		b.eth.builderRegistry.start()
+	}
 	b.Miner().StartMev()
+	return nil
 }
 
 func (b *EthAPIBackend) StopMev() {

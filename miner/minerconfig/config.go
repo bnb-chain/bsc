@@ -131,22 +131,17 @@ func (d *RegistryDuration) UnmarshalText(text []byte) error {
 }
 
 // BuilderRegistryConfig controls local syncing of the on-chain builder list.
-// Without a sentry, enabling sync makes this list authoritative after the first
-// successful read. Until then, static Builders apply. A successful empty read
-// clears the list. Failed reads keep the current list.
+// Local admission starts with an empty list and applies each successful snapshot.
 type BuilderRegistryConfig struct {
-	Enabled         bool
 	ContractAddress common.Address
 	PollInterval    RegistryDuration // Non-positive values use the default of ten minutes.
 }
 
 const DefaultBuilderRegistryPollInterval = 10 * time.Minute
 
-func (c BuilderRegistryConfig) Validate() error {
-	if !c.Enabled {
-		return nil
-	}
-	if c.ContractAddress == (common.Address{}) {
+// ValidateAdmission checks the configuration when enabling MEV at startup or by RPC.
+func (c MevConfig) ValidateAdmission() error {
+	if !c.DelegateAdmissionToSentry && c.BuilderRegistry.ContractAddress == (common.Address{}) {
 		return errors.New("Mev.BuilderRegistry.ContractAddress is required")
 	}
 	return nil
@@ -157,8 +152,8 @@ type MevConfig struct {
 	BidBlockEnabled       *bool           `toml:",omitempty"` // Whether to accept SendBidBlock RPC (BEP-675); coexists with legacy SendBid
 	GreedyMergeTx         *bool           `toml:",omitempty"` // Whether to merge local transactions to the bid
 	BuilderFeeCeil        *string         `toml:",omitempty"` // The maximum builder fee of a bid
-	SentryURL             string          // MEV sentry URL. When set, the sentry enforces the builder allowlist.
-	Builders              []BuilderConfig // Static builders and report endpoints; startup fallback when BuilderRegistry is enabled
+	SentryURL             string          // MEV sentry endpoint for bid issue reports.
+	Builders              []BuilderConfig // Local builder endpoints for bid issue reports.
 	ValidatorCommission   *uint64         `toml:",omitempty"` // 100 means the validator claims 1% from block reward
 	BidSimulationLeftOver *time.Duration  `toml:",omitempty"`
 	NoInterruptLeftOver   *time.Duration  `toml:",omitempty"`
@@ -168,7 +163,8 @@ type MevConfig struct {
 	GRPCConcurrency       uint32          `toml:",omitempty"` // Maximum in-flight gRPC SendBidBlock calls; 0 uses the default
 	GRPCRequestTimeout    time.Duration   `toml:",omitempty"` // Total gRPC request timeout, including body upload; 0 uses the default
 
-	BuilderRegistry BuilderRegistryConfig
+	DelegateAdmissionToSentry bool // Trust the upstream sentry to enforce the builder allowlist.
+	BuilderRegistry           BuilderRegistryConfig
 }
 
 var DefaultMevConfig = MevConfig{
