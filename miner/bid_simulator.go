@@ -1289,6 +1289,10 @@ func (b *bidSimulator) simBid(interruptCh chan int32, bidRuntime *BidRuntime) {
 // reportIssue reports the issue to the mev-sentry
 func (b *bidSimulator) reportIssue(bidRuntime *BidRuntime, err error) {
 	metrics.GetOrRegisterCounter(fmt.Sprintf("bid/err/%v", bidRuntime.bid.Builder), nil).Inc(1)
+	// prepareWork returns a nil environment on failure.
+	if bidRuntime.env == nil {
+		return
+	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), builderReportTimeout)
 	defer cancel()
