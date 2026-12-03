@@ -134,10 +134,23 @@ func (d *RegistryDuration) UnmarshalText(text []byte) error {
 // Local admission starts with an empty list and applies each successful snapshot.
 type BuilderRegistryConfig struct {
 	ContractAddress common.Address
-	PollInterval    RegistryDuration // Non-positive values use the default of ten minutes.
+	PollInterval    RegistryDuration // Positive values below ten seconds are rounded up.
 }
 
 const DefaultBuilderRegistryPollInterval = 10 * time.Minute
+
+// EffectivePollInterval applies the default and lower bound for regular polls.
+func (c BuilderRegistryConfig) EffectivePollInterval() time.Duration {
+	if c.PollInterval <= 0 {
+		return DefaultBuilderRegistryPollInterval
+	}
+	const minimum = 10 * time.Second
+	if configured := time.Duration(c.PollInterval); configured < minimum {
+		log.Warn("Builder registry PollInterval below minimum", "configured", configured.String(), "effective", minimum.String())
+		return minimum
+	}
+	return time.Duration(c.PollInterval)
+}
 
 // ValidateAdmission checks the configuration when enabling MEV at startup or by RPC.
 func (c MevConfig) ValidateAdmission() error {
@@ -174,7 +187,6 @@ var DefaultMevConfig = MevConfig{
 	BuilderFeeCeil:        &defaultBuilderFeeCeil,
 	SentryURL:             "",
 	Builders:              nil,
-	BuilderRegistry:       BuilderRegistryConfig{PollInterval: RegistryDuration(DefaultBuilderRegistryPollInterval)},
 	ValidatorCommission:   &defaultValidatorCommission,
 	BidSimulationLeftOver: &defaultBidSimulationLeftOver,
 	NoInterruptLeftOver:   getDefaultNoInterruptLeftOver(),
@@ -205,9 +217,6 @@ func ApplyDefaultMinerConfig(cfg *Config) {
 	}
 
 	// check [Eth.Miner.Mev]
-	if cfg.Mev.BuilderRegistry.PollInterval <= 0 {
-		cfg.Mev.BuilderRegistry.PollInterval = RegistryDuration(DefaultBuilderRegistryPollInterval)
-	}
 	if cfg.Mev.Enabled == nil {
 		cfg.Mev.Enabled = &defaultMevEnabled
 		log.Info("ApplyDefaultMinerConfig", "Mev.Enabled", *cfg.Mev.Enabled)

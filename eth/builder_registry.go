@@ -107,11 +107,8 @@ func (r *builderRegistry) stop() {
 func (r *builderRegistry) run(ctx context.Context) {
 	timer := time.NewTimer(0)
 	defer timer.Stop()
-	interval := time.Duration(r.config.PollInterval)
-	if interval <= 0 {
-		interval = minerconfig.DefaultBuilderRegistryPollInterval
-	}
-	retry := min(2*time.Second, interval)
+	interval := r.config.EffectivePollInterval()
+	retry := 2 * time.Second
 	for {
 		select {
 		case <-ctx.Done():
@@ -129,7 +126,7 @@ func registryNextDelay(result string, interval time.Duration, retry *time.Durati
 		*retry = min(2*delay, time.Minute, interval)
 		return delay
 	}
-	*retry = min(2*time.Second, interval)
+	*retry = 2 * time.Second
 	return interval
 }
 
