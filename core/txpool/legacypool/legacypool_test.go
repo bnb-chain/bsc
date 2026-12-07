@@ -418,30 +418,24 @@ func testSetNonce(pool *LegacyPool, addr common.Address, nonce uint64) {
 	pool.mu.Unlock()
 }
 
-func TestValidateTxBlacklist(t *testing.T) {
-	t.Parallel()
-
-	pool, key := setupPool()
-	defer pool.Close()
-
-	tx := types.NewTransaction(0, types.NanoBlackList[0], big.NewInt(0), 21000, big.NewInt(1), nil)
-	tx, err := types.SignTx(tx, pool.signer, key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	pool.mu.Lock()
-	authorities, err := pool.validateTx(tx)
-	pool.mu.Unlock()
-	if !errors.Is(err, txpool.ErrInBlackList) || authorities != nil {
-		t.Fatalf("validateTx returned (%v, %v), want (nil, %v)", authorities, err, txpool.ErrInBlackList)
-	}
-}
-
 func TestInvalidTransactions(t *testing.T) {
 	t.Parallel()
 
 	pool, key := setupPool()
 	defer pool.Close()
+
+	// Check stateful validation directly, since basic validation also rejects this recipient.
+	blacklisted := types.MustSignNewTx(key, pool.signer, &types.LegacyTx{
+		To:       &types.NanoBlackList[0],
+		Gas:      params.TxGas,
+		GasPrice: big.NewInt(1),
+	})
+	pool.mu.Lock()
+	authorities, err := pool.validateTx(blacklisted)
+	pool.mu.Unlock()
+	if !errors.Is(err, txpool.ErrInBlackList) || authorities != nil {
+		t.Errorf("validateTx returned (%v, %v), want (nil, %v)", authorities, err, txpool.ErrInBlackList)
+	}
 
 	tx := transaction(0, 100, key)
 	from, _ := deriveSender(tx)
