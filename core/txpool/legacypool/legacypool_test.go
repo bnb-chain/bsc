@@ -275,20 +275,29 @@ func validatePoolInternals(pool *LegacyPool) error {
 			return fmt.Errorf("pending nonce mismatch: have %v, want %v", nonce, last+1)
 		}
 	}
-	// Ensure all auths in pool are tracked
-	for _, tx := range pool.all.txs {
-		for _, addr := range tx.SetCodeAuthorities() {
-			list := pool.all.auths[addr]
-			if i := slices.Index(list, tx.Hash()); i < 0 {
-				return fmt.Errorf("authority not tracked: addr %s, tx %s", addr, tx.Hash())
+	// Check the recovered authorities against both directions of the index.
+	for hash, tx := range pool.all.txs {
+		if want, have := tx.SetCodeAuthorities(), pool.all.authsByTx[hash]; !slices.Equal(want, have) {
+			return fmt.Errorf("authorities for %s: have %v, want %v", hash, have, want)
+		}
+	}
+	for hash, authorities := range pool.all.authsByTx {
+		if pool.all.txs[hash] == nil || len(authorities) == 0 {
+			return fmt.Errorf("unexpected authority snapshot for %s: %v", hash, authorities)
+		}
+		for _, addr := range authorities {
+			if !slices.Contains(pool.all.auths[addr], hash) {
+				return fmt.Errorf("missing authority index entry: addr %s, tx %s", addr, hash)
 			}
 		}
 	}
-	// Ensure all auths in pool have an associated tx.
 	for addr, hashes := range pool.all.auths {
+		if len(hashes) == 0 {
+			return fmt.Errorf("empty authority index entry for %s", addr)
+		}
 		for _, hash := range hashes {
-			if _, ok := pool.all.txs[hash]; !ok {
-				return fmt.Errorf("dangling authority, missing originating tx: addr %s, hash %s", addr, hash.Hex())
+			if !slices.Contains(pool.all.authsByTx[hash], addr) {
+				return fmt.Errorf("dangling authority index entry: addr %s, tx %s", addr, hash)
 			}
 		}
 	}
@@ -455,7 +464,7 @@ func TestQueue(t *testing.T) {
 	testAddBalance(pool, from, big.NewInt(1000))
 	<-pool.requestReset(nil, nil)
 
-	pool.enqueueTx(tx.Hash(), tx, true)
+	pool.enqueueTx(tx.Hash(), tx, true, nil)
 	<-pool.requestPromoteExecutables(newAccountSet(pool.signer, from))
 	if len(pool.pending) != 1 {
 		t.Error("expected valid txs to be 1 is", len(pool.pending))
@@ -464,7 +473,7 @@ func TestQueue(t *testing.T) {
 	tx = transaction(1, 100, key)
 	from, _ = deriveSender(tx)
 	testSetNonce(pool, from, 2)
-	pool.enqueueTx(tx.Hash(), tx, true)
+	pool.enqueueTx(tx.Hash(), tx, true, nil)
 
 	<-pool.requestPromoteExecutables(newAccountSet(pool.signer, from))
 	if _, ok := pool.pending[from].txs.items[tx.Nonce()]; ok {
@@ -488,9 +497,9 @@ func TestQueue2(t *testing.T) {
 	testAddBalance(pool, from, big.NewInt(1000))
 	pool.reset(nil, nil)
 
-	pool.enqueueTx(tx1.Hash(), tx1, true)
-	pool.enqueueTx(tx2.Hash(), tx2, true)
-	pool.enqueueTx(tx3.Hash(), tx3, true)
+	pool.enqueueTx(tx1.Hash(), tx1, true, nil)
+	pool.enqueueTx(tx2.Hash(), tx2, true, nil)
+	pool.enqueueTx(tx3.Hash(), tx3, true, nil)
 
 	pool.promoteExecutables([]common.Address{from})
 	if len(pool.pending) != 1 {
@@ -696,21 +705,21 @@ func TestDropping(t *testing.T) {
 		tx11 = transaction(11, 200, key)
 		tx12 = transaction(12, 300, key)
 	)
-	pool.all.Add(tx0)
+	pool.all.Add(tx0, nil)
 	pool.priced.Put(tx0)
 	pool.promoteTx(account, tx0.Hash(), tx0)
 
-	pool.all.Add(tx1)
+	pool.all.Add(tx1, nil)
 	pool.priced.Put(tx1)
 	pool.promoteTx(account, tx1.Hash(), tx1)
 
-	pool.all.Add(tx2)
+	pool.all.Add(tx2, nil)
 	pool.priced.Put(tx2)
 	pool.promoteTx(account, tx2.Hash(), tx2)
 
-	pool.enqueueTx(tx10.Hash(), tx10, true)
-	pool.enqueueTx(tx11.Hash(), tx11, true)
-	pool.enqueueTx(tx12.Hash(), tx12, true)
+	pool.enqueueTx(tx10.Hash(), tx10, true, nil)
+	pool.enqueueTx(tx11.Hash(), tx11, true, nil)
+	pool.enqueueTx(tx12.Hash(), tx12, true, nil)
 
 	// Check that pre and post validations leave the pool as is
 	if pool.pending[account].Len() != 3 {
@@ -2491,6 +2500,52 @@ func TestSetCodeTransactions(t *testing.T) {
 			},
 		},
 		{
+			name:   "reject-underpriced-queued-setcode-replacement",
+			queued: 1,
+			run: func(name string) {
+				original := setCodeTx(1, keyA, []unsignedAuth{{0, keyB}})
+				if err := pool.addRemoteSync(original); err != nil {
+					t.Fatalf("%s: failed to queue original transaction: %v", name, err)
+				}
+				replacement := setCodeTx(1, keyA, []unsignedAuth{{0, keyC}})
+				if err := pool.addRemoteSync(replacement); !errors.Is(err, txpool.ErrReplaceUnderpriced) {
+					t.Fatalf("%s: got %v, want %v", name, err, txpool.ErrReplaceUnderpriced)
+				}
+				if !pool.Has(original.Hash()) || pool.Has(replacement.Hash()) {
+					t.Fatalf("%s: rejected replacement changed pool membership", name)
+				}
+			},
+		},
+		{
+			name:    "track-only-unique-valid-authorities",
+			pending: 1,
+			run: func(name string) {
+				auth, err := types.SignSetCode(keyB, types.SetCodeAuthorization{
+					ChainID: *uint256.MustFromBig(params.TestChainConfig.ChainID),
+					Address: common.Address{0x42},
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				original := pricedSetCodeTxWithAuth(0, 250000, uint256.NewInt(1000), uint256.NewInt(1), keyA,
+					[]types.SetCodeAuthorization{auth, {}, auth})
+				if err := pool.addRemoteSync(original); err != nil {
+					t.Fatalf("%s: failed to add mixed authorization list: %v", name, err)
+				}
+				if err := validatePoolInternals(pool); err != nil {
+					t.Fatalf("%s: authority index differs from the transaction: %v", name, err)
+				}
+				replacement := pricedSetCodeTxWithAuth(0, 250000, uint256.NewInt(2000), uint256.NewInt(2), keyA,
+					[]types.SetCodeAuthorization{{}})
+				if err := pool.addRemoteSync(replacement); err != nil {
+					t.Fatalf("%s: failed to replace with no recoverable authority: %v", name, err)
+				}
+				if pool.HasPendingAuth(addrB) {
+					t.Fatalf("%s: replaced authority is still tracked", name)
+				}
+			},
+		},
+		{
 			// This test is analogous to the previous one, but the the replaced
 			// transaction is self-sponsored.
 			name:    "allow-tx-from-replaced-self-sponsor-authority",
@@ -2714,13 +2769,104 @@ func benchmarkFuturePromotion(b *testing.B, size int) {
 
 	for i := 0; i < size; i++ {
 		tx := transaction(uint64(1+i), 100000, key)
-		pool.enqueueTx(tx.Hash(), tx, true)
+		pool.enqueueTx(tx.Hash(), tx, true, nil)
 	}
 	// Benchmark the speed of pool validation
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		pool.promoteExecutables(nil)
 	}
+}
+
+// BenchmarkSetCodePoolWriteLock measures the time spent holding the pool write
+// lock during admission. Transaction preparation and pool reset are untimed.
+func BenchmarkSetCodePoolWriteLock(b *testing.B) {
+	for _, count := range []int{1, 4} {
+		b.Run(fmt.Sprintf("auths=%d", count), func(b *testing.B) {
+			b.Run("insert", func(b *testing.B) {
+				benchmarkSetCodePoolWriteLock(b, count, false)
+			})
+			b.Run("replace-pending", func(b *testing.B) {
+				benchmarkSetCodePoolWriteLock(b, count, true)
+			})
+		})
+	}
+}
+
+func benchmarkSetCodePoolWriteLock(b *testing.B, count int, replace bool) {
+	statedb, err := state.New(types.EmptyRootHash, state.NewDatabaseForTesting())
+	if err != nil {
+		b.Fatal(err)
+	}
+	chain := newTestBlockChain(params.MergedTestChainConfig, 1000000, statedb, new(event.Feed))
+	pool := New(testTxPoolConfig, chain)
+	if err := pool.Init(testTxPoolConfig.PriceLimit, chain.CurrentBlock(), newReserver()); err != nil {
+		b.Fatal(err)
+	}
+	defer pool.Close()
+
+	key := benchmarkSetCodeKey(b, 1)
+	testAddBalance(pool, crypto.PubkeyToAddress(key.PublicKey), big.NewInt(params.Ether))
+
+	auths := make([]unsignedAuth, count)
+	for i := range auths {
+		auths[i].key = benchmarkSetCodeKey(b, byte(i+2))
+	}
+	original := setCodeTx(0, key, auths)
+	candidate := original
+	if replace {
+		candidate = pricedSetCodeTx(0, original.Gas(), uint256.NewInt(2000), uint256.NewInt(2), key, auths)
+	}
+	encoded, err := candidate.MarshalBinary()
+	if err != nil {
+		b.Fatal(err)
+	}
+
+	var held time.Duration
+	for b.Loop() {
+		b.StopTimer()
+		pool.Clear()
+		if replace {
+			if err := pool.addRemoteSync(original); err != nil {
+				b.Fatal(err)
+			}
+			if status := pool.Status(original.Hash()); status != txpool.TxStatusPending {
+				b.Fatalf("original transaction is not pending: %v", status)
+			}
+		}
+		tx := new(types.Transaction)
+		if err := tx.UnmarshalBinary(encoded); err != nil {
+			b.Fatal(err)
+		}
+		if err := pool.ValidateTxBasics(tx); err != nil {
+			b.Fatal(err)
+		}
+
+		b.StartTimer()
+		pool.mu.Lock()
+		start := time.Now()
+		replaced, err := pool.add(tx)
+		duration := time.Since(start)
+		pool.mu.Unlock()
+
+		if err != nil || replaced != replace {
+			b.Fatalf("pool.add returned replaced=%t, err=%v, want replaced=%t", replaced, err, replace)
+		}
+		held += duration
+	}
+	b.ReportMetric(float64(held.Nanoseconds())/float64(b.N), "lock-ns/op")
+}
+
+// benchmarkSetCodeKey gives both versions identical signed transactions.
+func benchmarkSetCodeKey(b *testing.B, id byte) *ecdsa.PrivateKey {
+	b.Helper()
+	var raw [32]byte
+	raw[31] = id
+	key, err := crypto.ToECDSA(raw[:])
+	if err != nil {
+		b.Fatal(err)
+	}
+	return key
 }
 
 // Benchmarks the speed of batched transaction insertion.

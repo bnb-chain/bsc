@@ -606,10 +606,7 @@ func (pool *LegacyPool) validateTx(tx *types.Transaction) error {
 			return nil
 		},
 	}
-	if err := txpool.ValidateTransactionWithState(tx, pool.signer, opts); err != nil {
-		return err
-	}
-	return pool.validateAuth(tx)
+	return txpool.ValidateTransactionWithState(tx, pool.signer, opts)
 }
 
 // checkDelegationLimit determines if the tx sender is delegated or has a
@@ -639,41 +636,40 @@ func (pool *LegacyPool) checkDelegationLimit(tx *types.Transaction) error {
 }
 
 // validateAuth verifies that the transaction complies with code authorization
-// restrictions brought by SetCode transaction type.
-func (pool *LegacyPool) validateAuth(tx *types.Transaction) error {
+// restrictions brought by SetCode transaction type and returns its authorities.
+func (pool *LegacyPool) validateAuth(tx *types.Transaction) ([]common.Address, error) {
 	// Allow at most one in-flight tx for delegated accounts or those with a
 	// pending authorization.
 	if err := pool.checkDelegationLimit(tx); err != nil {
-		return err
+		return nil, err
 	}
 	// For symmetry, allow at most one in-flight tx for any authority with a
 	// pending transaction.
-	if auths := tx.SetCodeAuthorities(); len(auths) > 0 {
-		for _, auth := range auths {
-			var count int
-			if pending := pool.pending[auth]; pending != nil {
-				count += pending.Len()
-			}
-			if queue, ok := pool.queue.get(auth); ok {
-				count += queue.Len()
-			}
-			if count > 1 {
-				return ErrAuthorityReserved
-			}
-			// Because there is no exclusive lock held between different subpools
-			// when processing transactions, the SetCode transaction may be accepted
-			// while other transactions with the same sender address are also
-			// accepted simultaneously in the other pools.
-			//
-			// This scenario is considered acceptable, as the rule primarily ensures
-			// that attackers cannot easily stack a SetCode transaction when the sender
-			// is reserved by other pools.
-			if pool.reserver.Has(auth) {
-				return ErrAuthorityReserved
-			}
+	auths := tx.SetCodeAuthorities()
+	for _, auth := range auths {
+		var count int
+		if pending := pool.pending[auth]; pending != nil {
+			count += pending.Len()
+		}
+		if queue, ok := pool.queue.get(auth); ok {
+			count += queue.Len()
+		}
+		if count > 1 {
+			return nil, ErrAuthorityReserved
+		}
+		// Because there is no exclusive lock held between different subpools
+		// when processing transactions, the SetCode transaction may be accepted
+		// while other transactions with the same sender address are also
+		// accepted simultaneously in the other pools.
+		//
+		// This scenario is considered acceptable, as the rule primarily ensures
+		// that attackers cannot easily stack a SetCode transaction when the sender
+		// is reserved by other pools.
+		if pool.reserver.Has(auth) {
+			return nil, ErrAuthorityReserved
 		}
 	}
-	return nil
+	return auths, nil
 }
 
 // add validates a transaction and inserts it into the non-executable queue for later
@@ -688,8 +684,12 @@ func (pool *LegacyPool) add(tx *types.Transaction) (replaced bool, err error) {
 		return false, txpool.ErrAlreadyKnown
 	}
 
-	// If the transaction fails basic validation, discard it
-	if err := pool.validateTx(tx); err != nil {
+	// Check state and authority constraints before updating the pool.
+	var authorities []common.Address
+	if err = pool.validateTx(tx); err == nil {
+		authorities, err = pool.validateAuth(tx)
+	}
+	if err != nil {
 		log.Trace("Discarding invalid transaction", "hash", hash, "err", err)
 		invalidTxMeter.Mark(1)
 		return false, err
@@ -794,7 +794,7 @@ func (pool *LegacyPool) add(tx *types.Transaction) (replaced bool, err error) {
 			pool.priced.Removed(1)
 			pendingReplaceMeter.Mark(1)
 		}
-		pool.all.Add(tx)
+		pool.all.Add(tx, authorities)
 		pool.priced.Put(tx)
 		pool.queueTxEvent(tx)
 		log.Trace("Pooled new executable transaction", "hash", hash, "from", from, "to", tx.To())
@@ -804,7 +804,7 @@ func (pool *LegacyPool) add(tx *types.Transaction) (replaced bool, err error) {
 		return old != nil, nil
 	}
 	// New transaction isn't replacing a pending one, push into queue
-	replaced, err = pool.enqueueTx(hash, tx, true)
+	replaced, err = pool.enqueueTx(hash, tx, true, authorities)
 	if err != nil {
 		return false, err
 	}
@@ -837,10 +837,11 @@ func (pool *LegacyPool) isGapped(from common.Address, tx *types.Transaction) boo
 	return false
 }
 
-// enqueueTx inserts a new transaction into the non-executable transaction queue.
+// enqueueTx inserts a transaction into the non-executable transaction queue.
+// When addAll is set, it also adds the transaction and its authorities to the lookup.
 //
 // Note, this method assumes the pool lock is held!
-func (pool *LegacyPool) enqueueTx(hash common.Hash, tx *types.Transaction, addAll bool) (bool, error) {
+func (pool *LegacyPool) enqueueTx(hash common.Hash, tx *types.Transaction, addAll bool, authorities []common.Address) (bool, error) {
 	replaced, err := pool.queue.add(tx)
 	if err != nil {
 		return false, err
@@ -854,7 +855,7 @@ func (pool *LegacyPool) enqueueTx(hash common.Hash, tx *types.Transaction, addAl
 		log.Error("Missing transaction in lookup set, please report the issue", "hash", hash)
 	}
 	if addAll {
-		pool.all.Add(tx)
+		pool.all.Add(tx, authorities)
 		pool.priced.Put(tx)
 	}
 	return replaced != nil, nil
@@ -1105,7 +1106,7 @@ func (pool *LegacyPool) removeTx(hash common.Hash, outofbound bool, unreserve bo
 			// Postpone any invalidated transactions
 			for _, tx := range invalids {
 				// Internal shuffle shouldn't touch the lookup set.
-				pool.enqueueTx(tx.Hash(), tx, false)
+				pool.enqueueTx(tx.Hash(), tx, false, nil)
 			}
 			// Update the account nonce if needed
 			pool.pendingNonces.setIfLower(addr, tx.Nonce())
@@ -1581,7 +1582,7 @@ func (pool *LegacyPool) demoteUnexecutables() {
 			log.Trace("Demoting pending transaction", "hash", hash)
 
 			// Internal shuffle shouldn't touch the lookup set.
-			pool.enqueueTx(hash, tx, false)
+			pool.enqueueTx(hash, tx, false, nil)
 		}
 		pool.priced.Removed(len(olds) + len(drops))
 		pendingGauge.Dec(int64(len(olds) + len(drops) + len(invalids)))
@@ -1594,7 +1595,7 @@ func (pool *LegacyPool) demoteUnexecutables() {
 				log.Warn("Demoting invalidated transaction", "hash", hash)
 
 				// Internal shuffle shouldn't touch the lookup set.
-				pool.enqueueTx(hash, tx, false)
+				pool.enqueueTx(hash, tx, false, nil)
 			}
 			pendingGauge.Dec(int64(len(gapped)))
 		}
@@ -1672,14 +1673,16 @@ type lookup struct {
 	lock  sync.RWMutex
 	txs   map[common.Hash]*types.Transaction
 
-	auths map[common.Address][]common.Hash // All accounts with a pooled authorization
+	auths     map[common.Address][]common.Hash // All accounts with a pooled authorization
+	authsByTx map[common.Hash][]common.Address // Authorities recorded when each transaction was added
 }
 
 // newLookup returns a new lookup structure.
 func newLookup() *lookup {
 	return &lookup{
-		txs:   make(map[common.Hash]*types.Transaction),
-		auths: make(map[common.Address][]common.Hash),
+		txs:       make(map[common.Hash]*types.Transaction),
+		auths:     make(map[common.Address][]common.Hash),
+		authsByTx: make(map[common.Hash][]common.Address),
 	}
 }
 
@@ -1721,16 +1724,17 @@ func (t *lookup) Slots() int {
 	return t.slots
 }
 
-// Add adds a transaction to the lookup.
-func (t *lookup) Add(tx *types.Transaction) {
+// Add adds a transaction and takes ownership of its recovered authorities.
+func (t *lookup) Add(tx *types.Transaction, authorities []common.Address) {
 	t.lock.Lock()
 	defer t.lock.Unlock()
 
 	t.slots += numSlots(tx)
 	slotsGauge.Update(int64(t.slots))
 
-	t.txs[tx.Hash()] = tx
-	t.addAuthorities(tx)
+	hash := tx.Hash()
+	t.txs[hash] = tx
+	t.addAuthorities(hash, authorities)
 }
 
 // Remove removes a transaction from the lookup.
@@ -1743,7 +1747,7 @@ func (t *lookup) Remove(hash common.Hash) {
 		log.Error("No transaction found to be deleted", "hash", hash)
 		return
 	}
-	t.removeAuthorities(tx)
+	t.removeAuthorities(hash)
 	t.slots -= numSlots(tx)
 	slotsGauge.Update(int64(t.slots))
 
@@ -1758,6 +1762,7 @@ func (t *lookup) Clear() {
 	t.slots = 0
 	t.txs = make(map[common.Hash]*types.Transaction)
 	t.auths = make(map[common.Address][]common.Hash)
+	t.authsByTx = make(map[common.Hash][]common.Address)
 }
 
 // TxsBelowTip finds all remote transactions below the given tip threshold.
@@ -1772,28 +1777,35 @@ func (t *lookup) TxsBelowTip(threshold *big.Int) types.Transactions {
 	return found
 }
 
-// addAuthorities tracks the supplied tx in relation to each authority it
-// specifies.
-func (t *lookup) addAuthorities(tx *types.Transaction) {
-	for _, addr := range tx.SetCodeAuthorities() {
-		list, ok := t.auths[addr]
-		if !ok {
-			list = []common.Hash{}
-		}
-		if slices.Contains(list, tx.Hash()) {
+// addAuthorities tracks a transaction and its recovered authorities.
+func (t *lookup) addAuthorities(hash common.Hash, authorities []common.Address) {
+	if len(authorities) == 0 {
+		return
+	}
+	// Avoid retaining spare capacity from invalid or duplicate authorizations.
+	if cap(authorities) > len(authorities) {
+		authorities = slices.Clone(authorities)
+	}
+	t.authsByTx[hash] = authorities
+	for _, addr := range authorities {
+		list := t.auths[addr]
+		if slices.Contains(list, hash) {
 			// Don't add duplicates.
 			continue
 		}
-		list = append(list, tx.Hash())
+		list = append(list, hash)
 		t.auths[addr] = list
 	}
 }
 
 // removeAuthorities stops tracking the supplied tx in relation to its
 // authorities.
-func (t *lookup) removeAuthorities(tx *types.Transaction) {
-	hash := tx.Hash()
-	for _, addr := range tx.SetCodeAuthorities() {
+func (t *lookup) removeAuthorities(hash common.Hash) {
+	authorities, ok := t.authsByTx[hash]
+	if !ok {
+		return
+	}
+	for _, addr := range authorities {
 		list := t.auths[addr]
 		// Remove tx from tracker.
 		if i := slices.Index(list, hash); i >= 0 {
@@ -1808,6 +1820,7 @@ func (t *lookup) removeAuthorities(tx *types.Transaction) {
 		}
 		t.auths[addr] = list
 	}
+	delete(t.authsByTx, hash)
 }
 
 // hasAuth returns a flag indicating whether there are pending authorizations
