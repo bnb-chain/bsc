@@ -5014,6 +5014,33 @@ func TestEIP7910Config(t *testing.T) {
 	}
 }
 
+func TestEthConfigPtolemyPQ(t *testing.T) {
+	genesis := core.DefaultBSCGenesisBlock()
+	cfg := *genesis.Config
+	activation := *cfg.JennerTime + 10
+	cfg.PtolemyTime = nil
+	cfg.PtolemyPQTime = &activation
+	genesis.Config = &cfg
+
+	before, err := NewBlockChainAPI(configTimeBackend{nil, genesis, activation - 1}).Config(context.Background())
+	require.NoError(t, err)
+	require.NotNil(t, before.Current)
+	require.NotNil(t, before.Next)
+	require.Equal(t, activation, before.Next.ActivationTime)
+	require.NotEqual(t, before.Current.ForkId, before.Next.ForkId)
+	for name, address := range map[string]common.Address{
+		"MLDSA44VERIFY":        common.HexToAddress("0x71"),
+		"SLHDSASHA2128SVERIFY": common.HexToAddress("0x72"),
+	} {
+		require.NotContains(t, before.Current.Precompiles, name)
+		require.Equal(t, address, before.Next.Precompiles[name])
+	}
+
+	after, err := NewBlockChainAPI(configTimeBackend{nil, genesis, activation}).Config(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, before.Next, after.Current)
+}
+
 type configTimeBackend struct {
 	*testBackend
 	genesis *core.Genesis

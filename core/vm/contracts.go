@@ -26,6 +26,7 @@ import (
 	"math"
 	"math/big"
 	"math/bits"
+	"slices"
 
 	"github.com/consensys/gnark-crypto/ecc"
 	bls12381 "github.com/consensys/gnark-crypto/ecc/bls12-381"
@@ -460,6 +461,15 @@ var PrecompiledContractsJenner = PrecompiledContracts{
 	common.BytesToAddress([]byte{0x1, 0x00}): &p256Verify{eip7951: true},
 }
 
+var precompiledContractsPtolemyPQ = func() PrecompiledContracts {
+	contracts := maps.Clone(PrecompiledContractsJenner)
+	contracts[common.BytesToAddress([]byte{0x71})] = &mlDSA44Verify{}
+	contracts[common.BytesToAddress([]byte{0x72})] = &slhDSASHA2128sVerify{}
+	return contracts
+}()
+
+var precompiledAddressesPtolemyPQ = slices.Collect(maps.Keys(precompiledContractsPtolemyPQ))
+
 // PrecompiledContractsP256Verify contains the precompiled Ethereum
 // contract specified in EIP-7212. This is exported for testing purposes.
 var PrecompiledContractsP256Verify = PrecompiledContracts{
@@ -573,6 +583,8 @@ func activePrecompiledContracts(rules params.Rules) *PrecompiledContracts {
 		return &PrecompiledContractsVerkle
 	case rules.IsBogota:
 		return &PrecompiledContractsOsaka
+	case rules.IsPtolemyPQ:
+		return &precompiledContractsPtolemyPQ
 	case rules.IsJenner:
 		return &PrecompiledContractsJenner
 	case rules.IsPasteur:
@@ -632,6 +644,8 @@ func ActivePrecompiles(rules params.Rules) []common.Address {
 	switch {
 	case rules.IsBogota:
 		return PrecompiledAddressesOsaka
+	case rules.IsPtolemyPQ:
+		return precompiledAddressesPtolemyPQ
 	case rules.IsJenner:
 		return PrecompiledAddressesJenner
 	case rules.IsPasteur:

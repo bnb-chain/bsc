@@ -106,8 +106,8 @@ func payloadVersion(config *params.ChainConfig, time uint64) engine.PayloadVersi
 	switch config.LatestFork(time) {
 	case forks.Amsterdam:
 		return engine.PayloadV4
-	// BSC-only forks through Ptolemy use PayloadV3.
-	case forks.Bogota, forks.BPO5, forks.BPO4, forks.BPO3, forks.BPO2, forks.BPO1, forks.Ptolemy, forks.Jenner, forks.Pasteur, forks.Mendel, forks.Osaka,
+	// BSC-only forks use PayloadV3.
+	case forks.Bogota, forks.BPO5, forks.BPO4, forks.BPO3, forks.BPO2, forks.BPO1, forks.PtolemyPQ, forks.Ptolemy, forks.Jenner, forks.Pasteur, forks.Mendel, forks.Osaka,
 		forks.Fermi, forks.Maxwell, forks.Lorentz, forks.Prague, forks.Cancun:
 		return engine.PayloadV3
 	case forks.Paris, forks.Shanghai:
