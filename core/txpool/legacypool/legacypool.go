@@ -646,27 +646,29 @@ func (pool *LegacyPool) validateAuth(tx *types.Transaction) ([]common.Address, e
 	// For symmetry, allow at most one in-flight tx for any authority with a
 	// pending transaction.
 	auths := tx.SetCodeAuthorities()
-	for _, auth := range auths {
-		var count int
-		if pending := pool.pending[auth]; pending != nil {
-			count += pending.Len()
-		}
-		if queue, ok := pool.queue.get(auth); ok {
-			count += queue.Len()
-		}
-		if count > 1 {
-			return nil, ErrAuthorityReserved
-		}
-		// Because there is no exclusive lock held between different subpools
-		// when processing transactions, the SetCode transaction may be accepted
-		// while other transactions with the same sender address are also
-		// accepted simultaneously in the other pools.
-		//
-		// This scenario is considered acceptable, as the rule primarily ensures
-		// that attackers cannot easily stack a SetCode transaction when the sender
-		// is reserved by other pools.
-		if pool.reserver.Has(auth) {
-			return nil, ErrAuthorityReserved
+	if len(auths) > 0 {
+		for _, auth := range auths {
+			var count int
+			if pending := pool.pending[auth]; pending != nil {
+				count += pending.Len()
+			}
+			if queue, ok := pool.queue.get(auth); ok {
+				count += queue.Len()
+			}
+			if count > 1 {
+				return nil, ErrAuthorityReserved
+			}
+			// Because there is no exclusive lock held between different subpools
+			// when processing transactions, the SetCode transaction may be accepted
+			// while other transactions with the same sender address are also
+			// accepted simultaneously in the other pools.
+			//
+			// This scenario is considered acceptable, as the rule primarily ensures
+			// that attackers cannot easily stack a SetCode transaction when the sender
+			// is reserved by other pools.
+			if pool.reserver.Has(auth) {
+				return nil, ErrAuthorityReserved
+			}
 		}
 	}
 	return auths, nil
