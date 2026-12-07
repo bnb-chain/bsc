@@ -418,6 +418,25 @@ func testSetNonce(pool *LegacyPool, addr common.Address, nonce uint64) {
 	pool.mu.Unlock()
 }
 
+func TestValidateTxBlacklist(t *testing.T) {
+	t.Parallel()
+
+	pool, key := setupPool()
+	defer pool.Close()
+
+	tx := types.NewTransaction(0, types.NanoBlackList[0], big.NewInt(0), 21000, big.NewInt(1), nil)
+	tx, err := types.SignTx(tx, pool.signer, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool.mu.Lock()
+	authorities, err := pool.validateTx(tx)
+	pool.mu.Unlock()
+	if !errors.Is(err, txpool.ErrInBlackList) || authorities != nil {
+		t.Fatalf("validateTx returned (%v, %v), want (nil, %v)", authorities, err, txpool.ErrInBlackList)
+	}
+}
+
 func TestInvalidTransactions(t *testing.T) {
 	t.Parallel()
 

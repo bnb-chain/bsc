@@ -572,17 +572,17 @@ func (pool *LegacyPool) ValidateTxBasics(tx *types.Transaction) error {
 	return txpool.ValidateTransaction(tx, pool.currentHead.Load(), pool.signer, opts)
 }
 
-// validateTx checks whether a transaction is valid according to the consensus
-// rules and adheres to some heuristic limits of the local node (price and size).
-func (pool *LegacyPool) validateTx(tx *types.Transaction) error {
+// validateTx checks the transaction against the current state and pool rules
+// and returns its recovered SetCode authorities.
+func (pool *LegacyPool) validateTx(tx *types.Transaction) ([]common.Address, error) {
 	sender, err := types.Sender(pool.signer, tx)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	for _, blackAddr := range types.NanoBlackList {
 		if sender == blackAddr || (tx.To() != nil && *tx.To() == blackAddr) {
 			log.Error("blacklist account detected", "account", blackAddr, "tx", tx.Hash())
-			return txpool.ErrInBlackList
+			return nil, txpool.ErrInBlackList
 		}
 	}
 
@@ -606,7 +606,10 @@ func (pool *LegacyPool) validateTx(tx *types.Transaction) error {
 			return nil
 		},
 	}
-	return txpool.ValidateTransactionWithState(tx, pool.signer, opts)
+	if err := txpool.ValidateTransactionWithState(tx, pool.signer, opts); err != nil {
+		return nil, err
+	}
+	return pool.validateAuth(tx)
 }
 
 // checkDelegationLimit determines if the tx sender is delegated or has a
@@ -687,10 +690,7 @@ func (pool *LegacyPool) add(tx *types.Transaction) (replaced bool, err error) {
 	}
 
 	// Check state and authority constraints before updating the pool.
-	var authorities []common.Address
-	if err = pool.validateTx(tx); err == nil {
-		authorities, err = pool.validateAuth(tx)
-	}
+	authorities, err := pool.validateTx(tx)
 	if err != nil {
 		log.Trace("Discarding invalid transaction", "hash", hash, "err", err)
 		invalidTxMeter.Mark(1)
