@@ -94,3 +94,37 @@ func TestBSCAmsterdamIsNotSchedulable(t *testing.T) {
 		}
 	}
 }
+
+func TestPtolemyPQFork(t *testing.T) {
+	base := *BSCChainConfig
+	base.PtolemyPQTime = nil
+	cfg := base
+	activation := *cfg.JennerTime + 10
+	cfg.PtolemyPQTime = &activation
+	number := cfg.LondonBlock
+
+	if err := cfg.CheckConfigForkOrder(); err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Rules(number, false, activation-1).IsPtolemyPQ ||
+		!cfg.Rules(number, false, activation).IsPtolemyPQ {
+		t.Fatal("PtolemyPQ must activate independently at its configured timestamp")
+	}
+	if err := cfg.CheckCompatible(&base, number.Uint64(), activation); err == nil || err.RewindToTime != activation-1 {
+		t.Fatalf("incompatible activation: got %v, want rewind to %d", err, activation-1)
+	}
+
+	for _, jennerTime := range []*uint64{nil, &activation} {
+		invalid := cfg
+		invalid.JennerTime = jennerTime
+		if invalid.IsPtolemyPQ(number, activation) || invalid.CheckConfigForkOrder() == nil {
+			t.Fatal("PtolemyPQ must be scheduled after Jenner")
+		}
+	}
+
+	ethereum := *MainnetChainConfig
+	ethereum.PtolemyPQTime = &activation
+	if ethereum.IsPtolemyPQ(ethereum.LondonBlock, activation) || ethereum.CheckConfigForkOrder() == nil {
+		t.Fatal("Ethereum must not activate or schedule PtolemyPQ")
+	}
+}

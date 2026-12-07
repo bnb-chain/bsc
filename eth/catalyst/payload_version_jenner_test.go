@@ -30,4 +30,10 @@ func TestPayloadVersionJenner(t *testing.T) {
 	if v := payloadVersion(&config, jennerTime); v != engine.PayloadV3 {
 		t.Fatalf("Jenner payloadVersion = %v, want V3", v)
 	}
+
+	pqTime := jennerTime + 1
+	config.PtolemyPQTime = &pqTime
+	if v := payloadVersion(&config, pqTime); v != engine.PayloadV3 {
+		t.Fatalf("PtolemyPQ payloadVersion = %v, want V3", v)
+	}
 }
