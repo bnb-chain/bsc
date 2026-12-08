@@ -21,6 +21,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core"
 	"github.com/ethereum/go-ethereum/eth/downloader"
 	"github.com/ethereum/go-ethereum/eth/ethconfig"
@@ -46,6 +47,60 @@ func TestShouldRandomizeSyncPeer(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			require.Equal(t, tt.want, shouldRandomizeSyncPeer(tt.peerTD, localTD))
+		})
+	}
+}
+
+func TestPeerForSync(t *testing.T) {
+	handler := newTestHandler(ethconfig.FullSync)
+	defer handler.close()
+
+	// Exchange status over an in-memory pipe to initialize both peers' advertised TD.
+	outRW, inRW := p2p.MsgPipe()
+	defer outRW.Close()
+	out := eth.NewPeer(eth.ETH68, p2p.NewPeer(enode.ID{1}, "out", nil), outRW, nil, nil)
+	in := eth.NewPeer(eth.ETH68, p2p.NewInboundPeer(enode.ID{2}, "in", nil), inRW, nil, nil)
+	defer out.Close()
+	defer in.Close()
+	done := make(chan error, 1)
+	go func() {
+		done <- out.Handshake(1, handler.chain, eth.BlockRangeUpdatePacket{}, big.NewInt(1), nil)
+	}()
+	require.NoError(t, in.Handshake(1, handler.chain, eth.BlockRangeUpdatePacket{}, big.NewInt(1), nil))
+	require.NoError(t, <-done)
+
+	ps := newPeerSet()
+	ps.peers[out.ID()] = &ethPeer{Peer: out}
+	ps.peers[in.ID()] = &ethPeer{Peer: in}
+	localTD := big.NewInt(100)
+	for _, tc := range []struct {
+		name        string
+		outTD, inTD int64
+		outLagging  bool
+		inLagging   bool
+		want        *eth.Peer
+	}{
+		{name: "both ahead", outTD: 101, inTD: 999, want: out},
+		{name: "outbound equal", outTD: 100, inTD: 101, want: in},
+		{name: "outbound behind", outTD: 99, inTD: 101, want: in},
+		{name: "outbound lagging", outTD: 102, inTD: 101, outLagging: true, want: in},
+		{name: "inbound lagging", outTD: 100, inTD: 101, inLagging: true},
+		{name: "neither ahead", outTD: 99, inTD: 100},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out.SetHead(common.Hash{}, big.NewInt(tc.outTD))
+			in.SetHead(common.Hash{}, big.NewInt(tc.inTD))
+			if tc.outLagging {
+				out.MarkLagging()
+			}
+			if tc.inLagging {
+				in.MarkLagging()
+			}
+			for range 64 {
+				if got := ps.peerForSync(localTD); got != tc.want {
+					t.Fatalf("peerForSync returned %p, want %p", got, tc.want)
+				}
+			}
 		})
 	}
 }

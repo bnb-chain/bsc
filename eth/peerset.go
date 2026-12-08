@@ -484,24 +484,33 @@ func (ps *peerSet) snapLen() int {
 	return ps.snapPeers
 }
 
-// peerForSync selects uniformly among non-lagging peers ahead of the local TD.
+// peerForSync selects uniformly among non-lagging peers ahead of the local TD,
+// preferring outbound peers whenever any are eligible.
 func (ps *peerSet) peerForSync(localTD *big.Int) *eth.Peer {
 	ps.lock.RLock()
 	defer ps.lock.RUnlock()
 
-	peers := make([]*eth.Peer, 0, len(ps.peers))
+	var outbound, inbound []*eth.Peer
 	for _, p := range ps.peers {
 		if p.Lagging() {
 			continue
 		}
-		if _, td := p.Head(); td.Cmp(localTD) > 0 {
-			peers = append(peers, p.Peer)
+		if _, td := p.Head(); td.Cmp(localTD) <= 0 {
+			continue
+		}
+		if p.Inbound() {
+			inbound = append(inbound, p.Peer)
+		} else {
+			outbound = append(outbound, p.Peer)
 		}
 	}
-	if len(peers) == 0 {
-		return nil
+	if len(outbound) > 0 {
+		return outbound[rand.Intn(len(outbound))]
 	}
-	return peers[rand.Intn(len(peers))]
+	if len(inbound) > 0 {
+		return inbound[rand.Intn(len(inbound))]
+	}
+	return nil
 }
 
 // peerWithHighestTD retrieves the known peer with the currently highest total
