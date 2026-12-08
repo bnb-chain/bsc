@@ -703,6 +703,55 @@ func TestIsSystemTransaction(t *testing.T) {
 	}
 }
 
+func TestVerifyUnsealedHeaderTurnLength(t *testing.T) {
+	bohrTime := uint64(10)
+	config := &params.ChainConfig{
+		ChainID: big.NewInt(56), Parlia: &params.ParliaConfig{},
+		LondonBlock: new(big.Int), LubanBlock: new(big.Int), BohrTime: &bohrTime,
+	}
+	engine := New(config, nil, nil, common.Hash{})
+	baseFee := big.NewInt(params.InitialBaseFeeForBSC)
+	for _, tc := range []struct {
+		name         string
+		number, time uint64
+		turnLength   uint8
+		want         error
+	}{
+		{"checkpoint before Bohr", defaultEpochLength, bohrTime - 1, 0, nil},
+		{"ordinary block after Bohr", defaultEpochLength + 1, bohrTime + 1, 0, nil},
+		{"valid checkpoint at Bohr", defaultEpochLength, bohrTime, 1, nil},
+		{"valid checkpoint after Bohr", defaultEpochLength, bohrTime + 1, 16, nil},
+		{"zero at Bohr", defaultEpochLength, bohrTime, 0, errInvalidTurnLength},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			parent := &types.Header{Number: new(big.Int).SetUint64(tc.number - 1), Time: tc.time - 3, GasLimit: 30_000_000, BaseFee: baseFee}
+			parentHash := parent.Hash()
+			chain := &finalizedHeaderChain{cfg: config, byHash: map[common.Hash]*types.Header{parentHash: parent}}
+			engine.recentSnaps.Add(parentHash, newSnapshot(config.Parlia, engine.signatures, tc.number-1, parentHash, []common.Address{testAddr}, nil, nil))
+			header := &types.Header{
+				ParentHash: parentHash, Number: new(big.Int).SetUint64(tc.number), Time: tc.time,
+				Coinbase: testAddr, Difficulty: new(big.Int).Set(diffInTurn), UncleHash: types.EmptyUncleHash,
+				GasLimit: parent.GasLimit, BaseFee: baseFee,
+				Extra: make([]byte, extraVanity),
+			}
+			if tc.number == defaultEpochLength {
+				header.Extra = append(header.Extra, 1)
+				header.Extra = append(header.Extra, make([]byte, validatorBytesLength)...)
+				if tc.time >= bohrTime {
+					header.Extra = append(header.Extra, tc.turnLength)
+				}
+			}
+			header.Extra = append(header.Extra, make([]byte, extraSeal)...)
+			if tc.time >= bohrTime {
+				header.ParentBeaconRoot = new(common.Hash)
+			}
+			if err := engine.VerifyUnsealedHeader(chain, header, nil); err != tc.want {
+				t.Fatalf("VerifyUnsealedHeader returned %v, want %v", err, tc.want)
+			}
+		})
+	}
+}
+
 func TestVerifyHeaderRejectsAmsterdamFieldsBeforeFork(t *testing.T) {
 	config := &params.ChainConfig{ChainID: big.NewInt(56), Parlia: &params.ParliaConfig{}}
 	parent := &types.Header{Number: big.NewInt(0), GasLimit: 30_000_000, Time: 1}

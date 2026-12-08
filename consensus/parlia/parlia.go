@@ -148,7 +148,7 @@ var (
 	errInvalidSpanValidators = errors.New("invalid validator list on sprint end block")
 
 	// errInvalidTurnLength is returned if a block contains an
-	// invalid length of turn (i.e. no data left after parsing validators).
+	// invalid length of turn (missing or zero).
 	errInvalidTurnLength = errors.New("invalid turnLength")
 
 	// errInvalidMixDigest is returned if a block's mix digest is non-zero.
@@ -624,6 +624,9 @@ func (p *Parlia) VerifyUnsealedHeader(chain consensus.ChainHeaderReader, header 
 	}
 	if isEpoch && len(signersBytes) == 0 {
 		return errInvalidSpanValidators
+	}
+	if _, err := parseTurnLength(header, p.chainConfig, epochLength); err != nil {
+		return err
 	}
 
 	lorentz := chain.Config().IsLorentz(header.Number, header.Time)
