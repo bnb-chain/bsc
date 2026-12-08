@@ -786,7 +786,7 @@ func (b *testBackend) GetBidBlockPermission(builder common.Address) buildertypes
 func (b *testBackend) MevParams() *buildertypes.MevParams {
 	return &buildertypes.MevParams{}
 }
-func (b *testBackend) StartMev()                                                  {}
+func (b *testBackend) StartMev() error                                            { return nil }
 func (b *testBackend) StopMev()                                                   {}
 func (b *testBackend) AddBuilder(builder common.Address, builderUrl string) error { return nil }
 func (b *testBackend) RemoveBuilder(builder common.Address) error                 { return nil }

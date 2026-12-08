@@ -18,6 +18,7 @@
 package minerconfig
 
 import (
+	"errors"
 	"math/big"
 	"time"
 
@@ -113,13 +114,59 @@ type BuilderConfig struct {
 	URL     string
 }
 
+// RegistryDuration supports duration strings (for example "10m") in TOML.
+type RegistryDuration time.Duration
+
+func (d RegistryDuration) MarshalText() ([]byte, error) {
+	return []byte(time.Duration(d).String()), nil
+}
+
+func (d *RegistryDuration) UnmarshalText(text []byte) error {
+	parsed, err := time.ParseDuration(string(text))
+	if err != nil {
+		return err
+	}
+	*d = RegistryDuration(parsed)
+	return nil
+}
+
+// BuilderRegistryConfig controls local syncing of the on-chain builder list.
+// Local admission starts with an empty list and applies each successful snapshot.
+type BuilderRegistryConfig struct {
+	ContractAddress common.Address
+	PollInterval    RegistryDuration // Positive values below ten seconds are rounded up.
+}
+
+const DefaultBuilderRegistryPollInterval = 10 * time.Minute
+
+// EffectivePollInterval applies the default and lower bound for regular polls.
+func (c BuilderRegistryConfig) EffectivePollInterval() time.Duration {
+	if c.PollInterval <= 0 {
+		return DefaultBuilderRegistryPollInterval
+	}
+	const minimum = 10 * time.Second
+	if configured := time.Duration(c.PollInterval); configured < minimum {
+		log.Warn("Builder registry PollInterval below minimum", "configured", configured.String(), "effective", minimum.String())
+		return minimum
+	}
+	return time.Duration(c.PollInterval)
+}
+
+// ValidateAdmission checks the configuration when enabling MEV at startup or by RPC.
+func (c MevConfig) ValidateAdmission() error {
+	if !c.DelegateAdmissionToSentry && c.BuilderRegistry.ContractAddress == (common.Address{}) {
+		return errors.New("Mev.BuilderRegistry.ContractAddress is required")
+	}
+	return nil
+}
+
 type MevConfig struct {
 	Enabled               *bool           `toml:",omitempty"` // Whether to enable Mev or not
 	BidBlockEnabled       *bool           `toml:",omitempty"` // Whether to accept SendBidBlock RPC (BEP-675); coexists with legacy SendBid
 	GreedyMergeTx         *bool           `toml:",omitempty"` // Whether to merge local transactions to the bid
 	BuilderFeeCeil        *string         `toml:",omitempty"` // The maximum builder fee of a bid
-	SentryURL             string          // The url of Mev sentry
-	Builders              []BuilderConfig // The list of builders
+	SentryURL             string          // MEV sentry endpoint for bid issue reports.
+	Builders              []BuilderConfig // Local builder endpoints for bid issue reports.
 	ValidatorCommission   *uint64         `toml:",omitempty"` // 100 means the validator claims 1% from block reward
 	BidSimulationLeftOver *time.Duration  `toml:",omitempty"`
 	NoInterruptLeftOver   *time.Duration  `toml:",omitempty"`
@@ -128,6 +175,9 @@ type MevConfig struct {
 	GRPCDisabled          bool            `toml:",omitempty"` // Whether to disable the BEP-675 BidBlockService
 	GRPCConcurrency       uint32          `toml:",omitempty"` // Maximum in-flight gRPC SendBidBlock calls; 0 uses the default
 	GRPCRequestTimeout    time.Duration   `toml:",omitempty"` // Total gRPC request timeout, including body upload; 0 uses the default
+
+	DelegateAdmissionToSentry bool // Trust the upstream sentry to enforce the builder allowlist.
+	BuilderRegistry           BuilderRegistryConfig
 }
 
 var DefaultMevConfig = MevConfig{
