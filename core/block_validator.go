@@ -117,7 +117,7 @@ func (v *BlockValidator) ValidateBody(block *types.Block) error {
 			return nil
 		},
 		func() error {
-			if v.config.IsBlockAccessList(block.Number(), block.Time()) {
+			if v.config.IsBALEnabled(block.Number(), block.Time()) {
 				if block.Header().BlockAccessListHash == nil {
 					return errors.New("block access list hash not set in header")
 				}
@@ -196,7 +196,7 @@ func (v *BlockValidator) ValidateState(block *types.Block, statedb *state.StateD
 		return err
 	}
 	rules := v.config.Rules(header.Number, header.Difficulty.Sign() == 0, header.Time)
-	if rules.IsBlockAccessList() {
+	if rules.IsBALEnabled() {
 		enc, local := res.encodedAccessList()
 		if enc == nil {
 			return errors.New("block access list reconstruction is unavailable")

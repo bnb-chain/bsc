@@ -227,7 +227,7 @@ func (p *StateProcessor) Process(ctx context.Context, block *types.Block, stated
 
 	// The access list is final, let the pipeline encode it while the block is
 	// validated.
-	if evm.GetRules().IsBlockAccessList() {
+	if evm.GetRules().IsBALEnabled() {
 		pipeline.feedBAL(blockAccessList)
 	}
 
@@ -252,7 +252,7 @@ func PreExecution(ctx context.Context, beaconRoot *common.Hash, parent *types.He
 	defer spanEnd(nil)
 
 	var blockAccessList *bal.ConstructionBlockAccessList
-	if evm.GetRules().IsBlockAccessList() {
+	if evm.GetRules().IsBALEnabled() {
 		blockAccessList = bal.NewConstructionBlockAccessList()
 	}
 	systemcontracts.TryUpdateBuildInSystemContract(config, number, parent.Time, time, evm.StateDB, true)
@@ -278,7 +278,7 @@ func PostExecution(ctx context.Context, config *params.ChainConfig, number *big.
 	_, _, spanEnd := telemetry.StartSpan(ctx, "core.postExecution")
 	defer spanEnd(&err)
 
-	if evm.GetRules().IsBlockAccessList() {
+	if evm.GetRules().IsBALEnabled() {
 		blockAccessList = bal.NewConstructionBlockAccessList()
 	}
 	if config.IsInBSC() {
@@ -545,7 +545,7 @@ func ProcessBeaconBlockRoot(beaconRoot common.Hash, evm *vm.EVM, blockAccessList
 		evm.StateDB.AccessEvents().Merge(evm.AccessEvents)
 	}
 	accessList := evm.StateDB.Finalise(evm.GetRules())
-	if evm.GetRules().IsBlockAccessList() {
+	if evm.GetRules().IsBALEnabled() {
 		blockAccessList.Merge(accessList)
 	}
 }
@@ -580,7 +580,7 @@ func ProcessParentBlockHash(prevHash common.Hash, evm *vm.EVM, blockAccessList *
 		evm.StateDB.AccessEvents().Merge(evm.AccessEvents)
 	}
 	accessList := evm.StateDB.Finalise(evm.GetRules())
-	if evm.GetRules().IsBlockAccessList() {
+	if evm.GetRules().IsBALEnabled() {
 		blockAccessList.Merge(accessList)
 	}
 }
@@ -703,7 +703,7 @@ func AssembleBlock(engine consensus.Engine, chain consensus.ChainHeaderReader, h
 	}
 	rules := chain.Config().Rules(header.Number, header.Difficulty.Sign() == 0, header.Time)
 	header.Root = state.IntermediateRoot(rules)
-	if rules.IsBlockAccessList() {
+	if rules.IsBALEnabled() {
 		if len(blockAccessLists) != 1 || blockAccessLists[0] == nil {
 			return nil, nil, errors.New("missing block access list for assembly")
 		}

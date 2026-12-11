@@ -86,18 +86,18 @@ func TestPtolemyFork(t *testing.T) {
 	if rules := cfg.Rules(number, false, activation); !rules.IsPtolemy || rules.IsAmsterdam {
 		t.Fatalf("activation rules: Ptolemy=%t, Amsterdam=%t", rules.IsPtolemy, rules.IsAmsterdam)
 	}
-	if cfg.IsBlockAccessList(number, activation-1) || !cfg.IsBlockAccessList(number, activation+1) ||
-		!cfg.Rules(number, false, activation+1).IsBlockAccessList() {
+	if cfg.IsBALEnabled(number, activation-1) || !cfg.IsBALEnabled(number, activation+1) ||
+		!cfg.Rules(number, false, activation+1).IsBALEnabled() {
 		t.Fatal("Ptolemy BAL must remain active after the activation block")
 	}
 	amsterdam := activation + 20
 	cfg.AmsterdamTime = &amsterdam
-	if rules := cfg.Rules(number, false, amsterdam); !rules.IsAmsterdam || !rules.IsBlockAccessList() {
+	if rules := cfg.Rules(number, false, amsterdam); !rules.IsAmsterdam || !rules.IsBALEnabled() {
 		t.Fatal("Ptolemy must remain active at Amsterdam")
 	}
 	amsterdamOnly := base
 	amsterdamOnly.AmsterdamTime = &amsterdam
-	if amsterdamOnly.IsBlockAccessList(number, amsterdam) || amsterdamOnly.Rules(number, false, amsterdam).IsBlockAccessList() {
+	if amsterdamOnly.IsBALEnabled(number, amsterdam) || amsterdamOnly.Rules(number, false, amsterdam).IsBALEnabled() {
 		t.Fatal("Amsterdam must not enable BAL on BSC")
 	}
 	if err := cfg.CheckCompatible(&base, number.Uint64(), activation); err == nil || err.RewindToTime != activation-1 {
@@ -116,7 +116,7 @@ func TestPtolemyFork(t *testing.T) {
 	}
 	ethereum.PtolemyTime = nil
 	ethereum.AmsterdamTime = &amsterdam
-	if !ethereum.IsBlockAccessList(number, amsterdam) || !ethereum.Rules(number, true, amsterdam).IsBlockAccessList() {
+	if !ethereum.IsBALEnabled(number, amsterdam) || !ethereum.Rules(number, true, amsterdam).IsBALEnabled() {
 		t.Fatal("Amsterdam must enable BAL on Ethereum")
 	}
 }

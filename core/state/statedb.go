@@ -1622,7 +1622,7 @@ func (s *StateDB) Prepare(rules params.Rules, sender, coinbase common.Address, d
 	// Reset transient storage at the beginning of transaction execution
 	s.transientStorage = newTransientStorage()
 
-	if rules.IsBlockAccessList() {
+	if rules.IsBALEnabled() {
 		s.stateAccessList = bal.NewConstructionBlockAccessList()
 	}
 }

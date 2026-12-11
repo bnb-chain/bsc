@@ -2973,7 +2973,7 @@ func (bc *BlockChain) ProcessBlock(ctx context.Context, parentRoot common.Hash, 
 	// Attach the computed block access list so it gets persisted alongside the
 	// block. The validator has already verified the hash matches the header.
 	// Skip pre-fork blocks to avoid persisting and serving empty BALs.
-	if enc, _ := res.encodedAccessList(); enc != nil && block.AccessList() == nil && bc.chainConfig.IsBlockAccessList(block.Number(), block.Time()) {
+	if enc, _ := res.encodedAccessList(); enc != nil && block.AccessList() == nil && bc.chainConfig.IsBALEnabled(block.Number(), block.Time()) {
 		block = block.WithAccessListUnsafe(enc)
 	}
 

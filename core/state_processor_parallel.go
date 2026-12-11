@@ -69,7 +69,7 @@ func supportsParallelExecution(block *types.Block, config *params.ChainConfig, w
 	if wantWitness {
 		return false
 	}
-	return block.AccessList() != nil && config.IsBlockAccessList(block.Number(), block.Time())
+	return block.AccessList() != nil && config.IsBALEnabled(block.Number(), block.Time())
 }
 
 // txExecResult holds the per-transaction outcome of parallel execution.

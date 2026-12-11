@@ -696,7 +696,7 @@ func RunPrecompiledContract(stateDB StateDB, p PrecompiledContract, address comm
 		logger.EmitGasChange(prior.AsTracing(), gas.AsTracing(), tracing.GasChangeCallPrecompiledContract)
 	}
 	// Touch the precompile when recording the block access list.
-	if rules.IsBlockAccessList() {
+	if rules.IsBALEnabled() {
 		stateDB.Touch(address)
 	}
 	// Precompiles that need the block context implement the optional

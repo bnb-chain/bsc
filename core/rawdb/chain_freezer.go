@@ -332,7 +332,7 @@ func (f *chainFreezer) freeze(db ethdb.KeyValueStore, continueFreeze bool) {
 			f.tryPruneBlobAncientTable(env, number)
 		}
 		f.tryPruneHistoryBlock(number)
-		if env != nil && env.ChainCfg != nil && env.ChainCfg.IsBlockAccessList(head.Number, head.Time) {
+		if env != nil && env.ChainCfg != nil && env.ChainCfg.IsBALEnabled(head.Number, head.Time) {
 			f.tryPruneBALs(chainDB, env.ChainCfg)
 		}
 
@@ -591,7 +591,7 @@ func (f *chainFreezer) tryPruneBALs(db ethdb.Reader, config *params.ChainConfig)
 		return
 	}
 	finalized := ReadHeader(db, finalizedHash, finalizedNumber)
-	if finalized == nil || !config.IsBlockAccessList(finalized.Number, finalized.Time) {
+	if finalized == nil || !config.IsBALEnabled(finalized.Number, finalized.Time) {
 		return
 	}
 	oldTail, err := f.TruncateTail(ChainFreezerBALGroup, floor)
