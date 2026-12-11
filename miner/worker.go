@@ -132,6 +132,29 @@ func (w *worker) maxBlobsPerBlock(time uint64) int {
 	return maxBlobs
 }
 
+type blockBuildingChain interface {
+	consensus.ChainReader
+	core.ChainContext
+}
+
+// parentContext keeps a block build on a single parent and chain view.
+// openState returns a fresh writable state for each build attempt.
+type parentContext struct {
+	header    *types.Header
+	chain     blockBuildingChain
+	openState func() (*state.StateDB, error)
+}
+
+func (w *worker) importedParent(header *types.Header) *parentContext {
+	return &parentContext{
+		header: header,
+		chain:  w.chain,
+		openState: func() (*state.StateDB, error) {
+			return w.chain.StateWithCacheAt(header.Root)
+		},
+	}
+}
+
 // environment is the worker's current environment and holds all
 // information of the sealing block generation.
 type environment struct {
@@ -144,6 +167,7 @@ type environment struct {
 	evm      *vm.EVM
 
 	header   *types.Header
+	parent   *parentContext
 	txs      []*types.Transaction
 	receipts []*types.Receipt
 	sidecars types.BlobSidecars
@@ -219,6 +243,7 @@ const maxBlockSizeBufferZone = 1_000_000
 type newWorkReq struct {
 	interruptCh chan int32
 	timestamp   int64
+	parent      *parentContext
 }
 
 // newPayloadResult is the result of payload generation.
@@ -571,7 +596,11 @@ func (w *worker) mainLoop() {
 	for {
 		select {
 		case req := <-w.newWorkCh:
-			w.commitWork(req.interruptCh, req.timestamp)
+			if req.parent == nil {
+				// Select the default parent when work starts, after any wait on newWorkCh.
+				req.parent = w.importedParent(w.chain.CurrentBlock())
+			}
+			w.commitWork(req)
 
 		case req := <-w.getWorkCh:
 			req.result <- w.generateWork(req.params, false)
@@ -746,32 +775,32 @@ func (w *worker) recordMinedBlock(block *types.Block) bool {
 }
 
 // makeEnv creates a new environment for the sealing block.
-func (w *worker) makeEnv(parent *types.Header, header *types.Header, coinbase common.Address,
+func (w *worker) makeEnv(parent *parentContext, header *types.Header, coinbase common.Address,
 	prevEnv *environment, witness bool) (*environment, error) {
 	// TODO(BEP-732): Derive an isolated parent state from its verified ancestor and
 	// prechecked BAL. Commit the child's changes against the imported parent's root.
 	// Retrieve the parent state to execute on top and start a prefetcher for
 	// the miner to speed block sealing up a bit
 	// TODO(BSC): Handle the MPT-to-UBT transition before enabling UBT.
-	state, err := w.chain.StateWithCacheAt(parent.Root)
+	state, err := parent.openState()
 	if err != nil {
 		return nil, err
 	}
 	var bundle *stateless.Witness
 	if witness {
-		bundle, err = stateless.NewWitness(header, w.chain, false)
+		bundle, err = stateless.NewWitness(header, parent.chain, false)
 		if err != nil {
 			return nil, err
 		}
 	}
 	state.StartPrefetcher("miner", bundle)
-	lane, err := core.ResolveLaneState(w.chainConfig, w.engine, parent, header, state)
+	lane, err := core.ResolveLaneState(w.chainConfig, w.engine, parent.header, header, state)
 	if err != nil {
 		state.StopPrefetcher()
 		paymentLaneDeclineCounter.Inc(1)
 		log.Error("Failed to mine due to payment lane unresolved", "number", header.Number,
-			"time", header.Time, "gasLimit", header.GasLimit, "parent", parent.Hash(),
-			"parentroot", parent.Root, "witness", bundle != nil, "err", err)
+			"time", header.Time, "gasLimit", header.GasLimit, "parent", parent.header.Hash(),
+			"parentroot", parent.header.Root, "witness", bundle != nil, "err", err)
 		return nil, err
 	}
 	// Parlia reserves gas for the system txs it applies in FinalizeAndAssemble,
@@ -782,7 +811,7 @@ func (w *worker) makeEnv(parent *types.Header, header *types.Header, coinbase co
 	// (core.StateProcessor) instead of being inflated by the reservation.
 	var gasReserved uint64
 	if p, ok := w.engine.(*parlia.Parlia); ok {
-		gasReserved = p.EstimateGasReservedForSystemTxs(w.chain, header)
+		gasReserved = p.EstimateGasReservedForSystemTxs(parent.chain, header)
 		if gasReserved > header.GasLimit {
 			gasReserved = header.GasLimit
 		}
@@ -797,9 +826,10 @@ func (w *worker) makeEnv(parent *types.Header, header *types.Header, coinbase co
 		coinbase: coinbase,
 		gasPool:  core.NewGasPool(header.GasLimit - gasReserved),
 		header:   header,
+		parent:   parent,
 		bal:      bal.NewConstructionBlockAccessList(),
 		witness:  state.Witness(),
-		evm:      vm.NewEVM(core.NewEVMBlockContext(header, w.chain, &coinbase), state, w.chainConfig, vm.Config{}),
+		evm:      vm.NewEVM(core.NewEVMBlockContext(header, parent.chain, &coinbase), state, w.chainConfig, vm.Config{}),
 	}
 	// Keep track of transactions which return errors so they can be removed
 	env.tcount = 0
@@ -1088,7 +1118,8 @@ LOOP:
 type generateParams struct {
 	timestamp         uint64            // The timestamp for sealing task
 	forceTime         bool              // Flag whether the given timestamp is immutable or not
-	parentHash        common.Hash       // Parent block hash, empty means the latest chain head
+	parent            *parentContext    // Parent already selected by the worker
+	parentHash        common.Hash       // Imported parent hash when parent is nil, empty means the latest head
 	coinbase          common.Address    // The fee recipient address for including transaction
 	random            common.Hash       // The randomness generated by beacon chain, empty before the merge
 	withdrawals       types.Withdrawals // List of withdrawals to include in block.
@@ -1109,15 +1140,19 @@ func (w *worker) prepareWork(genParams *generateParams, witness bool) (*environm
 	w.confMu.RLock()
 	defer w.confMu.RUnlock()
 
-	// Find the parent block for sealing task
-	parent := w.chain.CurrentBlock()
-	if genParams.parentHash != (common.Hash{}) {
-		block := w.chain.GetBlockByHash(genParams.parentHash)
-		if block == nil {
-			return nil, errors.New("missing parent")
+	parentCtx := genParams.parent
+	if parentCtx == nil {
+		header := w.chain.CurrentBlock()
+		if genParams.parentHash != (common.Hash{}) {
+			block := w.chain.GetBlockByHash(genParams.parentHash)
+			if block == nil {
+				return nil, errors.New("missing parent")
+			}
+			header = block.Header()
 		}
-		parent = block.Header()
+		parentCtx = w.importedParent(header)
 	}
+	parent := parentCtx.header
 	// Sanity check the timestamp correctness, recap the timestamp
 	// to parent+1 if the mutation is allowed.
 	timestamp := genParams.timestamp
@@ -1161,7 +1196,7 @@ func (w *worker) prepareWork(genParams *generateParams, witness bool) (*environm
 	}
 	// Run the consensus preparation with the default or customized consensus engine.
 	// Note that the `header.Time` may be changed.
-	if err := w.engine.Prepare(w.chain, header); err != nil {
+	if err := w.engine.Prepare(parentCtx.chain, header); err != nil {
 		log.Error("Failed to prepare header for sealing", "err", err)
 		return nil, err
 	}
@@ -1201,7 +1236,7 @@ func (w *worker) prepareWork(genParams *generateParams, witness bool) (*environm
 	// Could potentially happen if starting to mine in an odd state.
 	// Note genParams.coinbase can be different with header.Coinbase
 	// since clique algorithm can modify the coinbase field in header.
-	env, err := w.makeEnv(parent, header, genParams.coinbase, genParams.prevWork, witness)
+	env, err := w.makeEnv(parentCtx, header, genParams.coinbase, genParams.prevWork, witness)
 	if err != nil {
 		log.Error("Failed to create sealing context", "err", err)
 		return nil, err
@@ -1377,7 +1412,7 @@ func (w *worker) generateWork(genParam *generateParams, witness bool) *newPayloa
 	}
 
 	fees := work.state.GetBalance(consensus.SystemAddress)
-	block, receipts, err := core.AssembleBlock(w.engine, w.chain, work.header, work.state, &body, work.receipts, work.bal)
+	block, receipts, err := core.AssembleBlock(w.engine, work.parent.chain, work.header, work.state, &body, work.receipts, work.bal)
 	if err != nil {
 		return &newPayloadResult{err: err}
 	}
@@ -1407,13 +1442,13 @@ func (w *worker) generateWork(genParam *generateParams, witness bool) *newPayloa
 // For the last block in a validator's turn it caps the budget to BlockInterval/4,
 // giving the next validator enough lead time to avoid producing an empty block.
 // (post-Fermi: 450ms interval, ~120ms one-way p2p delay)
-func (w *worker) delay(header *types.Header, leftOver *time.Duration) *time.Duration {
-	d := w.engine.Delay(w.chain, header, leftOver)
+func (w *worker) delay(chain consensus.ChainReader, header *types.Header, leftOver *time.Duration) *time.Duration {
+	d := w.engine.Delay(chain, header, leftOver)
 	if d == nil {
 		return nil
 	}
-	if p, ok := w.engine.(*parlia.Parlia); ok && p.IsLastBlockInTurn(w.chain, header) {
-		blockInterval, err := p.BlockInterval(w.chain, header)
+	if p, ok := w.engine.(*parlia.Parlia); ok && p.IsLastBlockInTurn(chain, header) {
+		blockInterval, err := p.BlockInterval(chain, header)
 		if err == nil {
 			if cap := time.Duration(blockInterval) * time.Millisecond / 4; *d > cap {
 				return &cap
@@ -1425,7 +1460,7 @@ func (w *worker) delay(header *types.Header, leftOver *time.Duration) *time.Dura
 
 // commitWork generates several new sealing tasks based on the parent block
 // and submit them to the sealer.
-func (w *worker) commitWork(interruptCh chan int32, timestamp int64) {
+func (w *worker) commitWork(req *newWorkReq) {
 	// Abort committing if node is still syncing
 	if w.syncing.Load() {
 		return
@@ -1453,8 +1488,9 @@ func (w *worker) commitWork(interruptCh chan int32, timestamp int64) {
 	// validator can try several times to get the most profitable block,
 	// as long as the timestamp is not reached.
 	workList := make([]*environment, 0, 10)
-	parent := w.chain.CurrentBlock()
-	parentHash := parent.Hash()
+	interruptCh := req.interruptCh
+	parent := req.parent
+	parentHash := parent.header.Hash()
 	var prevWork *environment
 	// workList clean up
 	defer func() {
@@ -1470,10 +1506,10 @@ func (w *worker) commitWork(interruptCh chan int32, timestamp int64) {
 LOOP:
 	for {
 		work, err := w.prepareWork(&generateParams{
-			timestamp:  uint64(timestamp),
-			parentHash: parentHash,
-			coinbase:   coinbase,
-			prevWork:   prevWork,
+			timestamp: uint64(req.timestamp),
+			parent:    parent,
+			coinbase:  coinbase,
+			prevWork:  prevWork,
 		}, false)
 		if err != nil {
 			return
@@ -1481,7 +1517,7 @@ LOOP:
 		prevWork = work
 		workList = append(workList, work)
 
-		delay := w.delay(work.header, w.config.DelayLeftOver)
+		delay := w.delay(parent.chain, work.header, w.config.DelayLeftOver)
 		if delay == nil {
 			log.Warn("commitWork delay is nil, something is wrong")
 			stopTimer = nil
@@ -1489,12 +1525,12 @@ LOOP:
 			log.Debug("Not enough time for commitWork")
 			break
 		} else {
-			if !w.inTurn() && len(workList) == 1 {
+			if !w.inTurn(parent) && len(workList) == 1 {
 				if parliaEngine, ok := w.engine.(*parlia.Parlia); ok {
 					// When mining out of turn, continuous access to the txpool and trie database
 					// may cause lock contention, slowing down transaction insertion and block importing.
 					// Applying a backoff delay mitigates this issue and significantly reduces CPU usage.
-					if blockInterval, err := parliaEngine.BlockInterval(w.chain, w.chain.CurrentBlock()); err == nil {
+					if blockInterval, err := parliaEngine.BlockInterval(parent.chain, parent.header); err == nil {
 						beforeSealing := time.Until(time.UnixMilli(int64(work.header.MilliTimestamp())))
 						if wait := beforeSealing - time.Duration(blockInterval)*time.Millisecond; wait > 0 {
 							log.Debug("Applying backoff before mining", "block", work.header.Number, "waiting(ms)", wait.Milliseconds())
@@ -1564,7 +1600,7 @@ LOOP:
 				log.Debug("commitWork interruptCh closed, new block imported or resubmit triggered")
 				return
 			case ev := <-txsCh:
-				delay := w.delay(work.header, w.config.DelayLeftOver)
+				delay := w.delay(parent.chain, work.header, w.config.DelayLeftOver)
 				log.Debug("commitWork txsCh arrived", "fillDuration", fillDuration.String(),
 					"delay", delay.String(), "work.tcount", work.tcount,
 					"newTxsNum", newTxsNum, "len(ev.Txs)", len(ev.Txs))
@@ -1623,7 +1659,7 @@ LOOP:
 	var localValidatorReward *uint256.Int
 	// Cached builder bids must not replace the validator's Amsterdam activation block.
 	if w.bidFetcher != nil && bestWork.header.Difficulty.Cmp(diffInTurn) == 0 &&
-		!w.chainConfig.IsOnAmsterdam(bestWork.header.Number, parent.Time, bestWork.header.Time) {
+		!w.chainConfig.IsOnAmsterdam(bestWork.header.Number, parent.header.Time, bestWork.header.Time) {
 		inturnBlocksGauge.Inc(1)
 		localValidatorReward = new(uint256.Int).Mul(bestReward, uint256.NewInt(*w.config.Mev.ValidatorCommission))
 		localValidatorReward.Div(localValidatorReward, uint256.NewInt(10000))
@@ -1725,9 +1761,9 @@ LOOP:
 	w.current = bestWork
 }
 
-// inTurn return true if the current worker is in turn.
-func (w *worker) inTurn() bool {
-	validator, _ := w.engine.NextInTurnValidator(w.chain, w.chain.CurrentBlock())
+// inTurn reports whether the worker is in turn to build on parent.
+func (w *worker) inTurn(parent *parentContext) bool {
+	validator, _ := w.engine.NextInTurnValidator(parent.chain, parent.header)
 	return validator != common.Address{} && validator == w.etherbase()
 }
 
@@ -1750,7 +1786,7 @@ func (w *worker) commit(env *environment, interval func(), start time.Time) erro
 		if env.header.EmptyWithdrawalsHash() {
 			body.Withdrawals = make([]*types.Withdrawal, 0)
 		}
-		block, receipts, err := core.AssembleBlock(w.engine, w.chain, types.CopyHeader(env.header), env.state, &body, env.receipts, env.bal)
+		block, receipts, err := core.AssembleBlock(w.engine, env.parent.chain, types.CopyHeader(env.header), env.state, &body, env.receipts, env.bal)
 		env.committed = true
 		if err != nil {
 			return err
