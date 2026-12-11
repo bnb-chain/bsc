@@ -4,12 +4,15 @@ import (
 	"bytes"
 	"crypto/ecdsa"
 	"crypto/rand"
+	"errors"
 	"fmt"
 	"math/big"
 	mrand "math/rand"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/ethereum/go-ethereum/accounts"
@@ -1215,6 +1218,123 @@ func TestParliaFinalizeAndAssembleBidBlockRewardsHeaderCoinbase(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("missing deposit reward for header coinbase %s", blockCoinbase)
+	}
+}
+
+func TestPrepareOnUnimportedParent(t *testing.T) {
+	config := *params.ParliaTestChainConfig
+	config.FeynmanTime = new(uint64)
+	dayBoundary := (uint64(time.Now().Unix())/params.BreatheBlockInterval + 1) * params.BreatheBlockInterval
+	genesis := &types.Header{Number: common.Big0}
+	db := rawdb.NewMemoryDatabase()
+	defer db.Close()
+	engine := New(&config, db, nil, genesis.Hash())
+	defer engine.Close()
+	engine.Authorize(testAddr, nil, nil)
+
+	for _, tc := range []struct {
+		name         string
+		parentNumber uint64
+		parentTime   uint64
+		needsState   bool
+	}{
+		{"ordinary", maxwellEpochLength, dayBoundary + 60, false},
+		{"epoch", maxwellEpochLength - 1, dayBoundary + 60, true},
+		{"breathe", maxwellEpochLength, dayBoundary - 1, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			parent := &types.Header{Number: new(big.Int).SetUint64(tc.parentNumber), Time: tc.parentTime}
+			parentHash := parent.Hash()
+			snap := newSnapshot(config.Parlia, engine.signatures, tc.parentNumber, parentHash, []common.Address{testAddr}, nil, nil)
+			snap.EpochLength, snap.BlockInterval = maxwellEpochLength, 2000
+			engine.recentSnaps.Add(parentHash, snap)
+			chain := &finalizedHeaderChain{
+				cfg:      &config,
+				byHash:   map[common.Hash]*types.Header{parentHash: parent},
+				byNumber: map[uint64]*types.Header{0: genesis},
+			}
+			// The input timestamp is the parent's. Prepare must check the
+			// timestamp it computes, which crosses midnight in the breathe case.
+			child := &types.Header{ParentHash: parentHash, Number: new(big.Int).SetUint64(tc.parentNumber + 1), Time: tc.parentTime}
+			var wantErr error
+			if tc.needsState {
+				wantErr = ErrParentNotImported
+			}
+			if err := engine.PrepareOnUnimportedParent(chain, child); !errors.Is(err, wantErr) {
+				t.Fatalf("preparation error = %v; want %v", err, wantErr)
+			}
+			needed, err := engine.RequiresParentState(chain, child)
+			if err != nil || needed != tc.needsState {
+				t.Fatalf("parent state required = %v, err = %v; want %v", needed, err, tc.needsState)
+			}
+		})
+	}
+}
+
+type sealingHeaderChain struct {
+	finalizedHeaderChain
+	head atomic.Pointer[types.Header]
+}
+
+func (c *sealingHeaderChain) CurrentHeader() *types.Header { return c.head.Load() }
+
+func TestSealRechecksParentBeforeSigning(t *testing.T) {
+	config := params.ParliaTestChainConfig
+	genesis := &types.Header{Number: common.Big0}
+	parent := &types.Header{Number: common.Big1, ParentHash: genesis.Hash()}
+	parentHash := parent.Hash()
+	db := rawdb.NewMemoryDatabase()
+	defer db.Close()
+	engine := New(config, db, nil, genesis.Hash())
+	defer engine.Close()
+	engine.recentSnaps.Add(parentHash, newSnapshot(config.Parlia, engine.signatures, 1, parentHash, []common.Address{testAddr}, nil, nil))
+
+	for _, tc := range []struct {
+		name        string
+		headChanged bool
+	}{
+		{name: "same head signs"},
+		{name: "head changes while waiting", headChanged: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				chain := &sealingHeaderChain{}
+				chain.head.Store(parent)
+				signed := make(chan struct{}, 1)
+				engine.Authorize(testAddr, func(accounts.Account, string, []byte) ([]byte, error) {
+					signed <- struct{}{}
+					return make([]byte, extraSeal), nil
+				}, nil)
+
+				header := &types.Header{
+					ParentHash: parentHash,
+					Number:     common.Big2,
+					Time:       uint64(time.Now().Unix()) + 1,
+					Difficulty: diffInTurn,
+					Extra:      make([]byte, extraVanity+extraSeal),
+					Root:       common.Hash{1},
+				}
+				results := make(chan *types.Block, 1)
+				stop := make(chan struct{})
+				defer close(stop)
+				if err := engine.Seal(chain, types.NewBlockWithHeader(header), results, stop); err != nil {
+					t.Fatal(err)
+				}
+				synctest.Wait()
+				if tc.headChanged {
+					replacement := types.CopyHeader(parent)
+					replacement.Extra = []byte{1}
+					chain.head.Store(replacement)
+				}
+
+				// Advance the sealing timer in the test's simulated clock.
+				time.Sleep(2 * time.Second)
+				synctest.Wait()
+				if wantSigned := !tc.headChanged; (len(signed) == 1) != wantSigned || (len(results) == 1) != wantSigned {
+					t.Fatalf("signer called %d times, got %d seal results, want signed: %v", len(signed), len(results), wantSigned)
+				}
+			})
+		})
 	}
 }
 

@@ -18,14 +18,16 @@ import (
 	"github.com/ethereum/go-ethereum/core/vm"
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/params"
+	"github.com/ethereum/go-ethereum/rlp"
 	"github.com/ethereum/go-ethereum/trie"
 	"github.com/ethereum/go-ethereum/triedb"
 	"github.com/holiman/uint256"
+	"github.com/stretchr/testify/require"
 )
 
 func TestParliaSystemTransactionBAL(t *testing.T) {
-	// TODO(BEP-732): Compare normal and early builds with fixed inputs through state
-	// commit, including receipt root, gas used, BAL hash, import failure, and reorg.
+	// TODO(BEP-732): Cover cancellation after a parent import failure or reorg at
+	// the miner scheduling and sealing boundary.
 	config := *params.ParliaTestChainConfig
 	config.Parlia = &params.ParliaConfig{}
 	config.HaberTime, config.HaberFixTime, config.BohrTime, config.PascalTime = new(uint64), new(uint64), new(uint64), new(uint64)
@@ -46,7 +48,7 @@ func TestParliaSystemTransactionBAL(t *testing.T) {
 	tdb := triedb.NewDatabase(db, nil)
 	defer tdb.Close()
 	gspec := &core.Genesis{Config: &config, GasLimit: 30_000_000, Alloc: types.GenesisAlloc{
-		user:                         {Balance: big.NewInt(2)},
+		user:                         {Balance: big.NewInt(100_002)},
 		recipient:                    {Code: []byte{byte(vm.PUSH1), 0, byte(vm.PUSH1), 0, byte(vm.LOG0), byte(vm.STOP)}, Balance: big.NewInt(1)},
 		consensus.SystemAddress:      {Balance: big.NewInt(100)},
 		validatorContract:            {Code: []byte{byte(vm.PUSH1), 1, byte(vm.PUSH1), 0, byte(vm.SSTORE), byte(vm.PUSH1), 0, byte(vm.PUSH1), 0, byte(vm.LOG0), byte(vm.STOP)}, Nonce: 1},
@@ -95,7 +97,7 @@ func TestParliaSystemTransactionBAL(t *testing.T) {
 	want.CodeChange(vm.CAS20ActivationRegistryAddress, 0, vm.CAS20MarkerCode)
 	want.CodeChange(vm.CAS20PolicyRegistryAddress, 0, vm.CAS20MarkerCode)
 	want.StorageWrite(0, params.HistoryStorageAddress, common.Hash{31: 1}, parent.Hash())
-	want.BalanceChange(1, user, uint256.NewInt(1))
+	want.BalanceChange(1, user, uint256.NewInt(100_001))
 	want.NonceChange(user, 1, 1)
 	want.BalanceChange(1, recipient, uint256.NewInt(2))
 	want.BalanceChange(2, consensus.SystemAddress, common.U2560)
@@ -179,7 +181,7 @@ func TestParliaSystemTransactionBAL(t *testing.T) {
 	engine.Authorize(testAddr, nil, func(_ accounts.Account, tx *types.Transaction, _ *big.Int) (*types.Transaction, error) {
 		return types.SignTx(tx, engine.signer, testKey)
 	})
-	for _, mode := range []string{"mining", "bid"} {
+	for _, mode := range []string{"mining", "bid", "deferred-root"} {
 		t.Run(mode, func(t *testing.T) {
 			miningState, _ := state.New(parent.Root, state.NewDatabase(tdb, nil))
 			miningHeader := types.CopyHeader(header)
@@ -197,10 +199,13 @@ func TestParliaSystemTransactionBAL(t *testing.T) {
 			miningHeader.GasUsed = gp.Used()
 			body := &types.Body{Transactions: []*types.Transaction{userTx}}
 			var packed *types.Block
-			if mode == "mining" {
+			switch mode {
+			case "mining":
 				packed, _, err = core.AssembleBlock(engine, chain, miningHeader, miningState, body, []*types.Receipt{receipt}, blockBAL)
-			} else {
+			case "bid":
 				packed, _, err = engine.FinalizeAndAssembleBidBlock(chain, miningHeader, miningState, body, []*types.Receipt{receipt}, nil, blockBAL)
+			case "deferred-root":
+				packed, _, err = engine.FinalizeAndAssembleWithoutStateRoot(chain, miningHeader, miningState, body, []*types.Receipt{receipt}, nil, blockBAL)
 			}
 			if err != nil {
 				t.Fatal(err)
@@ -208,7 +213,12 @@ func TestParliaSystemTransactionBAL(t *testing.T) {
 			if miningState.TxIndex() != len(packed.Transactions()) {
 				t.Fatal("post-execution did not follow the packed system transactions")
 			}
-			if packed.Root() != header.Root {
+			if mode == "deferred-root" {
+				txRoot := types.DeriveSha(block.Transactions(), trie.NewStackTrie(nil))
+				if packed.Root() != (common.Hash{}) || packed.TxHash() != txRoot || packed.ReceiptHash() != header.ReceiptHash || packed.GasUsed() != header.GasUsed {
+					t.Fatal("deferred assembly must preserve execution results and leave the state root empty")
+				}
+			} else if packed.Root() != header.Root {
 				t.Fatal("assembled system transactions differ from imported post-state")
 			}
 			if packed.AccessList() == nil || packed.AccessList().Hash() != hash || packed.Header().BlockAccessListHash == nil || *packed.Header().BlockAccessListHash != hash {
@@ -216,6 +226,100 @@ func TestParliaSystemTransactionBAL(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("unimported-parent", func(t *testing.T) {
+		ctx := context.Background()
+		// N carries the checked BAL and its block is still outside the chain.
+		unimported := types.NewBlock(header, &body, res.Receipts, trie.NewStackTrie(nil)).WithAccessList(list)
+		require.Nil(t, chain.GetBlock(unimported.Hash(), unimported.NumberU64()))
+		engine.recentSnaps.Add(unimported.Hash(), newSnapshot(config.Parlia, engine.signatures, unimported.NumberU64(), unimported.Hash(), []common.Address{testAddr}, nil, nil))
+		overlay, err := chain.StateFromBAL(parent, unimported.Header(), unimported.AccessList())
+		require.NoError(t, err)
+		candidateChain := core.NewUnimportedHeaderChain(chain, unimported)
+
+		childHeader := &types.Header{
+			ParentHash:    unimported.Hash(),
+			Number:        big.NewInt(3),
+			Time:          6,
+			Difficulty:    diffInTurn,
+			Coinbase:      testAddr,
+			GasLimit:      header.GasLimit,
+			BaseFee:       common.Big0,
+			BlobGasUsed:   new(uint64),
+			ExcessBlobGas: new(uint64),
+		}
+		// The nonce depends on N and the transaction fee triggers deposit in N+1.
+		childTx := types.MustSignNewTx(userKey, engine.signer, &types.LegacyTx{
+			Nonce: 1, To: &recipient, Gas: 30_000, GasPrice: common.Big1, Value: common.Big1,
+		})
+		build := func(view consensus.ChainReader, statedb *state.StateDB, deferRoot bool) (*types.Block, []*types.Receipt) {
+			t.Helper()
+			child := types.CopyHeader(childHeader)
+			parent := view.GetBlock(child.ParentHash, child.Number.Uint64()-1)
+			require.NotNil(t, parent)
+			cx := chainContext{ChainHeaderReader: view, parlia: engine}
+			blockContext := core.NewEVMBlockContext(child, cx, nil)
+			require.Equal(t, parent.ParentHash(), blockContext.GetHash(parent.NumberU64()-1))
+			evm := vm.NewEVM(blockContext, statedb, &config, vm.Config{})
+			defer evm.Release()
+			blockBAL := core.PreExecution(ctx, nil, parent.Header(), &config, evm, child.Number, child.Time)
+			statedb.SetTxContext(childTx.Hash(), 0, 1)
+			gp := core.NewGasPool(child.GasLimit)
+			receipt, txBAL, err := core.ApplyTransaction(ctx, evm, gp, statedb, child, childTx)
+			require.NoError(t, err)
+			require.Equal(t, types.ReceiptStatusSuccessful, receipt.Status)
+			blockBAL.Merge(txBAL)
+			child.GasUsed = gp.Used()
+			body := &types.Body{Transactions: []*types.Transaction{childTx}}
+			receipts := []*types.Receipt{receipt}
+			var packed *types.Block
+			if deferRoot {
+				packed, receipts, err = engine.FinalizeAndAssembleWithoutStateRoot(view, child, statedb, body, receipts, nil, blockBAL)
+			} else {
+				packed, receipts, err = core.AssembleBlock(engine, view, child, statedb, body, receipts, blockBAL)
+			}
+			require.NoError(t, err)
+			require.Len(t, packed.Transactions(), 2, "expected a user transaction and a deposit")
+			return packed, receipts
+		}
+
+		early, earlyReceipts := build(candidateChain, overlay.Copy(), true)
+		require.Equal(t, common.Hash{}, early.Root())
+		require.Nil(t, chain.GetBlock(unimported.Hash(), unimported.NumberU64()))
+
+		// Import N by independently executing its body through the serial
+		// processor, validating the results and persisting the state.
+		rawdb.WriteTd(db, parent.Hash(), parent.Number.Uint64(), parent.Difficulty)
+		_, err = chain.ProcessBlock(ctx, parent.Root, unimported.WithAccessListUnsafe(nil), core.ExecuteConfig{WriteState: true})
+		require.NoError(t, err)
+		imported := chain.GetBlock(unimported.Hash(), unimported.NumberU64())
+		require.NotNil(t, imported)
+		require.True(t, chain.HasState(imported.Root()))
+		parentRules := config.Rules(imported.Number(), false, imported.Time())
+		require.Equal(t, imported.Root(), overlay.IntermediateRoot(parentRules))
+		require.NoError(t, overlay.Error())
+
+		completed := early.Header()
+		rebuilt, err := chain.StateFromBAL(imported.Header(), completed, early.AccessList())
+		require.NoError(t, err)
+		childRules := config.Rules(completed.Number, false, completed.Time)
+		completed.Root = rebuilt.IntermediateRoot(childRules)
+		require.NoError(t, rebuilt.Error())
+		early = early.WithSeal(completed)
+
+		importedState, err := chain.StateAtForkBoundary(imported.Header(), childHeader)
+		require.NoError(t, err)
+		normal, normalReceipts := build(chain, importedState, false)
+		require.Equal(t, normal.Header(), early.Header())
+		require.Equal(t, normalReceipts, earlyReceipts)
+		require.Equal(t, normal.AccessList(), early.AccessList())
+		normalRLP, err := rlp.EncodeToBytes(normal)
+		require.NoError(t, err)
+		earlyRLP, err := rlp.EncodeToBytes(early)
+		require.NoError(t, err)
+		require.Equal(t, normalRLP, earlyRLP)
+	})
+
 	t.Run("chain-maker", func(t *testing.T) {
 		blocks, _ := core.GenerateChain(&config, types.NewBlockWithHeader(parent), engine, db, 1, func(_ int, b *core.BlockGen) {
 			b.SetCoinbase(testAddr)
