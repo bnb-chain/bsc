@@ -1902,9 +1902,16 @@ func (p *Parlia) Seal(chain consensus.ChainHeaderReader, block *types.Block, res
 			log.Warn("Assemble vote attestation failed when sealing", "err", err)
 		}
 
-		// TODO(BEP-732): Seal reused work only after parent import and root verification.
-		// Recheck canonical head and signer eligibility here; discard stale work.
-		// Sign all the things!
+		// The head may have changed while waiting for the slot or assembling votes.
+		select {
+		case <-stop:
+			return
+		default:
+		}
+		if head := chain.CurrentHeader(); head == nil || head.Hash() != header.ParentHash {
+			log.Debug("Discarding sealing work on a stale parent", "number", number, "parent", header.ParentHash)
+			return
+		}
 		sig, err := signFn(accounts.Account{Address: val}, accounts.MimetypeParlia, ParliaRLP(header, p.chainConfig.ChainID))
 		if err != nil {
 			log.Error("Sign for the block header failed when sealing", "err", err)

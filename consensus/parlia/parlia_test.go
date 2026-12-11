@@ -10,7 +10,9 @@ import (
 	mrand "math/rand"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/ethereum/go-ethereum/accounts"
@@ -1265,6 +1267,73 @@ func TestPrepareOnUnimportedParent(t *testing.T) {
 			if err != nil || needed != tc.needsState {
 				t.Fatalf("parent state required = %v, err = %v; want %v", needed, err, tc.needsState)
 			}
+		})
+	}
+}
+
+type sealingHeaderChain struct {
+	finalizedHeaderChain
+	head atomic.Pointer[types.Header]
+}
+
+func (c *sealingHeaderChain) CurrentHeader() *types.Header { return c.head.Load() }
+
+func TestSealRechecksParentBeforeSigning(t *testing.T) {
+	config := params.ParliaTestChainConfig
+	genesis := &types.Header{Number: common.Big0}
+	parent := &types.Header{Number: common.Big1, ParentHash: genesis.Hash()}
+	parentHash := parent.Hash()
+	db := rawdb.NewMemoryDatabase()
+	defer db.Close()
+	engine := New(config, db, nil, genesis.Hash())
+	defer engine.Close()
+	engine.recentSnaps.Add(parentHash, newSnapshot(config.Parlia, engine.signatures, 1, parentHash, []common.Address{testAddr}, nil, nil))
+
+	for _, tc := range []struct {
+		name        string
+		headChanged bool
+	}{
+		{name: "same head signs"},
+		{name: "head changes while waiting", headChanged: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				chain := &sealingHeaderChain{}
+				chain.head.Store(parent)
+				signed := make(chan struct{}, 1)
+				engine.Authorize(testAddr, func(accounts.Account, string, []byte) ([]byte, error) {
+					signed <- struct{}{}
+					return make([]byte, extraSeal), nil
+				}, nil)
+
+				header := &types.Header{
+					ParentHash: parentHash,
+					Number:     common.Big2,
+					Time:       uint64(time.Now().Unix()) + 1,
+					Difficulty: diffInTurn,
+					Extra:      make([]byte, extraVanity+extraSeal),
+					Root:       common.Hash{1},
+				}
+				results := make(chan *types.Block, 1)
+				stop := make(chan struct{})
+				defer close(stop)
+				if err := engine.Seal(chain, types.NewBlockWithHeader(header), results, stop); err != nil {
+					t.Fatal(err)
+				}
+				synctest.Wait()
+				if tc.headChanged {
+					replacement := types.CopyHeader(parent)
+					replacement.Extra = []byte{1}
+					chain.head.Store(replacement)
+				}
+
+				// Advance the sealing timer in the test's simulated clock.
+				time.Sleep(2 * time.Second)
+				synctest.Wait()
+				if wantSigned := !tc.headChanged; (len(signed) == 1) != wantSigned || (len(results) == 1) != wantSigned {
+					t.Fatalf("signer called %d times, got %d seal results, want signed: %v", len(signed), len(results), wantSigned)
+				}
+			})
 		})
 	}
 }

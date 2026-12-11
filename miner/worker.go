@@ -146,6 +146,7 @@ type parentContext struct {
 
 	// Retain the BAL-derived state for root verification after parent import.
 	candidateState *state.StateDB
+	importResult   <-chan error
 }
 
 func (w *worker) importedParent(header *types.Header) *parentContext {
@@ -158,9 +159,10 @@ func (w *worker) importedParent(header *types.Header) *parentContext {
 	}
 }
 
-func (w *worker) unimportedParent(ancestor *types.Header, block *types.Block) (*parentContext, error) {
+func (w *worker) unimportedParent(ev core.BlockImportStartedEvent) (*parentContext, error) {
+	block := ev.Block
 	header := block.Header()
-	statedb, err := w.chain.StateFromBAL(ancestor, header, block.AccessList())
+	statedb, err := w.chain.StateFromBAL(ev.Ancestor, header, block.AccessList())
 	if err != nil {
 		return nil, err
 	}
@@ -168,6 +170,7 @@ func (w *worker) unimportedParent(ancestor *types.Header, block *types.Block) (*
 		header:         header,
 		chain:          core.NewUnimportedHeaderChain(w.chain, block),
 		candidateState: statedb,
+		importResult:   ev.Result,
 		openState: func() (*state.StateDB, error) {
 			return statedb.Copy(), nil
 		},
@@ -1489,12 +1492,12 @@ func (w *worker) delay(chain consensus.ChainReader, header *types.Header, leftOv
 	return d
 }
 
-// commitWork packs several rounds on the same parent. Work on an unimported
-// parent is returned for later validation, without handing it to the sealer.
-func (w *worker) commitWork(req *newWorkReq) *task {
+// commitWork packs several rounds on the same parent and submits the winning work.
+// Work built on an unimported parent waits for import before bid comparison.
+func (w *worker) commitWork(req *newWorkReq) {
 	// Abort committing if node is still syncing
 	if w.syncing.Load() {
-		return nil
+		return
 	}
 	start := time.Now()
 
@@ -1504,7 +1507,7 @@ func (w *worker) commitWork(req *newWorkReq) *task {
 		coinbase = w.etherbase()
 		if coinbase == (common.Address{}) {
 			log.Error("Refusing to mine without etherbase")
-			return nil
+			return
 		}
 	}
 
@@ -1543,7 +1546,7 @@ LOOP:
 			prevWork:  prevWork,
 		}, false)
 		if err != nil {
-			return nil
+			return
 		}
 		prevWork = work
 		workList = append(workList, work)
@@ -1569,7 +1572,7 @@ LOOP:
 							case <-time.After(wait):
 							case <-interruptCh:
 								log.Debug("CommitWork interrupted: new block imported or resubmission triggered", "block", work.header.Number)
-								return nil
+								return
 							}
 						}
 					}
@@ -1600,7 +1603,7 @@ LOOP:
 		case errors.Is(err, errBlockInterruptedByNewHead):
 			// work.discard()
 			log.Debug("commitWork abort", "err", err)
-			return nil
+			return
 		case errors.Is(err, errBlockInterruptedByRecommit):
 			fallthrough
 		case errors.Is(err, errBlockInterruptedByTimeout):
@@ -1629,7 +1632,7 @@ LOOP:
 				break LOOP
 			case <-interruptCh:
 				log.Debug("commitWork interruptCh closed, new block imported or resubmit triggered")
-				return nil
+				return
 			case ev := <-txsCh:
 				delay := w.delay(parent.chain, work.header, w.config.DelayLeftOver)
 				log.Debug("commitWork txsCh arrived", "fillDuration", fillDuration.String(),
@@ -1675,16 +1678,26 @@ LOOP:
 		log.Debug("Get the most profitable work", "index", i, "balance", balance, "bestReward", bestReward)
 		if balance.Cmp(bestReward) > 0 {
 			bestWork = wk
-			bestReward = balance
+			// Finalizing the local candidate can change its fee balance.
+			bestReward.Set(balance)
 		}
 	}
 
+	var localCandidate *task
 	if parent.isUnimported() {
 		candidate, err := w.commit(bestWork, nil, start)
 		if err != nil {
 			log.Debug("Failed to assemble candidate block", "err", err)
+			return
 		}
-		return candidate
+		if candidate == nil {
+			return
+		}
+		if err := w.awaitCandidateParent(parent, interruptCh); err != nil {
+			log.Debug("Discarding candidate block", "parent", parentHash, "err", err)
+			return
+		}
+		localCandidate = candidate
 	}
 
 	// when out-turn, use bestWork to prevent bundle leakage.
@@ -1717,7 +1730,9 @@ LOOP:
 			case <-stopTimer.C:
 			case <-interruptCh:
 				log.Debug("commitWork interruptCh closed, new block imported or resubmit triggered")
-				return nil
+				return
+			case <-w.exitCh:
+				return
 			}
 		}
 
@@ -1738,6 +1753,12 @@ LOOP:
 		}
 	}
 
+	if localCandidate != nil {
+		if _, err := w.candidateParentHeader(parentHash, interruptCh); err != nil {
+			log.Debug("Discarding candidate block", "parent", parentHash, "err", err)
+			return
+		}
+	}
 	if bestBidBlock != nil && w.selectBidBlock(bestBidBlock, simBidBlockReward, simBidValidatorReward, bestReward) {
 		bidBlockWinGauge.Inc(1)
 		task, err := w.prepareBidBlockTask(bestBidBlock, start)
@@ -1761,7 +1782,7 @@ LOOP:
 			w.current.discard()
 		}
 		w.current = nil
-		return nil
+		return
 	}
 
 	// simBid fallback. Re-runs the legacy dual-threshold gate against simBid
@@ -1774,6 +1795,7 @@ LOOP:
 				greedyMergeOnchainCounter.Inc(1)
 			}
 			bestWork = bestBid.env
+			localCandidate = nil
 			// Record MEV v1 (bid path) source and builder address.
 			setBidMevInfo(bestWork.header, bestBid.bid.Builder, false)
 			logMsg := "[BUILDER BLOCK]"
@@ -1790,7 +1812,14 @@ LOOP:
 		}
 	}
 
-	w.commit(bestWork, w.fullTaskHook, start)
+	if localCandidate != nil {
+		if err := w.submitCandidate(parent, localCandidate, interruptCh); err != nil {
+			log.Debug("Discarding candidate block", "parent", parentHash, "err", err)
+			return
+		}
+	} else {
+		w.commit(bestWork, w.fullTaskHook, start)
+	}
 
 	// Swap out the old work with the new one, terminating any leftover
 	// prefetcher processes in the mean time and starting a new one.
@@ -1798,7 +1827,87 @@ LOOP:
 		w.current.discard()
 	}
 	w.current = bestWork
-	return nil
+}
+
+// awaitCandidateParent waits for Core's import result before comparing work with builder bids.
+func (w *worker) awaitCandidateParent(parent *parentContext, interrupt <-chan int32) error {
+	select {
+	case err := <-parent.importResult:
+		if err != nil {
+			return err
+		}
+	case <-interrupt:
+		return errBlockInterruptedByNewHead
+	case <-w.exitCh:
+		return context.Canceled
+	}
+	_, err := w.candidateParentHeader(parent.header.Hash(), interrupt)
+	return err
+}
+
+// candidateParentHeader also checks for cancellation if import and interruption
+// were both ready when the worker received the import result.
+func (w *worker) candidateParentHeader(hash common.Hash, interrupt <-chan int32) (*types.Header, error) {
+	select {
+	case <-interrupt:
+		return nil, errBlockInterruptedByNewHead
+	case <-w.exitCh:
+		return nil, context.Canceled
+	default:
+	}
+	head := w.chain.CurrentBlock()
+	if head.Hash() != hash {
+		return nil, errBlockInterruptedByNewHead
+	}
+	return head, nil
+}
+
+// submitCandidate completes the winning local block. The resulting task owns
+// the writable state that resultLoop will commit after sealing.
+func (w *worker) submitCandidate(parent *parentContext, work *task, interrupt <-chan int32) error {
+	if work.state != nil {
+		return nil // This task has already been completed by the worker.
+	}
+	header := work.block.Header()
+	imported, err := w.candidateParentHeader(header.ParentHash, interrupt)
+	if err != nil {
+		return err
+	}
+	// Hash a copy to preserve the original BAL-derived parent state.
+	parentState := parent.candidateState.Copy()
+	root := parentState.IntermediateRoot(w.chainConfig.Rules(imported.Number, imported.Difficulty.Sign() == 0, imported.Time))
+	if err := parentState.Error(); err != nil {
+		return err
+	}
+	if root != imported.Root {
+		return fmt.Errorf("candidate parent state root %s does not match imported root %s", root, imported.Root)
+	}
+	statedb, err := w.chain.StateFromBAL(imported, header, work.block.AccessList())
+	if err != nil {
+		return err
+	}
+	header.Root = statedb.IntermediateRoot(w.chainConfig.Rules(header.Number, header.Difficulty.Sign() == 0, header.Time))
+	if err := statedb.Error(); err != nil {
+		return err
+	}
+	if w.fullTaskHook != nil {
+		w.fullTaskHook()
+	}
+	if _, err := w.candidateParentHeader(header.ParentHash, interrupt); err != nil {
+		return err
+	}
+	work.block = work.block.WithSeal(header)
+	work.state = statedb
+	select {
+	case <-interrupt:
+		return errBlockInterruptedByNewHead
+	case <-w.exitCh:
+		return context.Canceled
+	case w.taskCh <- work:
+		log.Info("Commit candidate sealing work", "number", header.Number, "parent", header.ParentHash,
+			"root", header.Root, "elapsed", common.PrettyDuration(time.Since(work.miningStartAt)))
+		return nil
+	}
 }
 
 // inTurn reports whether the worker is in turn to build on parent.
