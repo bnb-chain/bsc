@@ -1577,11 +1577,31 @@ const (
 
 func (p *Parlia) FinalizeAndAssemble(chain consensus.ChainHeaderReader, header *types.Header, state *state.StateDB,
 	body *types.Body, receipts []*types.Receipt, tracer *tracing.Hooks, blockAccessLists ...*bal.ConstructionBlockAccessList) (*types.Block, []*types.Receipt, error) {
-	return p.finalizeAndAssemble(chain, header, state, body, receipts, tracer, systemTxMining, blockAccessLists...)
+	return p.finalizeAndAssemble(chain, header, state, body, receipts, tracer, systemTxMining, false, blockAccessLists...)
+}
+
+// FinalizeAndAssembleWithoutStateRoot assembles a local candidate with signed
+// system transactions, receipts and its complete BAL. Once the parent is
+// imported and its root is verified against the candidate parent state, use
+// BlockChain.StateFromBAL on the imported parent and compute the child's root
+// before sealing.
+func (p *Parlia) FinalizeAndAssembleWithoutStateRoot(chain consensus.ChainHeaderReader, header *types.Header, state *state.StateDB,
+	body *types.Body, receipts []*types.Receipt, tracer *tracing.Hooks, blockAccessLists ...*bal.ConstructionBlockAccessList) (*types.Block, []*types.Receipt, error) {
+	if !p.chainConfig.IsAmsterdam(header.Number, header.Time) {
+		return nil, nil, errors.New("deferred state root requires Amsterdam BAL rules")
+	}
+	required, err := p.RequiresParentState(chain, header)
+	if err != nil {
+		return nil, nil, err
+	}
+	if required {
+		return nil, nil, ErrParentNotImported
+	}
+	return p.finalizeAndAssemble(chain, header, state, body, receipts, tracer, systemTxMining, true, blockAccessLists...)
 }
 
 func (p *Parlia) finalizeAndAssemble(chain consensus.ChainHeaderReader, header *types.Header, state *state.StateDB,
-	body *types.Body, receipts []*types.Receipt, tracer *tracing.Hooks, mode systemTxMode, blockAccessLists ...*bal.ConstructionBlockAccessList) (*types.Block, []*types.Receipt, error) {
+	body *types.Body, receipts []*types.Receipt, tracer *tracing.Hooks, mode systemTxMode, deferStateRoot bool, blockAccessLists ...*bal.ConstructionBlockAccessList) (*types.Block, []*types.Receipt, error) {
 	// No block rewards in PoA, so the state remains as is and uncles are dropped
 	cx := chainContext{ChainHeaderReader: chain, parlia: p}
 	var (
@@ -1690,18 +1710,25 @@ func (p *Parlia) finalizeAndAssemble(chain consensus.ChainHeaderReader, header *
 		return nil, nil, errors.New("gas consumption of system txs exceed the gas limit")
 	}
 	header.UncleHash = types.EmptyUncleHash
-	var blk *types.Block
-	var rootHash common.Hash
-	wg := sync.WaitGroup{}
-	wg.Add(2)
-	go func() {
-		rootHash = state.IntermediateRoot(chain.Config().Rules(header.Number, false, header.Time))
-		wg.Done()
-	}()
-	go func() {
-		blk = types.NewBlock(header, body, receipts, trie.NewStackTrie(nil))
-		wg.Done()
-	}()
+	var (
+		rootHash common.Hash
+		wg       sync.WaitGroup
+	)
+	if deferStateRoot {
+		// Leave the root unset for speculative assembly, but surface state errors.
+		// Fill the root from the child's BAL after the parent is imported.
+		if err := state.Error(); err != nil {
+			return nil, nil, err
+		}
+	} else {
+		// Hash the state trie while NewBlock computes the transaction and receipt roots.
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			rootHash = state.IntermediateRoot(chain.Config().Rules(header.Number, false, header.Time))
+		}()
+	}
+	blk := types.NewBlock(header, body, receipts, trie.NewStackTrie(nil))
 	wg.Wait()
 	blk.SetRoot(rootHash)
 	if accessList != nil {
@@ -1824,6 +1851,9 @@ func (p *Parlia) Seal(chain consensus.ChainHeaderReader, block *types.Block, res
 	number := header.Number.Uint64()
 	if number == 0 {
 		return errUnknownBlock
+	}
+	if p.chainConfig.IsAmsterdam(header.Number, header.Time) && header.Root == (common.Hash{}) {
+		return errors.New("cannot seal block without state root")
 	}
 	// Don't hold the val fields for the entire sealing procedure
 	p.lock.RLock()
