@@ -63,6 +63,16 @@ type ChainHeadEvent struct {
 	Header *types.Header
 }
 
+// BlockImportStartedEvent is emitted before executing a block with a checked
+// BAL. Block and its attachment must be treated as read-only. Result receives
+// an error if import fails or the block does not become canonical. A channel
+// closed without a value signals successful canonical import.
+type BlockImportStartedEvent struct {
+	Block    *types.Block
+	Ancestor *types.Header
+	Result   <-chan error
+}
+
 type HighestVerifiedBlockEvent struct{ Header *types.Header }
 
 // NewPayloadEvent is posted when engine_newPayloadVX processes a block.
