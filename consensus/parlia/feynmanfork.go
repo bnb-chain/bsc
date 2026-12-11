@@ -29,6 +29,14 @@ func isBreatheBlock(lastBlockTime, blockTime uint64) bool {
 	return lastBlockTime != 0 && !sameDayInUTC(lastBlockTime, blockTime)
 }
 
+// updatesValidatorSet reports whether this block runs the daily election.
+// The Feynman activation block initializes the election contracts instead.
+func (p *Parlia) updatesValidatorSet(header, parent *types.Header) bool {
+	return p.chainConfig.IsFeynman(header.Number, header.Time) &&
+		isBreatheBlock(parent.Time, header.Time) &&
+		!p.chainConfig.IsOnFeynman(header.Number, parent.Time, header.Time)
+}
+
 // initializeFeynmanContract initialize new contracts of Feynman fork.
 func (p *Parlia) initializeFeynmanContract(state vm.StateDB, header *types.Header, chain core.ChainContext,
 	txs *[]*types.Transaction, receipts *[]*types.Receipt, receivedTxs *[]*types.Transaction, usedGas *uint64, mode systemTxMode, tracer *tracing.Hooks,

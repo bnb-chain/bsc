@@ -44,7 +44,7 @@ func (p *Parlia) PrepareForBidBlock(chain consensus.ChainHeaderReader, header *t
 		return err
 	}
 	header.Coinbase = snap.inturnValidator()
-	return p.prepare(chain, header)
+	return p.prepare(chain, header, false)
 }
 
 // FinalizeAndAssembleBidBlock assembles a BidBlock with unsigned system txs.
