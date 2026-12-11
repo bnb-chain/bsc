@@ -143,6 +143,9 @@ type parentContext struct {
 	header    *types.Header
 	chain     blockBuildingChain
 	openState func() (*state.StateDB, error)
+
+	// Retain the BAL-derived state for root verification after parent import.
+	candidateState *state.StateDB
 }
 
 func (w *worker) importedParent(header *types.Header) *parentContext {
@@ -153,6 +156,26 @@ func (w *worker) importedParent(header *types.Header) *parentContext {
 			return w.chain.StateWithCacheAt(header.Root)
 		},
 	}
+}
+
+func (w *worker) unimportedParent(ancestor *types.Header, block *types.Block) (*parentContext, error) {
+	header := block.Header()
+	statedb, err := w.chain.StateFromBAL(ancestor, header, block.AccessList())
+	if err != nil {
+		return nil, err
+	}
+	return &parentContext{
+		header:         header,
+		chain:          core.NewUnimportedHeaderChain(w.chain, block),
+		candidateState: statedb,
+		openState: func() (*state.StateDB, error) {
+			return statedb.Copy(), nil
+		},
+	}, nil
+}
+
+func (parent *parentContext) isUnimported() bool {
+	return parent.candidateState != nil
 }
 
 // environment is the worker's current environment and holds all
@@ -777,23 +800,22 @@ func (w *worker) recordMinedBlock(block *types.Block) bool {
 // makeEnv creates a new environment for the sealing block.
 func (w *worker) makeEnv(parent *parentContext, header *types.Header, coinbase common.Address,
 	prevEnv *environment, witness bool) (*environment, error) {
-	// TODO(BEP-732): Derive an isolated parent state from its verified ancestor and
-	// prechecked BAL. Commit the child's changes against the imported parent's root.
-	// Retrieve the parent state to execute on top and start a prefetcher for
-	// the miner to speed block sealing up a bit
 	// TODO(BSC): Handle the MPT-to-UBT transition before enabling UBT.
 	state, err := parent.openState()
 	if err != nil {
 		return nil, err
 	}
 	var bundle *stateless.Witness
-	if witness {
-		bundle, err = stateless.NewWitness(header, parent.chain, false)
-		if err != nil {
-			return nil, err
+	// The speculative state is an overlay on the grandparent's trie.
+	if !parent.isUnimported() {
+		if witness {
+			bundle, err = stateless.NewWitness(header, parent.chain, false)
+			if err != nil {
+				return nil, err
+			}
 		}
+		state.StartPrefetcher("miner", bundle)
 	}
-	state.StartPrefetcher("miner", bundle)
 	lane, err := core.ResolveLaneState(w.chainConfig, w.engine, parent.header, header, state)
 	if err != nil {
 		state.StopPrefetcher()
@@ -956,14 +978,15 @@ func (w *worker) commitTransactions(env *environment, plainTxs, blobTxs *txorder
 
 	stopPrefetchCh := make(chan struct{})
 	defer close(stopPrefetchCh)
-	// prefetch plainTxs txs, don't bother to prefetch a few blobTxs
-	txsPrefetch := plainTxs.Copy()
-	// prefetchCurr marks the tx the main loop is on; the prefetch feeder reads
-	// it to rate-limit itself (see Forward).
+	// prefetchCurr marks the tx the main loop is on.
 	var prefetchCurr atomic.Pointer[types.Transaction]
-	if prefetchHead := txsPrefetch.PeekWithUnwrap(); prefetchHead != nil {
-		prefetchCurr.Store(prefetchHead)
-		w.prefetcher.PrefetchMining(txsPrefetch, env.header, env.gasPool.Available(env.evm.GetRules().IsAmsterdam), env.state.StateForPrefetch(), w.chain.JumpDestCache(), w.chain.PrecompileCache().PrefetchView(), *w.chain.GetVMConfig(), stopPrefetchCh, &prefetchCurr)
+	// StateForPrefetch shares the trie reader but does not carry the BAL overlay.
+	if !env.parent.isUnimported() {
+		txsPrefetch := plainTxs.Copy()
+		if prefetchHead := txsPrefetch.PeekWithUnwrap(); prefetchHead != nil {
+			prefetchCurr.Store(prefetchHead)
+			w.prefetcher.PrefetchMining(txsPrefetch, env.header, env.gasPool.Available(env.evm.GetRules().IsAmsterdam), env.state.StateForPrefetch(), w.chain.JumpDestCache(), w.chain.PrecompileCache().PrefetchView(), *w.chain.GetVMConfig(), stopPrefetchCh, &prefetchCurr)
+		}
 	}
 
 	signal := commitInterruptNone
@@ -1196,7 +1219,15 @@ func (w *worker) prepareWork(genParams *generateParams, witness bool) (*environm
 	}
 	// Run the consensus preparation with the default or customized consensus engine.
 	// Note that the `header.Time` may be changed.
-	if err := w.engine.Prepare(parentCtx.chain, header); err != nil {
+	if parentCtx.isUnimported() {
+		engine, ok := w.engine.(*parlia.Parlia)
+		if !ok {
+			return nil, errors.New("building on an unimported parent requires Parlia")
+		}
+		if err := engine.PrepareOnUnimportedParent(parentCtx.chain, header); err != nil {
+			return nil, err
+		}
+	} else if err := w.engine.Prepare(parentCtx.chain, header); err != nil {
 		log.Error("Failed to prepare header for sealing", "err", err)
 		return nil, err
 	}
@@ -1458,12 +1489,12 @@ func (w *worker) delay(chain consensus.ChainReader, header *types.Header, leftOv
 	return d
 }
 
-// commitWork generates several new sealing tasks based on the parent block
-// and submit them to the sealer.
-func (w *worker) commitWork(req *newWorkReq) {
+// commitWork packs several rounds on the same parent. Work on an unimported
+// parent is returned for later validation, without handing it to the sealer.
+func (w *worker) commitWork(req *newWorkReq) *task {
 	// Abort committing if node is still syncing
 	if w.syncing.Load() {
-		return
+		return nil
 	}
 	start := time.Now()
 
@@ -1473,7 +1504,7 @@ func (w *worker) commitWork(req *newWorkReq) {
 		coinbase = w.etherbase()
 		if coinbase == (common.Address{}) {
 			log.Error("Refusing to mine without etherbase")
-			return
+			return nil
 		}
 	}
 
@@ -1512,7 +1543,7 @@ LOOP:
 			prevWork:  prevWork,
 		}, false)
 		if err != nil {
-			return
+			return nil
 		}
 		prevWork = work
 		workList = append(workList, work)
@@ -1538,7 +1569,7 @@ LOOP:
 							case <-time.After(wait):
 							case <-interruptCh:
 								log.Debug("CommitWork interrupted: new block imported or resubmission triggered", "block", work.header.Number)
-								return
+								return nil
 							}
 						}
 					}
@@ -1569,7 +1600,7 @@ LOOP:
 		case errors.Is(err, errBlockInterruptedByNewHead):
 			// work.discard()
 			log.Debug("commitWork abort", "err", err)
-			return
+			return nil
 		case errors.Is(err, errBlockInterruptedByRecommit):
 			fallthrough
 		case errors.Is(err, errBlockInterruptedByTimeout):
@@ -1598,7 +1629,7 @@ LOOP:
 				break LOOP
 			case <-interruptCh:
 				log.Debug("commitWork interruptCh closed, new block imported or resubmit triggered")
-				return
+				return nil
 			case ev := <-txsCh:
 				delay := w.delay(parent.chain, work.header, w.config.DelayLeftOver)
 				log.Debug("commitWork txsCh arrived", "fillDuration", fillDuration.String(),
@@ -1648,6 +1679,14 @@ LOOP:
 		}
 	}
 
+	if parent.isUnimported() {
+		candidate, err := w.commit(bestWork, nil, start)
+		if err != nil {
+			log.Debug("Failed to assemble candidate block", "err", err)
+		}
+		return candidate
+	}
+
 	// when out-turn, use bestWork to prevent bundle leakage.
 	// when in-turn, compare with remote work.
 	var bestBid *BidRuntime
@@ -1678,7 +1717,7 @@ LOOP:
 			case <-stopTimer.C:
 			case <-interruptCh:
 				log.Debug("commitWork interruptCh closed, new block imported or resubmit triggered")
-				return
+				return nil
 			}
 		}
 
@@ -1722,7 +1761,7 @@ LOOP:
 			w.current.discard()
 		}
 		w.current = nil
-		return
+		return nil
 	}
 
 	// simBid fallback. Re-runs the legacy dual-threshold gate against simBid
@@ -1759,6 +1798,7 @@ LOOP:
 		w.current.discard()
 	}
 	w.current = bestWork
+	return nil
 }
 
 // inTurn reports whether the worker is in turn to build on parent.
@@ -1767,13 +1807,13 @@ func (w *worker) inTurn(parent *parentContext) bool {
 	return validator != common.Address{} && validator == w.etherbase()
 }
 
-// commit runs any post-transaction state modifications, assembles the final block
-// and commits new work if consensus engine is running.
-func (w *worker) commit(env *environment, interval func(), start time.Time) error {
+// commit assembles the block after running post-transaction state changes.
+// Work on an unimported parent is returned for completion after import.
+func (w *worker) commit(env *environment, interval func(), start time.Time) (*task, error) {
 	if w.isRunning() {
 		if env.committed {
 			log.Warn("Invalid work commit: already committed", "number", env.header.Number.Uint64())
-			return nil
+			return nil, nil
 		}
 		if interval != nil {
 			interval()
@@ -1786,13 +1826,27 @@ func (w *worker) commit(env *environment, interval func(), start time.Time) erro
 		if env.header.EmptyWithdrawalsHash() {
 			body.Withdrawals = make([]*types.Withdrawal, 0)
 		}
-		block, receipts, err := core.AssembleBlock(w.engine, env.parent.chain, types.CopyHeader(env.header), env.state, &body, env.receipts, env.bal)
+		header := types.CopyHeader(env.header)
+		var (
+			block    *types.Block
+			receipts []*types.Receipt
+			err      error
+		)
+		if env.parent.isUnimported() {
+			engine, ok := w.engine.(*parlia.Parlia)
+			if !ok {
+				return nil, errors.New("building on an unimported parent requires Parlia")
+			}
+			block, receipts, err = engine.FinalizeAndAssembleWithoutStateRoot(env.parent.chain, header, env.state, &body, env.receipts, nil, env.bal)
+		} else {
+			block, receipts, err = core.AssembleBlock(w.engine, env.parent.chain, header, env.state, &body, env.receipts, env.bal)
+		}
 		env.committed = true
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if dbErr := env.state.Error(); dbErr != nil {
-			return fmt.Errorf("%w: %v", errStateReadFailure, dbErr)
+			return nil, fmt.Errorf("%w: %v", errStateReadFailure, dbErr)
 		}
 		env.txs = body.Transactions
 		env.receipts = receipts
@@ -1801,7 +1855,7 @@ func (w *worker) commit(env *environment, interval func(), start time.Time) erro
 		if err := env.lane.Verify(block.GasUsed(), env.gasPool); err != nil {
 			paymentLaneDeclineCounter.Inc(1)
 			log.Error("Payment lane refused to seal", "number", block.Number(), "err", err)
-			return err
+			return nil, err
 		}
 		budget := env.lane.Budget
 		if !env.lane.On() {
@@ -1815,9 +1869,15 @@ func (w *worker) commit(env *environment, interval func(), start time.Time) erro
 			env.sidecars = make(types.BlobSidecars, 0)
 		}
 		block = block.WithSidecars(env.sidecars)
+		work := &task{receipts: receipts, block: block, createdAt: time.Now(), miningStartAt: start}
+		if env.parent.isUnimported() {
+			// Rebuild the writable post-state from the imported parent before sealing.
+			return work, nil
+		}
+		work.state = env.state
 
 		select {
-		case w.taskCh <- &task{receipts: receipts, state: env.state, block: block, createdAt: time.Now(), miningStartAt: start}:
+		case w.taskCh <- work:
 			logContext := []any{"number", block.Number(), "sealhash", w.engine.SealHash(block.Header()),
 				"txs", len(env.txs), "blobs", env.blobs, "gas", block.GasUsed(), "generalLaneYielded", env.generalLaneYielded,
 				"fees", feesInEther, "elapsed", common.PrettyDuration(time.Since(start))}
@@ -1828,7 +1888,7 @@ func (w *worker) commit(env *environment, interval func(), start time.Time) erro
 			log.Info("Worker has exited")
 		}
 	}
-	return nil
+	return nil, nil
 }
 
 // getSealingBlock generates the sealing block based on the given parameters.
