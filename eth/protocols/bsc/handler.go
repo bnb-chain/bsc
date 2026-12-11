@@ -2,14 +2,12 @@ package bsc
 
 import (
 	"fmt"
-	"sync"
 	"time"
 
 	"github.com/ethereum/go-ethereum/log"
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core"
-	"github.com/ethereum/go-ethereum/core/rawdb"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/metrics"
 	"github.com/ethereum/go-ethereum/p2p"
@@ -113,8 +111,6 @@ var bsc2 = map[uint64]msgHandler{
 // Old nodes send BscCapMsg as part of their handshake, we just ignore it
 // since P2P layer already negotiated the protocol version.
 func handleBscCap(backend Backend, msg Decoder, peer *Peer) error {
-	// TODO(BEP-732): Negotiate BAL attachment support independently of eth/71.
-	// Define NewBlock and BlocksByRange fallback for missing, pruned, and oversized BALs.
 	// Decode the message to consume it, but ignore the content
 	var cap BscCapPacket
 	if err := msg.Decode(&cap); err != nil {
@@ -211,7 +207,6 @@ func handleGetBlocksByRange(backend Backend, msg Decoder, peer *Peer) error {
 		return fmt.Errorf("msg %v, cannot get start block: %v, %v", GetBlocksByRangeMsg, req.StartBlockHeight, req.StartBlockHash)
 	}
 	responseSize := 0
-	finalized := sync.OnceValue(backend.Chain().CurrentFinalBlock)
 	for i := uint64(0); i < req.Count; i++ {
 		if i > 0 {
 			if peer.IsOverBlockServeLimit() {
@@ -223,16 +218,11 @@ func handleGetBlocksByRange(backend Backend, msg Decoder, peer *Peer) error {
 			}
 		}
 		data := NewBlockData(block)
-		if backend.Chain().Config().IsAmsterdam(data.Header.Number, data.Header.Time) {
+		if backend.Chain().Config().IsPtolemy(data.Header.Number, data.Header.Time) {
 			if data.Header.BlockAccessListHash == nil {
 				break
 			}
 			data.BlockAccessList = backend.Chain().GetAccessListRLPForBlock(block)
-			if len(data.BlockAccessList) == 0 {
-				if head := finalized(); head == nil || block.NumberU64() >= rawdb.BALRetentionFloor(head.Number.Uint64()) {
-					break
-				}
-			}
 		}
 		enc, cost, err := encodeRangeBlock(data, req.RequestId)
 		peer.ChargeBlockServe(cost)

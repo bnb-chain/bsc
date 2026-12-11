@@ -44,7 +44,7 @@ func balReplayTestChain(t *testing.T, scheme string) (*BlockChain, []*types.Bloc
 	t.Helper()
 	config, genesis, key := laneGenesis(t, laneTestGasLimit)
 	config.JennerTime = nil
-	config.AmsterdamTime = new(uint64)
+	config.PtolemyTime = new(uint64)
 	engine := balReplayTestEngine{ethash.NewFullFaker()}
 	recipient := common.Address{0xaa}
 	signer := types.LatestSigner(config)

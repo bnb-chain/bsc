@@ -289,10 +289,10 @@ func TestPaymentLaneClassifiesAgainstTheLiveState(t *testing.T) {
 	_, err = chain.InsertChain(blocks)
 	require.NoError(t, err)
 
-	// Re-execute the deployment under Amsterdam, including a transfer whose
+	// Re-execute the deployment under Ptolemy, including a transfer whose
 	// destination code exists only in the preceding transaction's BAL changes.
 	parallelConfig := *config
-	parallelConfig.AmsterdamTime = config.JennerTime
+	parallelConfig.PtolemyTime = config.JennerTime
 	hc, err := NewHeaderChain(chain.db, &parallelConfig, chain.engine, func() bool { return false })
 	require.NoError(t, err)
 	processor := NewStateProcessor(hc)
@@ -302,12 +302,18 @@ func TestPaymentLaneClassifiesAgainstTheLiveState(t *testing.T) {
 	serial, err := processor.Process(context.Background(), block, serialState, nil, nil, vm.Config{DisableParallelExecution: true}, nil)
 	require.NoError(t, err)
 	require.EqualValues(t, types.ReceiptStatusSuccessful, serial.Receipts[0].Status)
-	list, _ := serial.encodedAccessList()
+	list, serialBALHash := serial.encodedAccessList()
+	require.NotNil(t, list)
 	block = block.WithAccessList(list)
+	require.True(t, supportsParallelExecution(block, &parallelConfig, false, false, false))
 	parallelState, err := chain.StateAt(parent.Root, parent.Number, parent.Time)
 	require.NoError(t, err)
-	_, err = processor.Process(context.Background(), block, parallelState, nil, nil, vm.Config{}, nil)
+	parallel, err := processor.Process(context.Background(), block, parallelState, nil, nil, vm.Config{}, nil)
 	require.NoError(t, err)
+	_, parallelBALHash := parallel.encodedAccessList()
+	require.Equal(t, serialBALHash, parallelBALHash)
+	require.Equal(t, serial.GasUsed, parallel.GasUsed)
+	require.Equal(t, serial.receiptRoot(), parallel.receiptRoot())
 
 	// Leave less room than the idle quota. Misclassifying the burner as a
 	// payment would incorrectly allow this block.

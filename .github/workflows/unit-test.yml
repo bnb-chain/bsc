@@ -12,6 +12,7 @@ on:
       - master
       - develop
       - codex/upstream-geth-v1.17.9-ci-fix
+      - codex/bep-732-bal-base
 
 jobs:
   unit-test:
