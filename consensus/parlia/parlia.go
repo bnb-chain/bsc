@@ -1185,13 +1185,47 @@ func (p *Parlia) NextInTurnValidator(chain consensus.ChainHeaderReader, header *
 // header for running the transactions on top.
 func (p *Parlia) Prepare(chain consensus.ChainHeaderReader, header *types.Header) error {
 	header.Coinbase = p.val
-	return p.prepare(chain, header)
+	return p.prepare(chain, header, false)
 }
 
-// prepare is shared by Prepare and PrepareForBidBlock; caller sets Coinbase/Number/ParentHash.
-func (p *Parlia) prepare(chain consensus.ChainHeaderReader, header *types.Header) error {
-	// TODO(BEP-732): Resolve snapshots, turn, time, and BLOCKHASH on the candidate
-	// parent's branch. Use its read-only state for epoch and breathe-block queries.
+// ErrParentNotImported asks the miner to wait for the parent to be
+// imported before building an epoch or validator election block.
+var ErrParentNotImported = errors.New("block requires imported parent state")
+
+// PrepareOnUnimportedParent prepares a local block using a chain view that
+// resolves its unimported parent. It checks the consensus timestamp before
+// determining whether preparation or finalization needs imported parent state.
+func (p *Parlia) PrepareOnUnimportedParent(chain consensus.ChainHeaderReader, header *types.Header) error {
+	header.Coinbase = p.val
+	return p.prepare(chain, header, true)
+}
+
+// RequiresParentState reports whether a child with its consensus timestamp
+// set needs to query system contracts at the parent block.
+func (p *Parlia) RequiresParentState(chain consensus.ChainHeaderReader, header *types.Header) (bool, error) {
+	if header == nil || header.Number == nil || header.Number.Sign() <= 0 {
+		return false, errUnknownBlock
+	}
+	parent := chain.GetHeader(header.ParentHash, header.Number.Uint64()-1)
+	if parent == nil {
+		return false, consensus.ErrUnknownAncestor
+	}
+	epochLength, err := p.epochLength(chain, header, nil)
+	if err != nil {
+		return false, err
+	}
+	return p.requiresParentState(header, parent, epochLength), nil
+}
+
+func (p *Parlia) requiresParentState(header, parent *types.Header, epochLength uint64) bool {
+	// Reuse the finalization check because validator elections query StakeHub
+	// by parent block hash and require the parent to be imported.
+	return header.Number.Uint64()%epochLength == 0 || p.updatesValidatorSet(header, parent)
+}
+
+// prepare is shared by the local and BidBlock paths. The caller sets
+// Coinbase, Number and ParentHash.
+func (p *Parlia) prepare(chain consensus.ChainHeaderReader, header *types.Header, unimportedParent bool) error {
 	header.Nonce = types.BlockNonce{}
 
 	number := header.Number.Uint64()
@@ -1213,6 +1247,9 @@ func (p *Parlia) prepare(chain consensus.ChainHeaderReader, header *types.Header
 		header.SetMilliseconds(blockTime % 1000)
 	} else {
 		header.MixDigest = common.Hash{}
+	}
+	if unimportedParent && p.requiresParentState(header, parent, snap.EpochLength) {
+		return ErrParentNotImported
 	}
 	return p.SetExtraData(chain, header)
 }
@@ -1518,13 +1555,9 @@ func (p *Parlia) Finalize(chain consensus.ChainHeaderReader, header *types.Heade
 		}
 	}
 
-	// update validators every day
-	if p.chainConfig.IsFeynman(header.Number, header.Time) && isBreatheBlock(parent.Time, header.Time) {
-		// we should avoid update validators in the Feynman upgrade block
-		if !p.chainConfig.IsOnFeynman(header.Number, parent.Time, header.Time) {
-			if err := p.updateValidatorSetV2(state, header, cx, txs, receipts, systemTxs, usedGas, systemTxImporting, tracer); err != nil {
-				return err
-			}
+	if p.updatesValidatorSet(header, parent) {
+		if err := p.updateValidatorSetV2(state, header, cx, txs, receipts, systemTxs, usedGas, systemTxImporting, tracer); err != nil {
+			return err
 		}
 	}
 
@@ -1628,13 +1661,9 @@ func (p *Parlia) finalizeAndAssemble(chain consensus.ChainHeaderReader, header *
 		}
 	}
 
-	// update validators every day
-	if p.chainConfig.IsFeynman(header.Number, header.Time) && isBreatheBlock(parent.Time, header.Time) {
-		// we should avoid update validators in the Feynman upgrade block
-		if !p.chainConfig.IsOnFeynman(header.Number, parent.Time, header.Time) {
-			if err := p.updateValidatorSetV2(finalizeState, header, cx, &body.Transactions, &receipts, nil, &header.GasUsed, mode, tracer); err != nil {
-				return nil, nil, err
-			}
+	if p.updatesValidatorSet(header, parent) {
+		if err := p.updateValidatorSetV2(finalizeState, header, cx, &body.Transactions, &receipts, nil, &header.GasUsed, mode, tracer); err != nil {
+			return nil, nil, err
 		}
 	}
 

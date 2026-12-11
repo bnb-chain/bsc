@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/ecdsa"
 	"crypto/rand"
+	"errors"
 	"fmt"
 	"math/big"
 	mrand "math/rand"
@@ -1215,6 +1216,56 @@ func TestParliaFinalizeAndAssembleBidBlockRewardsHeaderCoinbase(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("missing deposit reward for header coinbase %s", blockCoinbase)
+	}
+}
+
+func TestPrepareOnUnimportedParent(t *testing.T) {
+	config := *params.ParliaTestChainConfig
+	config.FeynmanTime = new(uint64)
+	dayBoundary := (uint64(time.Now().Unix())/params.BreatheBlockInterval + 1) * params.BreatheBlockInterval
+	genesis := &types.Header{Number: common.Big0}
+	db := rawdb.NewMemoryDatabase()
+	defer db.Close()
+	engine := New(&config, db, nil, genesis.Hash())
+	defer engine.Close()
+	engine.Authorize(testAddr, nil, nil)
+
+	for _, tc := range []struct {
+		name         string
+		parentNumber uint64
+		parentTime   uint64
+		needsState   bool
+	}{
+		{"ordinary", maxwellEpochLength, dayBoundary + 60, false},
+		{"epoch", maxwellEpochLength - 1, dayBoundary + 60, true},
+		{"breathe", maxwellEpochLength, dayBoundary - 1, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			parent := &types.Header{Number: new(big.Int).SetUint64(tc.parentNumber), Time: tc.parentTime}
+			parentHash := parent.Hash()
+			snap := newSnapshot(config.Parlia, engine.signatures, tc.parentNumber, parentHash, []common.Address{testAddr}, nil, nil)
+			snap.EpochLength, snap.BlockInterval = maxwellEpochLength, 2000
+			engine.recentSnaps.Add(parentHash, snap)
+			chain := &finalizedHeaderChain{
+				cfg:      &config,
+				byHash:   map[common.Hash]*types.Header{parentHash: parent},
+				byNumber: map[uint64]*types.Header{0: genesis},
+			}
+			// The input timestamp is the parent's. Prepare must check the
+			// timestamp it computes, which crosses midnight in the breathe case.
+			child := &types.Header{ParentHash: parentHash, Number: new(big.Int).SetUint64(tc.parentNumber + 1), Time: tc.parentTime}
+			var wantErr error
+			if tc.needsState {
+				wantErr = ErrParentNotImported
+			}
+			if err := engine.PrepareOnUnimportedParent(chain, child); !errors.Is(err, wantErr) {
+				t.Fatalf("preparation error = %v; want %v", err, wantErr)
+			}
+			needed, err := engine.RequiresParentState(chain, child)
+			if err != nil || needed != tc.needsState {
+				t.Fatalf("parent state required = %v, err = %v; want %v", needed, err, tc.needsState)
+			}
+		})
 	}
 }
 
