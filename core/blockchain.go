@@ -2710,7 +2710,7 @@ func (bc *BlockChain) useBALExecution(block *types.Block, vmConfig vm.Config, wa
 // setupExecutionState builds the state instance that block execution reads from
 // and writes to.
 //
-//   - BAL-driven parallel execution (Amsterdam blocks carrying an access list):
+//   - BAL-driven parallel execution (BAL-enabled blocks carrying an attachment):
 //     a single reader(the underlying state reader wrapped with a shared cache
 //     and an access-list-hint prefetcher) feeds both the canonical state and
 //     every per-transaction state built on top of it.
@@ -2972,9 +2972,8 @@ func (bc *BlockChain) ProcessBlock(ctx context.Context, parentRoot common.Hash, 
 
 	// Attach the computed block access list so it gets persisted alongside the
 	// block. The validator has already verified the hash matches the header.
-	// BAL is only meaningful from Amsterdam onward; skip pre-Amsterdam blocks
-	// to avoid persisting and serving empty BALs over the network.
-	if enc, _ := res.encodedAccessList(); enc != nil && block.AccessList() == nil && bc.chainConfig.IsAmsterdam(block.Number(), block.Time()) {
+	// Skip pre-fork blocks to avoid persisting and serving empty BALs.
+	if enc, _ := res.encodedAccessList(); enc != nil && block.AccessList() == nil && bc.chainConfig.IsBALEnabled(block.Number(), block.Time()) {
 		block = block.WithAccessListUnsafe(enc)
 	}
 

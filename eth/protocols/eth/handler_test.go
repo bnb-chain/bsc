@@ -1093,13 +1093,14 @@ func TestHandleNewBlock(t *testing.T) {
 func TestHandleNewBlockBALRetry(t *testing.T) {
 	backend := newTestBackendWithGenerator(0, true, true, nil)
 	defer backend.close()
-	backend.chain.Config().PragueTime = u64(0)
-	backend.chain.Config().AmsterdamTime = u64(0)
+	config := backend.chain.Config()
+	config.Parlia = &params.ParliaConfig{}
+	config.PtolemyTime = u64(0)
 	header := types.CopyHeader(backend.chain.CurrentBlock())
-	header.BlockAccessListHash = &types.EmptyBlockAccessListHash
-	header.SlotNumber = u64(0)
 	header.ParentBeaconRoot = new(common.Hash)
+	// RequestsHash precedes BlockAccessListHash in the header's RLP encoding.
 	header.RequestsHash = &types.EmptyRequestsHash
+	header.BlockAccessListHash = &types.EmptyBlockAccessListHash
 	block := types.NewBlockWithHeader(header)
 	td := big.NewInt(1)
 	app, net := p2p.MsgPipe()
@@ -1113,16 +1114,17 @@ func TestHandleNewBlockBALRetry(t *testing.T) {
 		t.Fatal("a block without its BAL must remain eligible for announcement after import")
 	}
 	for _, tc := range []struct {
-		amsterdam  uint64
+		activation uint64
 		attachment []byte
 		known      bool
 		wantErr    bool
 	}{
 		{block.Time() + 1, rlp.EmptyList, false, true},
 		{block.Time(), nil, false, false},
+		{block.Time(), rlp.EmptyString, false, true},
 		{block.Time(), rlp.EmptyList, true, false},
 	} {
-		backend.chain.Config().AmsterdamTime = &tc.amsterdam
+		config.PtolemyTime = &tc.activation
 		size, payload, err := rlp.EncodeToReader(&NewBlockPacket{Block: block, TD: td, BlockAccessList: tc.attachment})
 		if err != nil {
 			t.Fatal(err)

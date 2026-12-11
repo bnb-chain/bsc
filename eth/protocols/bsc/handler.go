@@ -113,8 +113,6 @@ var bsc2 = map[uint64]msgHandler{
 // Old nodes send BscCapMsg as part of their handshake, we just ignore it
 // since P2P layer already negotiated the protocol version.
 func handleBscCap(backend Backend, msg Decoder, peer *Peer) error {
-	// TODO(BEP-732): Negotiate BAL attachment support independently of eth/71.
-	// Define NewBlock and BlocksByRange fallback for missing, pruned, and oversized BALs.
 	// Decode the message to consume it, but ignore the content
 	var cap BscCapPacket
 	if err := msg.Decode(&cap); err != nil {
@@ -223,7 +221,7 @@ func handleGetBlocksByRange(backend Backend, msg Decoder, peer *Peer) error {
 			}
 		}
 		data := NewBlockData(block)
-		if backend.Chain().Config().IsAmsterdam(data.Header.Number, data.Header.Time) {
+		if backend.Chain().Config().IsPtolemy(data.Header.Number, data.Header.Time) {
 			if data.Header.BlockAccessListHash == nil {
 				break
 			}

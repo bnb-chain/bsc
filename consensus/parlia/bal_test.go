@@ -2,6 +2,7 @@ package parlia
 
 import (
 	"context"
+	"errors"
 	"math/big"
 	"strings"
 	"testing"
@@ -24,6 +25,12 @@ import (
 )
 
 func TestParliaSystemTransactionBAL(t *testing.T) {
+	t.Run("PtolemyAndAmsterdam", func(t *testing.T) { testParliaSystemTransactionBAL(t, true) })
+	t.Run("Ptolemy", func(t *testing.T) { testParliaSystemTransactionBAL(t, false) })
+}
+
+func testParliaSystemTransactionBAL(t *testing.T, amsterdam bool) {
+	t.Helper()
 	// TODO(BEP-732): Compare normal and early builds with fixed inputs through state
 	// commit, including receipt root, gas used, BAL hash, import failure, and reorg.
 	config := *params.ParliaTestChainConfig
@@ -32,7 +39,10 @@ func TestParliaSystemTransactionBAL(t *testing.T) {
 	config.PragueTime, config.LorentzTime, config.MaxwellTime, config.FermiTime = new(uint64), new(uint64), new(uint64), new(uint64)
 	config.OsakaTime, config.MendelTime, config.PasteurTime = new(uint64), new(uint64), new(uint64)
 	forkTime := uint64(4)
-	config.JennerTime, config.AmsterdamTime = &forkTime, &forkTime
+	config.JennerTime, config.PtolemyTime = &forkTime, &forkTime
+	if amsterdam {
+		config.AmsterdamTime = &forkTime
+	}
 	config.BlobScheduleConfig = &params.BlobScheduleConfig{Cancun: params.DefaultCancunBlobConfig, Prague: params.DefaultPragueBlobConfigBSC}
 	validatorContract := common.HexToAddress(systemcontracts.ValidatorContract)
 	userKey, err := crypto.ToECDSA(common.LeftPadBytes([]byte{1}, 32))
@@ -118,7 +128,7 @@ func TestParliaSystemTransactionBAL(t *testing.T) {
 		t.Fatalf("Parlia execution differs from the expected BAL and post-state: %v", err)
 	}
 	if _, _, err := core.AssembleBlock(engine, chain, types.CopyHeader(header), sdb, &types.Body{}, nil); err == nil {
-		t.Fatal("Amsterdam assembly accepted a missing BAL")
+		t.Fatal("Parlia assembly accepted a missing BAL")
 	}
 	t.Run("parallel", func(t *testing.T) {
 		statedb, _ := state.New(parent.Root, state.NewDatabase(tdb, nil))
@@ -145,6 +155,27 @@ func TestParliaSystemTransactionBAL(t *testing.T) {
 			t.Fatalf("parallel execution bypassed Parlia system transaction validation: %v", err)
 		}
 	})
+	if !amsterdam {
+		t.Run("gas reservation", func(t *testing.T) {
+			header := types.CopyHeader(header)
+			// Both transactions fit individually and use less than 50,000 gas
+			// together, but the second cannot reserve 30,000 after the first.
+			header.GasLimit = 50_000
+			second := types.MustSignNewTx(userKey, engine.signer, &types.LegacyTx{
+				Nonce: 1, To: &recipient, Gas: 30_000, GasPrice: common.Big0,
+			})
+			block := types.NewBlockWithHeader(header).WithBody(types.Body{Transactions: []*types.Transaction{userTx, second}})
+			for _, candidate := range []*types.Block{block, block.WithAccessList(list)} {
+				sdb, err := state.New(parent.Root, state.NewDatabase(tdb, nil))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := core.NewStateProcessor(chain.HeaderChain()).Process(context.Background(), candidate, sdb, nil, nil, vm.Config{}, nil); !errors.Is(err, core.ErrGasLimitReached) {
+					t.Fatalf("expected gas reservation error, got %v", err)
+				}
+			}
+		})
+	}
 	t.Run("parallel-notries", func(t *testing.T) {
 		tdbConfig := *triedb.HashDefaults
 		tdbConfig.NoTries = true

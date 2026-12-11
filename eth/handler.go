@@ -350,9 +350,9 @@ func newHandler(config *handlerConfig) (*handler, error) {
 				h.removePeer(peer)
 				return nil, err
 			}
-			if block.AccessList() != nil && !h.chain.Config().IsAmsterdam(block.Number(), block.Time()) {
+			if block.AccessList() != nil && !h.chain.Config().IsPtolemy(block.Number(), block.Time()) {
 				h.removePeer(peer)
-				return nil, errors.New("block access list before Amsterdam")
+				return nil, errors.New("block access list before Ptolemy")
 			}
 			block.ReceivedAt = time.Now()
 			block.ReceivedFrom = p.ID()

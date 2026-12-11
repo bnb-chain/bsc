@@ -1378,6 +1378,12 @@ func (c *ChainConfig) IsAmsterdam(num *big.Int, time uint64) bool {
 	return c.IsLondon(num) && isTimestampForked(c.AmsterdamTime, time)
 }
 
+// IsBALEnabled reports whether BAL is active at the given block.
+// BAL activates at Ptolemy on BSC and at Amsterdam on Ethereum.
+func (c *ChainConfig) IsBALEnabled(num *big.Int, time uint64) bool {
+	return c.IsPtolemy(num, time) || (c.IsNotInBSC() && c.IsAmsterdam(num, time))
+}
+
 // IsOnAmsterdam reports whether the current block activates Amsterdam.
 func (c *ChainConfig) IsOnAmsterdam(currentBlockNumber *big.Int, lastBlockTime uint64, currentBlockTime uint64) bool {
 	lastBlockNumber := new(big.Int)
@@ -2096,6 +2102,12 @@ type Rules struct {
 	// select the BSC precompile set (…ForBSC); non-BSC chains (e.g. the standard
 	// state / execution-spec tests) get the standard upstream set.
 	IsInBSC bool
+}
+
+// IsBALEnabled reports whether BAL is active under these fork rules.
+// BAL activates at Ptolemy on BSC and at Amsterdam on Ethereum.
+func (r Rules) IsBALEnabled() bool {
+	return r.IsPtolemy || (!r.IsInBSC && r.IsAmsterdam)
 }
 
 // Rules ensures c's ChainID is not nil.

@@ -86,6 +86,20 @@ func TestPtolemyFork(t *testing.T) {
 	if rules := cfg.Rules(number, false, activation); !rules.IsPtolemy || rules.IsAmsterdam {
 		t.Fatalf("activation rules: Ptolemy=%t, Amsterdam=%t", rules.IsPtolemy, rules.IsAmsterdam)
 	}
+	if cfg.IsBALEnabled(number, activation-1) || !cfg.IsBALEnabled(number, activation+1) ||
+		!cfg.Rules(number, false, activation+1).IsBALEnabled() {
+		t.Fatal("Ptolemy BAL must remain active after the activation block")
+	}
+	amsterdam := activation + 20
+	cfg.AmsterdamTime = &amsterdam
+	if rules := cfg.Rules(number, false, amsterdam); !rules.IsAmsterdam || !rules.IsBALEnabled() {
+		t.Fatal("Ptolemy must remain active at Amsterdam")
+	}
+	amsterdamOnly := base
+	amsterdamOnly.AmsterdamTime = &amsterdam
+	if amsterdamOnly.IsBALEnabled(number, amsterdam) || amsterdamOnly.Rules(number, false, amsterdam).IsBALEnabled() {
+		t.Fatal("Amsterdam must not enable BAL on BSC")
+	}
 	if err := cfg.CheckCompatible(&base, number.Uint64(), activation); err == nil || err.RewindToTime != activation-1 {
 		t.Fatalf("incompatible activation: got %v, want rewind to %d", err, activation-1)
 	}
@@ -99,5 +113,10 @@ func TestPtolemyFork(t *testing.T) {
 	ethereum.PtolemyTime = &activation
 	if ethereum.IsPtolemy(number, activation) || ethereum.CheckConfigForkOrder() == nil {
 		t.Fatal("Ethereum must not activate or schedule Ptolemy")
+	}
+	ethereum.PtolemyTime = nil
+	ethereum.AmsterdamTime = &amsterdam
+	if !ethereum.IsBALEnabled(number, amsterdam) || !ethereum.Rules(number, true, amsterdam).IsBALEnabled() {
+		t.Fatal("Amsterdam must enable BAL on Ethereum")
 	}
 }

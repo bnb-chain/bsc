@@ -623,6 +623,8 @@ func (g *Genesis) toBlockWithRoot(root common.Hash) *types.Block {
 			if head.SlotNumber == nil {
 				head.SlotNumber = new(uint64)
 			}
+		}
+		if conf.IsBALEnabled(num, g.Timestamp) {
 			head.BlockAccessListHash = &types.EmptyBlockAccessListHash
 		}
 	}
