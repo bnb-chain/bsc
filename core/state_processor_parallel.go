@@ -69,9 +69,7 @@ func supportsParallelExecution(block *types.Block, config *params.ChainConfig, w
 	if wantWitness {
 		return false
 	}
-	// Disable the parallel execution if either the Amsterdam hasn't been
-	// activated, or the accessList is not accessible.
-	return block.AccessList() != nil && config.IsAmsterdam(block.Number(), block.Time())
+	return block.AccessList() != nil && config.IsBlockAccessList(block.Number(), block.Time())
 }
 
 // txExecResult holds the per-transaction outcome of parallel execution.
@@ -265,6 +263,7 @@ func (p *StateProcessor) processParallel(ctx context.Context, block *types.Block
 	// Run out the pipeline on the paths that abandon the block half way through.
 	defer pipeline.abandon()
 
+	amsterdam := config.IsAmsterdam(header.Number, header.Time)
 	for i := range txs {
 		res, err := exec.result(i)
 		if err != nil {
@@ -274,11 +273,19 @@ func (p *StateProcessor) processParallel(ctx context.Context, block *types.Block
 
 		gasLimit := txs[i].Gas()
 		usedBefore := gp.Snapshot()
-		if err := gp.CheckGasAmsterdam(min(gasLimit, params.MaxTxGas), gasLimit); err != nil {
-			return nil, fmt.Errorf("could not apply tx %d [%v]: %w", i, txs[i].Hash().Hex(), err)
+		if amsterdam {
+			if err := gp.CheckGasAmsterdam(min(gasLimit, params.MaxTxGas), gasLimit); err != nil {
+				return nil, fmt.Errorf("could not apply tx %d [%v]: %w", i, txs[i].Hash(), err)
+			}
+			err = gp.ChargeGasAmsterdam(res.execution, res.state, receipt.GasUsed)
+		} else {
+			if err := gp.CheckGasLegacy(gasLimit); err != nil {
+				return nil, fmt.Errorf("could not apply tx %d [%v]: %w", i, txs[i].Hash(), err)
+			}
+			err = gp.ChargeGasLegacy(gasLimit-receipt.GasUsed, receipt.GasUsed)
 		}
-		if err := gp.ChargeGasAmsterdam(res.execution, res.state, receipt.GasUsed); err != nil {
-			return nil, fmt.Errorf("could not apply tx %d [%v]: %w", i, txs[i].Hash().Hex(), err)
+		if err != nil {
+			return nil, fmt.Errorf("could not apply tx %d [%v]: %w", i, txs[i].Hash(), err)
 		}
 		lane.RecordUsedFrom(res.laneType, gp, usedBefore)
 		// Correct the receipt object with block-level fields
@@ -438,6 +445,7 @@ func (p *StateProcessor) executeTransactionsParallel(ctx context.Context, block 
 		results     = make([]txExecResult, len(txs))
 		done        = make([]chan struct{}, len(txs))
 		gasLimit    = block.GasLimit()
+		amsterdam   = config.IsAmsterdam(blockNumber, header.Time)
 	)
 	for i := range done {
 		done[i] = make(chan struct{})
@@ -475,9 +483,8 @@ func (p *StateProcessor) executeTransactionsParallel(ctx context.Context, block 
 					return gctx.Err()
 				default:
 				}
-				// A valid block keeps both EIP-8037 dimensions under the block gas
-				// limit, so once the completed transactions exceed it the block
-				// cannot be valid.
+				// Bound speculative execution once completed transactions alone
+				// exceed the block gas limit.
 				execGas, stateGas := spent.load()
 				if execGas > gasLimit || stateGas > gasLimit {
 					return fmt.Errorf("%w: gas limit %d, execution %d, state %d", ErrGasLimitReached, gasLimit, execGas, stateGas)
@@ -525,7 +532,11 @@ func (p *StateProcessor) executeTransactionsParallel(ctx context.Context, block 
 				}
 				// Release the result, the gather may be waiting on it.
 				close(done[i])
-				spent.add(gp.CumulativeExecution(), gp.CumulativeState())
+				if amsterdam {
+					spent.add(gp.CumulativeExecution(), gp.CumulativeState())
+				} else {
+					spent.add(receipt.GasUsed, 0)
+				}
 			}
 		})
 	}

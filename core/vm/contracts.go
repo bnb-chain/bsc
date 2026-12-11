@@ -695,9 +695,8 @@ func RunPrecompiledContract(stateDB StateDB, p PrecompiledContract, address comm
 	if logger.HasGasHook() {
 		logger.EmitGasChange(prior.AsTracing(), gas.AsTracing(), tracing.GasChangeCallPrecompiledContract)
 	}
-	// Touch the precompile for block-level accessList recording once Amsterdam
-	// fork is activated.
-	if rules.IsAmsterdam {
+	// Touch the precompile when recording the block access list.
+	if rules.IsBlockAccessList() {
 		stateDB.Touch(address)
 	}
 	// Precompiles that need the block context implement the optional

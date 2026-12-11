@@ -846,7 +846,7 @@ func (s *StateDB) Finalise(rules params.Rules) *bal.ConstructionBlockAccessList 
 		return s.finaliseAmsterdam(rules)
 	}
 	addressesToPrefetch := make([]common.Address, 0, len(s.journal.mutations))
-	for addr := range s.journal.mutations {
+	for addr, mutation := range s.journal.mutations {
 		obj, exist := s.stateObjects[addr]
 		if !exist {
 			// RIPEMD160 (0x03) gets an extra dirty marker for a historical
@@ -874,6 +874,9 @@ func (s *StateDB) Finalise(rules params.Rules) *bal.ConstructionBlockAccessList 
 			obj.finalise()
 			s.markUpdate(addr)
 		}
+		if s.stateAccessList != nil {
+			s.recordAccessListChanges(addr, mutation)
+		}
 		addressesToPrefetch = append(addressesToPrefetch, addr) // Copy needed for closure
 	}
 	if s.prefetcher != nil && len(addressesToPrefetch) > 0 {
@@ -882,9 +885,9 @@ func (s *StateDB) Finalise(rules params.Rules) *bal.ConstructionBlockAccessList 
 		}
 	}
 	// Invalidate journal because reverting across transactions is not allowed.
+	accessList := s.stateAccessList
 	s.clearInternal()
-
-	return nil
+	return accessList
 }
 
 func (s *StateDB) recordAccessListChanges(addr common.Address, state *journalMutationState) {
@@ -1619,7 +1622,7 @@ func (s *StateDB) Prepare(rules params.Rules, sender, coinbase common.Address, d
 	// Reset transient storage at the beginning of transaction execution
 	s.transientStorage = newTransientStorage()
 
-	if rules.IsAmsterdam {
+	if rules.IsBlockAccessList() {
 		s.stateAccessList = bal.NewConstructionBlockAccessList()
 	}
 }

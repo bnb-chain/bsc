@@ -351,13 +351,13 @@ func (p *Peer) AsyncSendNewBlockHash(block *types.Block) {
 	}
 }
 
-func (p *Peer) isAmsterdamBlock(block *types.Block) bool {
-	return p.chainConfig != nil && p.chainConfig.IsAmsterdam(block.Number(), block.Time())
+func (p *Peer) isPtolemyBlock(block *types.Block) bool {
+	return p.chainConfig != nil && p.chainConfig.IsPtolemy(block.Number(), block.Time())
 }
 
 // SendNewBlock propagates an entire block to a remote peer.
 func (p *Peer) SendNewBlock(block *types.Block, td *big.Int) error {
-	if p.isAmsterdamBlock(block) {
+	if p.isPtolemyBlock(block) {
 		payload, err := EncodeNewBlockWithBAL(block, td)
 		if err != nil || payload == nil {
 			return err
@@ -367,7 +367,7 @@ func (p *Peer) SendNewBlock(block *types.Block, td *big.Int) error {
 	return p.sendNewBlock(block, td, nil)
 }
 
-// EncodeNewBlockWithBAL prepares a shared post-Amsterdam block broadcast.
+// EncodeNewBlockWithBAL prepares a shared post-Ptolemy block broadcast.
 // A nil payload means the block should be announced once it can be served.
 func EncodeNewBlockWithBAL(block *types.Block, td *big.Int) ([]byte, error) {
 	if block.BlockAccessListHash() == nil || block.AccessList() == nil {
@@ -400,7 +400,7 @@ func (p *Peer) sendNewBlock(block *types.Block, td *big.Int, balPayload []byte) 
 // the peer's broadcast queue is full, the event is silently dropped.
 func (p *Peer) AsyncSendNewBlock(block *types.Block, td *big.Int, encodeBALPayload func() ([]byte, error)) {
 	var payload []byte
-	if p.isAmsterdamBlock(block) {
+	if p.isPtolemyBlock(block) {
 		var err error
 		payload, err = encodeBALPayload()
 		if err != nil {

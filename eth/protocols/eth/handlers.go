@@ -408,9 +408,7 @@ func handleNewBlock(backend Backend, msg Decoder, peer *Peer) error {
 		log.Warn("Propagated block has invalid body", "have", hash, "exp", ann.Block.TxHash())
 		return nil // TODO(karalabe): return error eventually, but wait a few releases
 	}
-	// TODO(BEP-732): Apply negotiated BAL rules to EVN and relay peers. Keep the
-	// block hash eligible for a later complete broadcast or retrieval.
-	if peer.isAmsterdamBlock(ann.Block) {
+	if peer.isPtolemyBlock(ann.Block) {
 		if len(ann.BlockAccessList) == 0 {
 			// Leave the block eligible for a later broadcast with its BAL.
 			return nil
@@ -421,7 +419,7 @@ func handleNewBlock(backend Backend, msg Decoder, peer *Peer) error {
 		}
 		ann.Block = block
 	} else if len(ann.BlockAccessList) != 0 {
-		return errors.New("block access list before Amsterdam")
+		return errors.New("block access list before Ptolemy")
 	}
 	ann.Block.ReceivedAt = msg.Time()
 	ann.Block.ReceivedFrom = peer

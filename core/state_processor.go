@@ -116,7 +116,7 @@ func (p *StateProcessor) Process(ctx context.Context, block *types.Block, stated
 		}
 	}
 
-	recordSystemBAL := config.IsInBSC() && config.IsAmsterdam(blockNumber, block.Time())
+	recordSystemBAL := config.IsPtolemy(blockNumber, block.Time())
 
 	var (
 		context         = NewEVMBlockContext(header, p.chain, nil)
@@ -227,7 +227,9 @@ func (p *StateProcessor) Process(ctx context.Context, block *types.Block, stated
 
 	// The access list is final, let the pipeline encode it while the block is
 	// validated.
-	pipeline.feedBAL(blockAccessList)
+	if evm.GetRules().IsBlockAccessList() {
+		pipeline.feedBAL(blockAccessList)
+	}
 
 	// Join the receipts. They are only complete, and safe to hand back, once
 	// the pipeline has filled in their blooms.
@@ -250,11 +252,11 @@ func PreExecution(ctx context.Context, beaconRoot *common.Hash, parent *types.He
 	defer spanEnd(nil)
 
 	var blockAccessList *bal.ConstructionBlockAccessList
-	if config.IsAmsterdam(number, time) {
+	if evm.GetRules().IsBlockAccessList() {
 		blockAccessList = bal.NewConstructionBlockAccessList()
 	}
 	systemcontracts.TryUpdateBuildInSystemContract(config, number, parent.Time, time, evm.StateDB, true)
-	if config.IsInBSC() && config.IsAmsterdam(number, time) {
+	if config.IsInBSC() && blockAccessList != nil {
 		blockAccessList.Merge(finaliseProtocolChanges(evm.StateDB, evm.GetRules(), 0))
 	}
 	// EIP-4788
@@ -276,11 +278,11 @@ func PostExecution(ctx context.Context, config *params.ChainConfig, number *big.
 	_, _, spanEnd := telemetry.StartSpan(ctx, "core.postExecution")
 	defer spanEnd(&err)
 
-	if config.IsAmsterdam(number, time) {
+	if evm.GetRules().IsBlockAccessList() {
 		blockAccessList = bal.NewConstructionBlockAccessList()
 	}
 	if config.IsInBSC() {
-		if config.IsAmsterdam(number, time) {
+		if blockAccessList != nil {
 			blockAccessList.Merge(finaliseProtocolChanges(evm.StateDB, evm.GetRules(), blockAccessIndex))
 		}
 		return nil, blockAccessList, nil
@@ -543,7 +545,7 @@ func ProcessBeaconBlockRoot(beaconRoot common.Hash, evm *vm.EVM, blockAccessList
 		evm.StateDB.AccessEvents().Merge(evm.AccessEvents)
 	}
 	accessList := evm.StateDB.Finalise(evm.GetRules())
-	if evm.GetRules().IsAmsterdam {
+	if evm.GetRules().IsBlockAccessList() {
 		blockAccessList.Merge(accessList)
 	}
 }
@@ -578,7 +580,7 @@ func ProcessParentBlockHash(prevHash common.Hash, evm *vm.EVM, blockAccessList *
 		evm.StateDB.AccessEvents().Merge(evm.AccessEvents)
 	}
 	accessList := evm.StateDB.Finalise(evm.GetRules())
-	if evm.GetRules().IsAmsterdam {
+	if evm.GetRules().IsBlockAccessList() {
 		blockAccessList.Merge(accessList)
 	}
 }
@@ -699,10 +701,11 @@ func AssembleBlock(engine consensus.Engine, chain consensus.ChainHeaderReader, h
 	if err := engine.Finalize(chain, header, state, body, &receipts, nil, &header.GasUsed, nil); err != nil {
 		return nil, nil, err
 	}
-	header.Root = state.IntermediateRoot(chain.Config().Rules(header.Number, header.Difficulty.Sign() == 0, header.Time))
-	if chain.Config().IsAmsterdam(header.Number, header.Time) {
+	rules := chain.Config().Rules(header.Number, header.Difficulty.Sign() == 0, header.Time)
+	header.Root = state.IntermediateRoot(rules)
+	if rules.IsBlockAccessList() {
 		if len(blockAccessLists) != 1 || blockAccessLists[0] == nil {
-			return nil, nil, errors.New("missing block access list for Amsterdam assembly")
+			return nil, nil, errors.New("missing block access list for assembly")
 		}
 		list := blockAccessLists[0].ToEncodingObj()
 		hash := list.Hash()

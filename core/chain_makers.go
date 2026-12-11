@@ -425,7 +425,7 @@ func GenerateChain(config *params.ChainConfig, parent *types.Block, engine conse
 		b.lane = lane
 
 		systemcontracts.TryUpdateBuildInSystemContract(config, b.header.Number, parent.Time(), b.header.Time, statedb, true)
-		if config.IsInBSC() && config.IsAmsterdam(b.header.Number, b.header.Time) {
+		if config.IsPtolemy(b.header.Number, b.header.Time) {
 			rules := config.Rules(b.header.Number, b.header.Difficulty.Sign() == 0, b.header.Time)
 			b.bal.Merge(finaliseProtocolChanges(statedb, rules, 0))
 		}

@@ -255,7 +255,7 @@ type NewBlockPacket struct {
 	Block           *types.Block
 	TD              *big.Int
 	Sidecars        types.BlobSidecars `rlp:"optional"`
-	BlockAccessList []byte             `rlp:"optional"` // RLP-encoded BAL after Amsterdam
+	BlockAccessList []byte             `rlp:"optional"` // RLP-encoded BAL after Ptolemy
 }
 
 // sanityCheck verifies that the values are reasonable, as a DoS protection

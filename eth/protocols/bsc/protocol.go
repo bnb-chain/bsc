@@ -84,7 +84,7 @@ type BlockData struct {
 	Uncles          []*types.Header
 	Withdrawals     []*types.Withdrawal `rlp:"optional"`
 	Sidecars        types.BlobSidecars  `rlp:"optional"`
-	BlockAccessList []byte              `rlp:"optional"` // RLP-encoded BAL after Amsterdam
+	BlockAccessList []byte              `rlp:"optional"` // RLP-encoded BAL after Ptolemy
 }
 
 // NewBlockData creates a new BlockData object from a block

@@ -115,12 +115,19 @@ func TestHandleGetBlocksByRange(t *testing.T) {
 	peer := newMockPeer().Peer
 	peer.version = Bsc2
 	req := &mockMsg{data: &GetBlocksByRangePacket{RequestId: 1, Count: 2, StartBlockHash: child.Hash()}}
+	chain.Config().Parlia = &params.ParliaConfig{}
 	for _, tc := range []struct {
+		ptolemy   *uint64
 		finalized uint64
-		amsterdam uint64
 		want      int
-	}{{0, 0, 1}, {1_344_000, 0, 1}, {1_344_001, 0, 2}, {1_344_000, child.Time(), 2}} {
-		chain.Config().AmsterdamTime = &tc.amsterdam
+	}{
+		{nil, 0, 2},
+		{new(uint64), 0, 1},
+		{new(uint64), 1_344_000, 1},
+		{new(uint64), 1_344_001, 2},
+		{&header.Time, 1_344_000, 2},
+	} {
+		chain.Config().PtolemyTime = tc.ptolemy
 		if tc.finalized != 0 {
 			chain.SetFinalized(&types.Header{Number: new(big.Int).SetUint64(tc.finalized)})
 		}
@@ -130,14 +137,17 @@ func TestHandleGetBlocksByRange(t *testing.T) {
 			t.Fatal(err)
 		}
 		blocks := reply.packet.Blocks
-		if len(blocks) != tc.want || blocks[0].Header.Hash() != child.Hash() || !bytes.Equal(blocks[0].BlockAccessList, rlp.EmptyList) {
+		if len(blocks) != tc.want || blocks[0].Header.Hash() != child.Hash() {
 			t.Fatalf("unexpected range response for finalized height %d: %v", tc.finalized, blocks)
+		}
+		if tc.ptolemy == nil && len(blocks[0].BlockAccessList) != 0 ||
+			tc.ptolemy != nil && !bytes.Equal(blocks[0].BlockAccessList, rlp.EmptyList) {
+			t.Fatalf("unexpected child attachment: %x", blocks[0].BlockAccessList)
 		}
 		if tc.want == 2 && (blocks[1].Header.Hash() != parent.Hash() || len(blocks[1].BlockAccessList) != 0) {
 			t.Fatal("expected parent without a BAL attachment")
 		}
-		if tc.finalized == 0 {
-			// Later requests can only serve the child's BAL from the cached block.
+		if tc.ptolemy != nil && tc.finalized == 0 {
 			rawdb.DeleteAccessList(db, child.Hash(), child.NumberU64())
 		}
 	}

@@ -160,3 +160,34 @@ func TestApplyBlockAccessListMatchesSequential(t *testing.T) {
 		t.Fatalf("BAL apply root = %x, want %x", gotRoot, wantRoot)
 	}
 }
+
+func TestPtolemyBALSelfDestructBurnsRemainingBalance(t *testing.T) {
+	db := NewDatabaseForTesting()
+	statedb, err := New(types.EmptyRootHash, db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := common.Address{1}
+	statedb.SetBalance(addr, uint256.NewInt(100), tracing.BalanceChangeUnspecified)
+	root, err := statedb.Commit(params.Rules{}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	statedb, err = New(root, db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rules := params.Rules{IsInBSC: true, IsPtolemy: true, IsEIP158: true}
+	statedb.Prepare(rules, common.Address{}, common.Address{}, nil, nil, nil)
+	statedb.SetTxContext(common.Hash{}, 0, 1)
+	statedb.SetBalance(addr, common.U2560, tracing.BalanceDecreaseSelfdestruct)
+	statedb.SelfDestruct(addr)
+	statedb.AddBalance(addr, uint256.NewInt(7), tracing.BalanceIncreaseSelfdestruct)
+
+	list := statedb.Finalise(rules)
+	want := bal.NewConstructionBlockAccessList()
+	want.BalanceChange(1, addr, common.U2560)
+	if statedb.Exist(addr) || list.ToEncodingObj().Hash() != want.ToEncodingObj().Hash() {
+		t.Fatal("Ptolemy must delete the account and record its zero balance")
+	}
+}

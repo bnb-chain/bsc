@@ -332,7 +332,7 @@ func (f *chainFreezer) freeze(db ethdb.KeyValueStore, continueFreeze bool) {
 			f.tryPruneBlobAncientTable(env, number)
 		}
 		f.tryPruneHistoryBlock(number)
-		if isAmsterdam(env, head.Number, head.Time) {
+		if env != nil && env.ChainCfg != nil && env.ChainCfg.IsBlockAccessList(head.Number, head.Time) {
 			f.tryPruneBALs(chainDB, env.ChainCfg)
 		}
 
@@ -485,9 +485,9 @@ func (f *chainFreezer) freezeRange(nfdb *nofreezedb, number, limit uint64) (hash
 
 			// An empty block access list is allowed and may occur in multiple
 			// scenarios, such as:
-			//   - pre-Amsterdam blocks
-			//   - post-Amsterdam blocks with the BAL absent (e.g. pruned by network)
-			//   - post-Amsterdam blocks with an explicitly empty BAL
+			//   - blocks before BAL activation
+			//   - BAL-enabled blocks with the BAL absent (e.g. pruned by network)
+			//   - BAL-enabled blocks with an explicitly empty BAL
 			//
 			// In these cases, a nil entry will be stored in the BAL table as the
 			// absence placeholder.
@@ -591,7 +591,7 @@ func (f *chainFreezer) tryPruneBALs(db ethdb.Reader, config *params.ChainConfig)
 		return
 	}
 	finalized := ReadHeader(db, finalizedHash, finalizedNumber)
-	if finalized == nil || !config.IsAmsterdam(finalized.Number, finalized.Time) {
+	if finalized == nil || !config.IsBlockAccessList(finalized.Number, finalized.Time) {
 		return
 	}
 	oldTail, err := f.TruncateTail(ChainFreezerBALGroup, floor)
@@ -610,13 +610,6 @@ func isCancun(env *ethdb.FreezerEnv, num *big.Int, time uint64) bool {
 	}
 
 	return env.ChainCfg.IsCancun(num, time)
-}
-
-func isAmsterdam(env *ethdb.FreezerEnv, num *big.Int, time uint64) bool {
-	if env == nil || env.ChainCfg == nil {
-		return false
-	}
-	return env.ChainCfg.IsAmsterdam(num, time)
 }
 
 func ResetEmptyBlobAncientTable(db ethdb.AncientWriter, next uint64) error {
