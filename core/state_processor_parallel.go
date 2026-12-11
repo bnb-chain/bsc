@@ -274,18 +274,16 @@ func (p *StateProcessor) processParallel(ctx context.Context, block *types.Block
 		gasLimit := txs[i].Gas()
 		usedBefore := gp.Snapshot()
 		if amsterdam {
-			if err := gp.CheckGasAmsterdam(min(gasLimit, params.MaxTxGas), gasLimit); err != nil {
-				return nil, fmt.Errorf("could not apply tx %d [%v]: %w", i, txs[i].Hash(), err)
+			if err = gp.CheckGasAmsterdam(min(gasLimit, params.MaxTxGas), gasLimit); err == nil {
+				err = gp.ChargeGasAmsterdam(res.execution, res.state, receipt.GasUsed)
 			}
-			err = gp.ChargeGasAmsterdam(res.execution, res.state, receipt.GasUsed)
 		} else {
-			if err := gp.CheckGasLegacy(gasLimit); err != nil {
-				return nil, fmt.Errorf("could not apply tx %d [%v]: %w", i, txs[i].Hash(), err)
+			if err = gp.CheckGasLegacy(gasLimit); err == nil {
+				err = gp.ChargeGasLegacy(gasLimit-receipt.GasUsed, receipt.GasUsed)
 			}
-			err = gp.ChargeGasLegacy(gasLimit-receipt.GasUsed, receipt.GasUsed)
 		}
 		if err != nil {
-			return nil, fmt.Errorf("could not apply tx %d [%v]: %w", i, txs[i].Hash(), err)
+			return nil, fmt.Errorf("could not apply tx %d [%v]: %w", i, txs[i].Hash().Hex(), err)
 		}
 		lane.RecordUsedFrom(res.laneType, gp, usedBefore)
 		// Correct the receipt object with block-level fields

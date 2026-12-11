@@ -1094,14 +1094,13 @@ func TestHandleNewBlockBALRetry(t *testing.T) {
 	backend := newTestBackendWithGenerator(0, true, true, nil)
 	defer backend.close()
 	config := backend.chain.Config()
-	config.PragueTime = u64(0)
-	config.AmsterdamTime = u64(0)
 	config.Parlia = &params.ParliaConfig{}
 	config.PtolemyTime = u64(0)
 	header := types.CopyHeader(backend.chain.CurrentBlock())
-	header.BlockAccessListHash = &types.EmptyBlockAccessListHash
 	header.ParentBeaconRoot = new(common.Hash)
+	// RequestsHash precedes BlockAccessListHash in the header's RLP encoding.
 	header.RequestsHash = &types.EmptyRequestsHash
+	header.BlockAccessListHash = &types.EmptyBlockAccessListHash
 	block := types.NewBlockWithHeader(header)
 	td := big.NewInt(1)
 	app, net := p2p.MsgPipe()

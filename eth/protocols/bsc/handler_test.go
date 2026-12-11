@@ -140,14 +140,18 @@ func TestHandleGetBlocksByRange(t *testing.T) {
 		if len(blocks) != tc.want || blocks[0].Header.Hash() != child.Hash() {
 			t.Fatalf("unexpected range response for finalized height %d: %v", tc.finalized, blocks)
 		}
-		if tc.ptolemy == nil && len(blocks[0].BlockAccessList) != 0 ||
-			tc.ptolemy != nil && !bytes.Equal(blocks[0].BlockAccessList, rlp.EmptyList) {
+		var wantBAL []byte
+		if tc.ptolemy != nil {
+			wantBAL = rlp.EmptyList
+		}
+		if !bytes.Equal(blocks[0].BlockAccessList, wantBAL) {
 			t.Fatalf("unexpected child attachment: %x", blocks[0].BlockAccessList)
 		}
 		if tc.want == 2 && (blocks[1].Header.Hash() != parent.Hash() || len(blocks[1].BlockAccessList) != 0) {
 			t.Fatal("expected parent without a BAL attachment")
 		}
 		if tc.ptolemy != nil && tc.finalized == 0 {
+			// Later requests must serve the child's BAL from the cache.
 			rawdb.DeleteAccessList(db, child.Hash(), child.NumberU64())
 		}
 	}

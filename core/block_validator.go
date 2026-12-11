@@ -211,11 +211,8 @@ func (v *BlockValidator) ValidateState(block *types.Block, statedb *state.StateD
 			return fmt.Errorf("invalid block access list: %v", err)
 		}
 	}
-	// TODO(BSC): When enabling Amsterdam, benchmark BAL validation in parallel
-	// with state-root computation using end-to-end block import timings. Before
-	// parallelizing, ensure the BAL is complete and no longer shares mutable data
-	// with StateDB, and wait for all validation tasks even on error because
-	// IntermediateRoot mutates StateDB.
+	// TODO(BSC): Benchmark concurrent BAL and state-root validation on block import.
+	// Detach the BAL from mutable state and join both tasks on every path.
 	// Validate the state root against the received state root and throw
 	// an error if they don't match.
 	if root := statedb.IntermediateRoot(rules); header.Root != root {

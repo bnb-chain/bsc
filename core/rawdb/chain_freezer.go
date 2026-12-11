@@ -332,7 +332,7 @@ func (f *chainFreezer) freeze(db ethdb.KeyValueStore, continueFreeze bool) {
 			f.tryPruneBlobAncientTable(env, number)
 		}
 		f.tryPruneHistoryBlock(number)
-		if env != nil && env.ChainCfg != nil && env.ChainCfg.IsBALEnabled(head.Number, head.Time) {
+		if isBALEnabled(env, head.Number, head.Time) {
 			f.tryPruneBALs(chainDB, env.ChainCfg)
 		}
 
@@ -483,14 +483,7 @@ func (f *chainFreezer) freezeRange(nfdb *nofreezedb, number, limit uint64) (hash
 				}
 			}
 
-			// An empty block access list is allowed and may occur in multiple
-			// scenarios, such as:
-			//   - blocks before BAL activation
-			//   - BAL-enabled blocks with the BAL absent (e.g. pruned by network)
-			//   - BAL-enabled blocks with an explicitly empty BAL
-			//
-			// In these cases, a nil entry will be stored in the BAL table as the
-			// absence placeholder.
+			// Missing BALs leave a placeholder to keep the freezer tables aligned.
 			bals := ReadAccessListRLP(nfdb, hash, number)
 
 			// Write to the batch.
@@ -610,6 +603,13 @@ func isCancun(env *ethdb.FreezerEnv, num *big.Int, time uint64) bool {
 	}
 
 	return env.ChainCfg.IsCancun(num, time)
+}
+
+func isBALEnabled(env *ethdb.FreezerEnv, num *big.Int, time uint64) bool {
+	if env == nil || env.ChainCfg == nil {
+		return false
+	}
+	return env.ChainCfg.IsBALEnabled(num, time)
 }
 
 func ResetEmptyBlobAncientTable(db ethdb.AncientWriter, next uint64) error {

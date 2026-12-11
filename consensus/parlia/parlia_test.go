@@ -703,7 +703,7 @@ func TestIsSystemTransaction(t *testing.T) {
 	}
 }
 
-func TestVerifyHeaderRejectsAmsterdamFieldsBeforeFork(t *testing.T) {
+func TestVerifyHeaderBALAndSlotForks(t *testing.T) {
 	config := &params.ChainConfig{ChainID: big.NewInt(56), LondonBlock: common.Big0, Parlia: &params.ParliaConfig{}}
 	parent := &types.Header{Number: big.NewInt(0), GasLimit: 30_000_000, Time: 1, BaseFee: common.Big0}
 	chain := &finalizedHeaderChain{
@@ -756,8 +756,8 @@ func TestVerifyHeaderRejectsAmsterdamFieldsBeforeFork(t *testing.T) {
 	}
 
 	config.PtolemyTime = &header.Time
-	if err := engine.VerifyHeader(chain, header); err == nil {
-		t.Fatal("Ptolemy header accepted without a BAL commitment")
+	if err := engine.VerifyHeader(chain, header); err == nil || err.Error() != "header has nil BlockAccessListHash after Ptolemy" {
+		t.Fatalf("expected a missing BAL commitment error, got %v", err)
 	}
 	header.BlockAccessListHash = &types.EmptyBlockAccessListHash
 	hash = types.SealHash(header, config.ChainID)
