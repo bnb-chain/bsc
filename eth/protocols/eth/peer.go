@@ -862,11 +862,11 @@ func (p *Peer) RequestTxs(hashes []common.Hash) error {
 }
 
 // SendBlockRangeUpdate sends a notification about our available block range to the peer.
-func (p *Peer) SendBlockRangeUpdate(msg BlockRangeUpdatePacket) error {
+func (p *Peer) SendBlockRangeUpdate(msg BlockRangeUpdatePacket, deadline time.Time) error {
 	if p.version < ETH70 {
 		return nil
 	}
-	return p2p.Send(p.rw, BlockRangeUpdateMsg, &msg)
+	return p2p.SendWithDeadline(p.rw, BlockRangeUpdateMsg, &msg, deadline)
 }
 
 // knownCache is a cache for known hashes.

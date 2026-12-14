@@ -256,28 +256,24 @@ type NewBlockPacket struct {
 	TD              *big.Int
 	Sidecars        types.BlobSidecars `rlp:"optional"`
 	BlockAccessList []byte             `rlp:"optional"` // RLP-encoded BAL after Amsterdam
+
+	// HeaderOnly is set locally if a broadcast's parent is unavailable. The
+	// header can update the peer's sync status, but is not queued for import.
+	HeaderOnly bool `rlp:"-"`
 }
 
-// sanityCheck verifies that the values are reasonable, as a DoS protection
-func (request *NewBlockPacket) sanityCheck() error {
-	if err := request.Block.SanityCheck(); err != nil {
-		return err
+// newBlockPacketRLP has the same wire format as NewBlockPacket. Keep lists
+// encoded until the header and body commitments have been checked.
+type newBlockPacketRLP struct {
+	Block struct {
+		Header       *types.Header
+		Transactions rlp.RawList[*types.Transaction]
+		Uncles       rlp.RawList[*types.Header]
+		Withdrawals  *rlp.RawList[*types.Withdrawal] `rlp:"optional"`
 	}
-	//TD at mainnet block #7753254 is 76 bits. If it becomes 100 million times
-	// larger, it will still fit within 100 bits
-	if tdlen := request.TD.BitLen(); tdlen > 100 {
-		return fmt.Errorf("too large block TD: bitlen %d", tdlen)
-	}
-
-	if len(request.Sidecars) > 0 {
-		for _, sidecar := range request.Sidecars {
-			if err := sidecar.SanityCheck(request.Block.Number(), request.Block.Hash()); err != nil {
-				return err
-			}
-		}
-	}
-
-	return nil
+	TD              *big.Int
+	Sidecars        rlp.RawList[*types.BlobSidecar] `rlp:"optional"`
+	BlockAccessList []byte                          `rlp:"optional"`
 }
 
 // GetBlockBodiesRequest represents a block body query.

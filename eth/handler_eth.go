@@ -226,9 +226,12 @@ func (h *ethHandler) handleBlockBroadcast(peer *eth.Peer, packet *eth.NewBlockPa
 	if sidecars != nil {
 		block = block.WithSidecars(sidecars)
 	}
-	// Schedule the block for import
-	log.Debug("handleBlockBroadcast", "peer", peer.ID(), "block", block.Number(), "hash", block.Hash())
-	h.blockFetcher.Enqueue(peer.ID(), block)
+	if !packet.HeaderOnly {
+		log.Debug("handleBlockBroadcast", "peer", peer.ID(), "block", block.Number(), "hash", block.Hash())
+		if err := h.blockFetcher.Enqueue(peer.ID(), block); err != nil {
+			return err
+		}
+	}
 	stats := h.chain.GetBlockStats(block.Hash())
 	blockFirstReceived := false
 	if stats.RecvNewBlockTime.Load() == 0 {

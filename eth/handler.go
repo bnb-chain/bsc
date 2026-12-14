@@ -62,7 +62,10 @@ const (
 	txChanSize = 4096
 
 	// chainHeadChanSize is the size of channel listening to ChainHeadEvent.
-	chainHeadChanSize = 128
+	chainHeadChanSize = 256
+
+	// Limit the time spent publishing a block range to all peers.
+	blockRangeBroadcastTimeout = time.Second
 
 	// voteChanSize is the size of channel listening to NewVotesEvent.
 	voteChanSize = 256
@@ -1237,10 +1240,14 @@ func (h *handler) broadcastBlockRange(state *blockRangeState) {
 	}
 	msg := state.currentRange()
 	log.Debug("Sending BlockRangeUpdate", "peers", len(peerlist), "earliest", msg.EarliestBlock, "latest", msg.LatestBlock)
+	deadline := time.Now().Add(blockRangeBroadcastTimeout)
 	for _, p := range peerlist {
-		p.SendBlockRangeUpdate(msg)
+		if !time.Now().Before(deadline) {
+			break
+		}
+		p.SendBlockRangeUpdate(msg, deadline)
 	}
-	state.prev = *state.next.Load()
+	state.prev = msg
 }
 
 // update assigns the values of the next block range update from the chain.
