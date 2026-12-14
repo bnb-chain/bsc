@@ -123,7 +123,7 @@ caractères visible ne vit dans le code des composants.
 | Accueil | ce qu'est Coinbosa, en un écran |
 | Le réseau | consensus, validateurs, performances mesurées |
 | BOSA | le jeton, ses usages, où l'obtenir |
-| Écosystème | Academy, NextFuture, Card, Neobanq, VPN |
+| Écosystème | Academy, Card, VPN |
 | Développeurs | comment se connecter, déployer, intégrer |
 | Explorateur | lien vers l'explorateur |
 

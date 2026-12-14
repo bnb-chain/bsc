@@ -290,8 +290,7 @@ prix d'un **coin natif** est dérivé d'une pool qui échange techniquement une 
 l'actif natif. La documentation lue ne le dit pas. Engager un déploiement sur une hypothèse non
 confirmée serait la dépense la plus évitable de ce plan.
 
-**Piège à écrire noir sur blanc :** la place d'échange de l'écosystème (**NextFuture**, « en
-construction » `[R]`) ne peut pas être le seul marché de BOSA. CoinGecko : « Projects traded
+**Piège à écrire noir sur blanc :** une place d’échange appartenant au projet ne peut pas être le seul marché de BOSA. CoinGecko : « Projects traded
 only on self-serviceable centralized/decentralized exchanges may be rejected due to security
 concerns », et le motif « présence insuffisante » vise ce cas. Faire coter BOSA sur sa propre
 place et s'en prévaloir auprès d'un agrégateur est le raccourci qui ferme le dossier.
@@ -529,7 +528,7 @@ rédaction.
 
 ## 8. Ce que ce plan ne peut pas trancher
 
-Trois manques d'information, et trois constats que je signale plutôt que de les recopier.
+Deux manques d’information, et trois constats que je signale plutôt que de les recopier.
 
 ### 8.1 Informations manquantes — à fournir par l'éditeur
 
@@ -538,10 +537,6 @@ Trois manques d'information, et trois constats que je signale plutôt que de les
    de réutilisation. Le segment le plus solide du plan est donc décrit sans un chiffre.
 2. **Aucune donnée financière.** Trésorerie, dépenses engagées, effectif, coûts : rien dans le
    dépôt. Le budget ne peut être qu'une structure de postes assortie de tarifs externes.
-3. **NextFuture est un angle mort.** La place d'échange de l'écosystème est « en construction »
-   `[R]` sans propriétaire, ni statut, ni juridiction documentés — alors que c'est le premier
-   marché naturel de BOSA et **précisément le type de marché que les deux agrégateurs
-   escomptent**. *Point juridique : à soumettre à un conseil.*
 
 À quoi s'ajoute une vérification à faire par l'éditeur : **existe-t-il déjà un compte X,
 Facebook ou Instagram officiel ?** Le dépôt n'en référence aucun et la page des canaux
