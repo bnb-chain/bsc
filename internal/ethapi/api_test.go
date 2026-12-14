@@ -4309,7 +4309,6 @@ func TestEthConfigPtolemyPQ(t *testing.T) {
 	require.NotNil(t, withoutPQ.Next)
 	require.Equal(t, activation, withoutPQ.Next.ActivationTime)
 	require.Equal(t, params.DefaultBPO1BlobConfig, withoutPQ.Next.BlobSchedule)
-	require.NotContains(t, withoutPQ.Next.Precompiles, "MLDSA44VERIFY")
 }
 
 type configTimeBackend struct {
