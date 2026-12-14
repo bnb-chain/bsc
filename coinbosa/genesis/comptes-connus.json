@@ -11,7 +11,7 @@
     "est légitime, puis mettre à jour CE fichier ET les documents qui annoncent le",
     "nombre de mouvements (GARDE-TRESORERIE.md § 3.2, DOSSIER-COTATION.md)."
   ],
-  "mis_a_jour_le": "2026-09-07",
+  "mis_a_jour_le": "2026-12-14",
   "comptes": [
     {
       "adresse": "0x1EEf3830833d83AcD3152A511853fd04a0b4082A",
@@ -20,10 +20,15 @@
     {
       "adresse": "0x45010bd571E2AfC94303D05FDCB542a0C7B06468",
       "raison": "dépôt bite-fast.com — premier dépôt réel, bloc 502 125 (100 BOSA)"
+    },
+    {
+      "adresse": "0x1b778947e58bc1bedfaf58e80608543628db7fd1",
+      "raison": "adresse de test de l'équipe — transfert de test de 10 BOSA depuis le poste développement, bloc 1 880 374 (déclaré par l'éditeur le 2026-12-14)"
     }
   ],
   "nonces_attendus": {
-    "0x41Ab22491Ba87eda15927286D744ebdaAE5B2FC9": 2
+    "0x41Ab22491Ba87eda15927286D744ebdaAE5B2FC9": 2,
+    "0xCa6f08e549290BbF161fF45c475fd3f7A6e65f04": 1
   },
   "$mouvements_connus": [
     {
@@ -43,6 +48,15 @@
       "vers": "0x45010bd571E2AfC94303D05FDCB542a0C7B06468",
       "montant_bosa": "100",
       "objet": "premier dépôt vers bite-fast.com"
+    },
+    {
+      "bloc": 1880374,
+      "date": "2026-11-24T10:16:42Z",
+      "tx": "0xad4dfd19663ee421a0ba97f98468e1be4db8aeae0074faf59c2d7b1e18e91ce3",
+      "de": "0xCa6f08e549290BbF161fF45c475fd3f7A6e65f04",
+      "vers": "0x1b778947e58bc1bedfaf58e80608543628db7fd1",
+      "montant_bosa": "10",
+      "objet": "transfert de test de l'équipe (confirmé par l'éditeur le 2026-12-14)"
     }
   ]
 }

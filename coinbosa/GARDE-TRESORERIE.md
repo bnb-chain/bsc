@@ -25,7 +25,7 @@ section 8, et sont exécutables par un tiers depuis le point d'accès public
 | Origine des clés | la procédure du dépôt dérive les 13 postes **et** le gouverneur d'une **seule graine**, en dérivation **non durcie**. Que les adresses déployées viennent bien de cette procédure reste une **déclaration de l'éditeur** — cela se confirme en une commande (§ 7.2) |
 | Conséquence, si la procédure a été suivie | une seule phrase de récupération commande **la totalité de l'offre** et **la liste des validateurs** |
 | Clé de scellage du validateur | **distincte**, sur le serveur, et **ne détient aucun fonds** (solde 0) |
-| Mouvements depuis le bloc 0 | **deux**, tous deux depuis le poste `equipe` : 1 000 BOSA vers le gouverneur au bloc 160 399, puis 100 BOSA vers `0x45010bd5…6468` au bloc 502 125 (§ 3.2) |
+| Mouvements depuis le bloc 0 | **trois** : deux depuis le poste `equipe` (1 000 BOSA vers le gouverneur au bloc 160 399, puis 100 BOSA vers `0x45010bd5…6468` au bloc 502 125), et un transfert de test de 10 BOSA depuis le poste `developpement` au bloc 1 880 374 (§ 3.2) |
 | Rotations du jeu de validateurs | **aucune** depuis le bloc 1 |
 | Acquisition progressive (*vesting*) | **aucune**. Aucun poste n'est bloqué ni libéré par palier |
 
@@ -185,16 +185,18 @@ Aucune énumération de comptes n'est possible en JSON-RPC ; c'est ce raisonneme
 liste, qui établit le résultat.
 
 > **Le point 3 vaut pour le bloc 0, et ne doit pas se lire au présent.**
-> Deux transferts ont eu lieu depuis (§ 3.2), et le second est sorti des quinze comptes :
-> `0x45010bd571E2AfC94303D05FDCB542a0C7B06468` détient **100 BOSA** au 2026-09-07 sans
+> Trois transferts ont eu lieu depuis (§ 3.2), et les deux derniers sont sortis des quinze comptes :
+> `0x45010bd571E2AfC94303D05FDCB542a0C7B06468` détient **100 BOSA** depuis le 2026-09-05 et
+> `0x1b778947e58bc1bedfaf58e80608543628db7fd1` détient **10 BOSA** depuis le 2026-11-24, sans
 > figurer dans l'allocation. Ce qui reste vrai — et c'est le point qui compte — c'est que
 > **l'offre totale n'a pas bougé d'un wei** : le moteur ne crée pas de monnaie, la base de
 > frais vaut zéro, rien n'est brûlé. L'argent s'est déplacé ; il ne s'est ni créé ni détruit.
 
-### 3.2 Les deux mouvements de l'histoire de la chaîne
+### 3.2 Les trois mouvements de l'histoire de la chaîne
 
-Ce paragraphe s'intitulait « l'unique mouvement ». Il y en a désormais deux, et le second a
-été relevé le 2026-09-07 en recomptant les soldes contre le genesis. C'est précisément pour
+Ce paragraphe s'intitulait « l'unique mouvement ». Il y en a désormais trois : le deuxième a
+été relevé le 2026-09-07 et le troisième le 2026-12-13, chaque fois en recomptant les soldes
+contre le genesis. C'est précisément pour
 cela qu'on recompte : un document de garde qui affirme « un seul mouvement » alors que la
 chaîne en porte deux se fait démentir par le premier lecteur qui vérifie.
 
@@ -223,6 +225,24 @@ chaîne en porte deux se fait démentir par le premier lecteur qui vérifie.
 C'est le dépôt de test vers `bite-fast.com`, la première place où BOSA sera coté. À noter
 pour qui vérifiera : **c'est la première fois qu'un compte extérieur à l'allocation détient
 des BOSA.** Le raisonnement du § 3.1 sur les comptes à zéro s'arrête donc à ce bloc.
+
+**Mouvement 3 — un transfert de test de l'équipe**
+
+| | |
+|---|---|
+| Bloc | 1 880 374, le 2026-11-24T10:16:42Z |
+| Transaction | `0xad4dfd19663ee421a0ba97f98468e1be4db8aeae0074faf59c2d7b1e18e91ce3` |
+| De | `0xCa6f08e549290BbF161fF45c475fd3f7A6e65f04` (poste `developpement`, premier envoi : nonce 0 → 1) |
+| Vers | `0x1b778947e58bc1bedfaf58e80608543628db7fd1` — **hors allocation du genesis**, compte ordinaire |
+| Montant | 10 BOSA |
+| Frais | 0,000021 BOSA, 21 000 de gaz à 1 gwei |
+
+Relevé le 2026-12-13 en recomptant les soldes, faute d'avoir été consigné au moment de l'envoi.
+L'éditeur l'a déclaré le 2026-12-14 comme un **transfert de test de l'équipe** ; la nature de
+l'adresse destinataire n'est pas vérifiable depuis la chaîne. Recomptage au bloc 2 217 432 :
+13 postes 699 998 889,999937 + gouverneur 1 000 + dépôt Bite Fast 100 + adresse de test 10 +
+contrat système 0,000063 = **700 000 000 BOSA exactement**, sur 17 comptes. Depuis le 14/12, la
+surveillance de Bite Fast (`bf-tresorerie`) signale sur Telegram tout envoi depuis un poste.
 
 Objet du premier mouvement : approvisionner le gouverneur en gaz, celui-ci n'ayant reçu
 aucune allocation au genesis. Conséquences à énoncer plutôt qu'à laisser découvrir :
