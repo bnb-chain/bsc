@@ -3518,7 +3518,7 @@ func badBidBlockBuilder(block *types.Block) (common.Address, bool) {
 // active. This is useful so operators know their client is ready for the fork.
 func (bc *BlockChain) logForkReadiness(block *types.Block) {
 	config := bc.Config()
-	next := config.NextFork(config.LatestFork(block.Time()))
+	next := config.NextFork(block.Time())
 
 	// Short circuit if the timestamp of the next fork is undefined.
 	t := config.Timestamp(next)

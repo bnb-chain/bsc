@@ -1945,9 +1945,9 @@ func (c *ChainConfig) LatestFork(time uint64) forks.Fork {
 	}
 }
 
-// NextFork returns the fork after current, skipping an unscheduled PtolemyPQ.
-func (c *ChainConfig) NextFork(current forks.Fork) forks.Fork {
-	next := current + 1
+// NextFork returns the fork after the one active at time, skipping an unscheduled PtolemyPQ.
+func (c *ChainConfig) NextFork(time uint64) forks.Fork {
+	next := c.LatestFork(time) + 1
 	if next == forks.PtolemyPQ && c.PtolemyPQTime == nil {
 		next++
 	}

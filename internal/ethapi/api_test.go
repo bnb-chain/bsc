@@ -4300,10 +4300,15 @@ func TestEthConfigPtolemyPQ(t *testing.T) {
 
 	cfg.PtolemyPQTime = nil
 	cfg.BPO1Time = &activation
+	blobSchedule := *cfg.BlobScheduleConfig
+	blobSchedule.BPO1 = params.DefaultBPO1BlobConfig
+	cfg.BlobScheduleConfig = &blobSchedule
+	require.NoError(t, cfg.CheckConfigForkOrder())
 	withoutPQ, err := NewBlockChainAPI(configTimeBackend{nil, genesis, activation - 1}).Config(context.Background())
 	require.NoError(t, err)
 	require.NotNil(t, withoutPQ.Next)
 	require.Equal(t, activation, withoutPQ.Next.ActivationTime)
+	require.Equal(t, params.DefaultBPO1BlobConfig, withoutPQ.Next.BlobSchedule)
 	require.NotContains(t, withoutPQ.Next.Precompiles, "MLDSA44VERIFY")
 }
 
