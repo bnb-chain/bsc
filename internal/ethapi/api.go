@@ -2212,6 +2212,24 @@ func (api *TransactionAPI) GetTransactionReceiptsByBlockNumber(ctx context.Conte
 	return txReceipts, nil
 }
 
+// transactionData defines the txData JSON fields returned by GetTransactionDataAndReceipt.
+type transactionData struct {
+	BlockHash        *common.Hash         `json:"blockHash"`
+	BlockNumber      *hexutil.Big         `json:"blockNumber"`
+	From             common.AddressEIP55  `json:"from"`
+	Gas              hexutil.Uint64       `json:"gas"`
+	GasPrice         *hexutil.Big         `json:"gasPrice"`
+	Hash             common.Hash          `json:"hash"`
+	Input            hexutil.Bytes        `json:"input"`
+	Nonce            hexutil.Uint64       `json:"nonce"`
+	R                *hexutil.Big         `json:"r"`
+	S                *hexutil.Big         `json:"s"`
+	To               *common.AddressEIP55 `json:"to"`
+	TransactionIndex *hexutil.Uint64      `json:"transactionIndex"`
+	V                *hexutil.Big         `json:"v"`
+	Value            *hexutil.Big         `json:"value"`
+}
+
 // GetTransactionDataAndReceipt returns the original transaction data and transaction receipt for the given transaction hash.
 func (api *TransactionAPI) GetTransactionDataAndReceipt(ctx context.Context, hash common.Hash) (map[string]interface{}, error) {
 	tx, blockHash, blockNumber, index := rawdb.ReadCanonicalTransaction(api.b.ChainDb(), hash)
@@ -2237,21 +2255,21 @@ func (api *TransactionAPI) GetTransactionDataAndReceipt(ctx context.Context, has
 
 	// TODO use nil basefee before landon fork is enabled
 	rpcTransaction := newRPCTransaction(tx, blockHash, blockNumber, header.Time, index, nil, api.b.ChainConfig())
-	txData := map[string]interface{}{
-		"blockHash":        rpcTransaction.BlockHash,
-		"blockNumber":      rpcTransaction.BlockNumber,
-		"from":             common.AddressEIP55(rpcTransaction.From),
-		"gas":              rpcTransaction.Gas,
-		"gasPrice":         rpcTransaction.GasPrice,
-		"hash":             rpcTransaction.Hash,
-		"input":            rpcTransaction.Input,
-		"nonce":            rpcTransaction.Nonce,
-		"to":               (*common.AddressEIP55)(rpcTransaction.To),
-		"transactionIndex": rpcTransaction.TransactionIndex,
-		"value":            rpcTransaction.Value,
-		"v":                rpcTransaction.V,
-		"r":                rpcTransaction.R,
-		"s":                rpcTransaction.S,
+	txData := transactionData{
+		BlockHash:        rpcTransaction.BlockHash,
+		BlockNumber:      rpcTransaction.BlockNumber,
+		From:             common.AddressEIP55(rpcTransaction.From),
+		Gas:              rpcTransaction.Gas,
+		GasPrice:         rpcTransaction.GasPrice,
+		Hash:             rpcTransaction.Hash,
+		Input:            rpcTransaction.Input,
+		Nonce:            rpcTransaction.Nonce,
+		R:                rpcTransaction.R,
+		S:                rpcTransaction.S,
+		To:               (*common.AddressEIP55)(rpcTransaction.To),
+		TransactionIndex: rpcTransaction.TransactionIndex,
+		V:                rpcTransaction.V,
+		Value:            rpcTransaction.Value,
 	}
 
 	return map[string]interface{}{
