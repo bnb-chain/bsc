@@ -2237,11 +2237,6 @@ func (api *TransactionAPI) GetTransactionDataAndReceipt(ctx context.Context, has
 
 	// TODO use nil basefee before landon fork is enabled
 	rpcTransaction := newRPCTransaction(tx, blockHash, blockNumber, header.Time, index, nil, api.b.ChainConfig())
-	// Contract creation has no recipient and is encoded as JSON null.
-	var to interface{}
-	if rpcTransaction.To != nil {
-		to = rpcTransaction.To.String()
-	}
 	txData := map[string]interface{}{
 		"blockHash":        rpcTransaction.BlockHash.String(),
 		"blockNumber":      rpcTransaction.BlockNumber.String(),
@@ -2251,12 +2246,15 @@ func (api *TransactionAPI) GetTransactionDataAndReceipt(ctx context.Context, has
 		"hash":             rpcTransaction.Hash.String(),
 		"input":            rpcTransaction.Input.String(),
 		"nonce":            rpcTransaction.Nonce.String(),
-		"to":               to,
+		"to":               nil,
 		"transactionIndex": rpcTransaction.TransactionIndex.String(),
 		"value":            rpcTransaction.Value.String(),
 		"v":                rpcTransaction.V.String(),
 		"r":                rpcTransaction.R.String(),
 		"s":                rpcTransaction.S.String(),
+	}
+	if rpcTransaction.To != nil {
+		txData["to"] = rpcTransaction.To.String()
 	}
 
 	result := map[string]interface{}{
