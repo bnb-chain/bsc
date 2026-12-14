@@ -231,14 +231,6 @@ func decodeJennerProbeResult(t *testing.T, res *simBlockResult, call int) (commo
 	return common.BytesToHash(data[:32]), new(big.Int).SetBytes(data[32:64]).Uint64()
 }
 
-// TestJennerBlockOverrides_SimulateV1 covers the eth_simulateV1 path (fresh
-// simulated headers whose MixDigest follows the BSC millisecond semantics):
-//   - time-only override across several chained blocks: 0x70 tracks each
-//     block's own time with remainder .000, 0x44 keeps difficulty, and TD increases;
-//   - time + prevRandao: assembled (0x70 == time*1000 + remainder);
-//   - prevRandao without time (a real combination: sanitizeChain fills the
-//     default timestamp): 0x70 == sanitizedTime*1000 + remainder;
-//   - a prevRandao >= 1000 is rejected by sanitizeChain.
 func TestJennerBlockOverrides_SimulateV1(t *testing.T) {
 	t.Parallel()
 	backend := newJennerBSCBackend(t)
@@ -262,6 +254,7 @@ func TestJennerBlockOverrides_SimulateV1(t *testing.T) {
 		{BlockOverrides: &override.BlockOverrides{Number: n2, Time: &t2}, Calls: []TransactionArgs{probeCall}},
 		{BlockOverrides: &override.BlockOverrides{Number: n3, Time: &t3, PrevRandao: &remainder3}, Calls: []TransactionArgs{probeCall}},
 		{BlockOverrides: &override.BlockOverrides{Number: n4, PrevRandao: &remainder4}, Calls: []TransactionArgs{probeCall}},
+		{Calls: []TransactionArgs{probeCall}},
 	})
 
 	// Time-only overrides preserve difficulty and use a zero millisecond remainder.
@@ -288,19 +281,19 @@ func TestJennerBlockOverrides_SimulateV1(t *testing.T) {
 	if randao != remainder3 {
 		t.Fatalf("block 3: 0x44 = %x, want %x", randao, remainder3)
 	}
-	// Block 4: prevRandao without time. sanitizeChain fills the default
-	// timestamp (previous block + timestampIncrement) and the remainder
-	// rides on top of it.
-	sanitizedTime := results[3].Block.Time()
-	if want := uint64(t3) + timestampIncrement; sanitizedTime != want {
-		t.Fatalf("block 4: sanitized time = %d, want %d", sanitizedTime, want)
-	}
 	randao, milli = decodeJennerProbeResult(t, results[3], 0)
-	if milli != sanitizedTime*1000+999 {
-		t.Fatalf("block 4: 0x70 = %d, want sanitized time*1000 + 999 = %d", milli, sanitizedTime*1000+999)
+	if want := uint64(t3)*1000 + 999; milli != want {
+		t.Fatalf("block 4: 0x70 = %d, want %d", milli, want)
 	}
 	if randao != remainder4 {
 		t.Fatalf("block 4: 0x44 = %x, want %x", randao, remainder4)
+	}
+	randao, milli = decodeJennerProbeResult(t, results[4], 0)
+	if want := uint64(t3)*1000 + 1449; milli != want {
+		t.Fatalf("block 5: 0x70 = %d, want %d", milli, want)
+	}
+	if randao != wantDifficulty {
+		t.Fatalf("block 5: 0x44 = %x, want difficulty %x", randao, wantDifficulty)
 	}
 
 	// An invalid remainder (>= 1000) must be rejected before execution.
