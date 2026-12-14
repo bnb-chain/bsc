@@ -1,41 +1,41 @@
 package vm
 
 import (
-	"github.com/cloudflare/circl/sign/mldsa/mldsa44"
+	"github.com/cloudflare/circl/sign/mldsa/mldsa65"
 	"github.com/cloudflare/circl/sign/slhdsa"
 	"github.com/ethereum/go-ethereum/params"
 )
 
 const (
 	pqMessageSize       = 32
-	mlDSA44MessageEnd   = mldsa44.PublicKeySize + pqMessageSize
+	mlDSA65MessageEnd   = mldsa65.PublicKeySize + pqMessageSize
 	slhDSAPublicKeySize = 32
 	slhDSASignatureSize = 7856
 	slhDSAMessageEnd    = slhDSAPublicKeySize + pqMessageSize
 )
 
-type mlDSA44Verify struct{}
+type mlDSA65Verify struct{}
 
-func (*mlDSA44Verify) RequiredGas([]byte) uint64 {
-	return params.MLDSA44VerifyGas
+func (*mlDSA65Verify) RequiredGas([]byte) uint64 {
+	return params.MLDSA65VerifyGas
 }
 
-func (*mlDSA44Verify) Run(input []byte) ([]byte, error) {
-	if len(input) != mlDSA44MessageEnd+mldsa44.SignatureSize {
+func (*mlDSA65Verify) Run(input []byte) ([]byte, error) {
+	if len(input) != mlDSA65MessageEnd+mldsa65.SignatureSize {
 		return false32Byte, nil
 	}
-	var publicKey mldsa44.PublicKey
-	if err := publicKey.UnmarshalBinary(input[:mldsa44.PublicKeySize]); err != nil {
+	var publicKey mldsa65.PublicKey
+	if err := publicKey.UnmarshalBinary(input[:mldsa65.PublicKeySize]); err != nil {
 		return false32Byte, nil
 	}
-	if mldsa44.Verify(&publicKey, input[mldsa44.PublicKeySize:mlDSA44MessageEnd], nil, input[mlDSA44MessageEnd:]) {
+	if mldsa65.Verify(&publicKey, input[mldsa65.PublicKeySize:mlDSA65MessageEnd], nil, input[mlDSA65MessageEnd:]) {
 		return true32Byte, nil
 	}
 	return false32Byte, nil
 }
 
-func (*mlDSA44Verify) Name() string {
-	return "MLDSA44VERIFY"
+func (*mlDSA65Verify) Name() string {
+	return "MLDSA65VERIFY"
 }
 
 type slhDSASHA2128sVerify struct{}

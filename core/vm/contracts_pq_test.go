@@ -6,7 +6,7 @@ import (
 	"math/big"
 	"testing"
 
-	"github.com/cloudflare/circl/sign/mldsa/mldsa44"
+	"github.com/cloudflare/circl/sign/mldsa/mldsa65"
 	"github.com/cloudflare/circl/sign/slhdsa"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/state"
@@ -27,10 +27,10 @@ type pqTestCase struct {
 
 func pqTestCases(t testing.TB, message []byte) []pqTestCase {
 	t.Helper()
-	mlKey, mlPrivate, err := mldsa44.GenerateKey(rand.Reader)
+	mlKey, mlPrivate, err := mldsa65.GenerateKey(rand.Reader)
 	require.NoError(t, err)
-	mlSignature := make([]byte, mldsa44.SignatureSize)
-	require.NoError(t, mldsa44.SignTo(mlPrivate, message, nil, false, mlSignature))
+	mlSignature := make([]byte, mldsa65.SignatureSize)
+	require.NoError(t, mldsa65.SignTo(mlPrivate, message, nil, false, mlSignature))
 	slhKey, slhPrivate, err := slhdsa.GenerateKey(rand.Reader, slhdsa.SHA2_128s)
 	require.NoError(t, err)
 	slhPublic, err := slhKey.MarshalBinary()
@@ -39,8 +39,8 @@ func pqTestCases(t testing.TB, message []byte) []pqTestCase {
 	require.NoError(t, err)
 
 	return []pqTestCase{
-		{"MLDSA44VERIFY", common.HexToAddress("0x71"), 10_000, 3764, mlKey.Bytes(), mlSignature},
-		{"SLHDSASHA2128SVERIFY", common.HexToAddress("0x72"), 60_000, 7920, slhPublic, slhSignature},
+		{"MLDSA65VERIFY", common.HexToAddress("0x71"), 9_000, 5293, mlKey.Bytes(), mlSignature},
+		{"SLHDSASHA2128SVERIFY", common.HexToAddress("0x72"), 30_000, 7920, slhPublic, slhSignature},
 	}
 }
 

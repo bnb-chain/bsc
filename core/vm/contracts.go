@@ -463,7 +463,7 @@ var PrecompiledContractsJenner = PrecompiledContracts{
 
 var precompiledContractsHooke = func() PrecompiledContracts {
 	contracts := maps.Clone(PrecompiledContractsJenner)
-	contracts[common.BytesToAddress([]byte{0x71})] = &mlDSA44Verify{}
+	contracts[common.BytesToAddress([]byte{0x71})] = &mlDSA65Verify{}
 	contracts[common.BytesToAddress([]byte{0x72})] = &slhDSASHA2128sVerify{}
 	return contracts
 }()

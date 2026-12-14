@@ -4287,7 +4287,7 @@ func TestEthConfigHooke(t *testing.T) {
 	require.NotEqual(t, before.Current.ForkId, before.Next.ForkId)
 	require.Equal(t, before.Current.BlobSchedule, before.Next.BlobSchedule)
 	for name, address := range map[string]common.Address{
-		"MLDSA44VERIFY":        common.HexToAddress("0x71"),
+		"MLDSA65VERIFY":        common.HexToAddress("0x71"),
 		"SLHDSASHA2128SVERIFY": common.HexToAddress("0x72"),
 	} {
 		require.NotContains(t, before.Current.Precompiles, name)
@@ -4318,7 +4318,7 @@ func TestEthConfigUnscheduledHooke(t *testing.T) {
 	require.Equal(t, activation, before.Next.ActivationTime)
 	require.Equal(t, before.Next, before.Last)
 	require.Equal(t, blobSchedule.BPO1, before.Next.BlobSchedule)
-	require.NotContains(t, before.Next.Precompiles, "MLDSA44VERIFY")
+	require.NotContains(t, before.Next.Precompiles, "MLDSA65VERIFY")
 	require.NotContains(t, before.Next.Precompiles, "SLHDSASHA2128SVERIFY")
 
 	after, err := NewBlockChainAPI(configTimeBackend{nil, genesis, activation}).Config(context.Background())
