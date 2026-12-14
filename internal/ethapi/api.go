@@ -1831,10 +1831,14 @@ func (api *BlockChainAPI) Config(ctx context.Context) (*configResponse, error) {
 		c = api.b.ChainConfig()
 		t = api.b.CurrentHeader().Time
 	)
+	next, last := c.LatestFork(t)+1, c.LatestFork(^uint64(0))
+	for next < last && c.Timestamp(next) == nil {
+		next++
+	}
 	resp := configResponse{
-		Next:    assemble(c, c.Timestamp(c.LatestFork(t)+1)),
+		Next:    assemble(c, c.Timestamp(next)),
 		Current: assemble(c, c.Timestamp(c.LatestFork(t))),
-		Last:    assemble(c, c.Timestamp(c.LatestFork(^uint64(0)))),
+		Last:    assemble(c, c.Timestamp(last)),
 	}
 	// Nil out last if no future-fork is configured.
 	if resp.Next == nil {

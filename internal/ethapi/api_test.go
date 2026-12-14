@@ -4299,6 +4299,35 @@ func TestEthConfigHooke(t *testing.T) {
 	require.Equal(t, before.Next, after.Current)
 }
 
+func TestEthConfigUnscheduledHooke(t *testing.T) {
+	genesis := core.DefaultBSCGenesisBlock()
+	cfg := *genesis.Config
+	activation := *cfg.JennerTime + 10
+	cfg.HookeTime = nil
+	cfg.BPO1Time = &activation
+	blobSchedule := *cfg.BlobScheduleConfig
+	blobSchedule.BPO1 = params.DefaultBPO1BlobConfig
+	cfg.BlobScheduleConfig = &blobSchedule
+	genesis.Config = &cfg
+	require.NoError(t, cfg.CheckConfigForkOrder())
+
+	before, err := NewBlockChainAPI(configTimeBackend{nil, genesis, activation - 1}).Config(context.Background())
+	require.NoError(t, err)
+	require.NotNil(t, before.Current)
+	require.NotNil(t, before.Next)
+	require.Equal(t, activation, before.Next.ActivationTime)
+	require.Equal(t, before.Next, before.Last)
+	require.Equal(t, blobSchedule.BPO1, before.Next.BlobSchedule)
+	require.NotContains(t, before.Next.Precompiles, "MLDSA44VERIFY")
+	require.NotContains(t, before.Next.Precompiles, "SLHDSASHA2128SVERIFY")
+
+	after, err := NewBlockChainAPI(configTimeBackend{nil, genesis, activation}).Config(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, before.Next, after.Current)
+	require.Nil(t, after.Next)
+	require.Nil(t, after.Last)
+}
+
 type configTimeBackend struct {
 	*testBackend
 	genesis *core.Genesis
