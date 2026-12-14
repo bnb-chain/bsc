@@ -4272,11 +4272,11 @@ func TestEIP7910Config(t *testing.T) {
 	}
 }
 
-func TestEthConfigPtolemyPQ(t *testing.T) {
+func TestEthConfigHooke(t *testing.T) {
 	genesis := core.DefaultBSCGenesisBlock()
 	cfg := *genesis.Config
 	activation := *cfg.JennerTime + 10
-	cfg.PtolemyPQTime = &activation
+	cfg.HookeTime = &activation
 	genesis.Config = &cfg
 
 	before, err := NewBlockChainAPI(configTimeBackend{nil, genesis, activation - 1}).Config(context.Background())

@@ -1297,8 +1297,8 @@ func overrideConfig(original *params.ChainConfig, override *params.ChainConfig) 
 		copy.JennerTime = timestamp
 		canon = false
 	}
-	if timestamp := override.PtolemyPQTime; timestamp != nil {
-		copy.PtolemyPQTime = timestamp
+	if timestamp := override.HookeTime; timestamp != nil {
+		copy.HookeTime = timestamp
 		canon = false
 	}
 	if timestamp := override.BPO1Time; timestamp != nil {

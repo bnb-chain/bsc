@@ -461,14 +461,14 @@ var PrecompiledContractsJenner = PrecompiledContracts{
 	common.BytesToAddress([]byte{0x1, 0x00}): &p256Verify{eip7951: true},
 }
 
-var precompiledContractsPtolemyPQ = func() PrecompiledContracts {
+var precompiledContractsHooke = func() PrecompiledContracts {
 	contracts := maps.Clone(PrecompiledContractsJenner)
 	contracts[common.BytesToAddress([]byte{0x71})] = &mlDSA44Verify{}
 	contracts[common.BytesToAddress([]byte{0x72})] = &slhDSASHA2128sVerify{}
 	return contracts
 }()
 
-var precompiledAddressesPtolemyPQ = slices.Collect(maps.Keys(precompiledContractsPtolemyPQ))
+var precompiledAddressesHooke = slices.Collect(maps.Keys(precompiledContractsHooke))
 
 // PrecompiledContractsP256Verify contains the precompiled Ethereum
 // contract specified in EIP-7212. This is exported for testing purposes.
@@ -578,8 +578,8 @@ func activePrecompiledContracts(rules params.Rules) PrecompiledContracts {
 	// silently swapping an active UBT set for a Pasteur-derived one.
 	case rules.IsUBT:
 		return PrecompiledContractsVerkle
-	case rules.IsPtolemyPQ:
-		return precompiledContractsPtolemyPQ
+	case rules.IsHooke:
+		return precompiledContractsHooke
 	case rules.IsJenner:
 		return PrecompiledContractsJenner
 	case rules.IsPasteur:
@@ -637,8 +637,8 @@ func ActivePrecompiledContracts(rules params.Rules) PrecompiledContracts {
 // ActivePrecompiles returns the precompile addresses enabled with the current configuration.
 func ActivePrecompiles(rules params.Rules) []common.Address {
 	switch {
-	case rules.IsPtolemyPQ:
-		return precompiledAddressesPtolemyPQ
+	case rules.IsHooke:
+		return precompiledAddressesHooke
 	case rules.IsJenner:
 		return PrecompiledAddressesJenner
 	case rules.IsPasteur:

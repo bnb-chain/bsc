@@ -95,20 +95,20 @@ func TestBSCAmsterdamIsNotSchedulable(t *testing.T) {
 	}
 }
 
-func TestPtolemyPQFork(t *testing.T) {
+func TestHookeFork(t *testing.T) {
 	base := *BSCChainConfig
-	base.PtolemyPQTime = nil
+	base.HookeTime = nil
 	cfg := base
 	activation := *cfg.JennerTime + 10
-	cfg.PtolemyPQTime = &activation
+	cfg.HookeTime = &activation
 	number := cfg.LondonBlock
 
 	if err := cfg.CheckConfigForkOrder(); err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Rules(number, false, activation-1).IsPtolemyPQ ||
-		!cfg.Rules(number, false, activation).IsPtolemyPQ {
-		t.Fatal("PtolemyPQ must activate independently at its configured timestamp")
+	if cfg.Rules(number, false, activation-1).IsHooke ||
+		!cfg.Rules(number, false, activation).IsHooke {
+		t.Fatal("Hooke must activate independently at its configured timestamp")
 	}
 	if err := cfg.CheckCompatible(&base, number.Uint64(), activation); err == nil || err.RewindToTime != activation-1 {
 		t.Fatalf("incompatible activation: got %v, want rewind to %d", err, activation-1)
@@ -117,14 +117,14 @@ func TestPtolemyPQFork(t *testing.T) {
 	for _, jennerTime := range []*uint64{nil, &activation} {
 		invalid := cfg
 		invalid.JennerTime = jennerTime
-		if invalid.IsPtolemyPQ(number, activation) || invalid.CheckConfigForkOrder() == nil {
-			t.Fatal("PtolemyPQ must be scheduled after Jenner")
+		if invalid.IsHooke(number, activation) || invalid.CheckConfigForkOrder() == nil {
+			t.Fatal("Hooke must be scheduled after Jenner")
 		}
 	}
 
 	ethereum := *MainnetChainConfig
-	ethereum.PtolemyPQTime = &activation
-	if ethereum.IsPtolemyPQ(ethereum.LondonBlock, activation) || ethereum.CheckConfigForkOrder() == nil {
-		t.Fatal("Ethereum must not activate or schedule PtolemyPQ")
+	ethereum.HookeTime = &activation
+	if ethereum.IsHooke(ethereum.LondonBlock, activation) || ethereum.CheckConfigForkOrder() == nil {
+		t.Fatal("Ethereum must not activate or schedule Hooke")
 	}
 }

@@ -44,13 +44,13 @@ func pqTestCases(t testing.TB, message []byte) []pqTestCase {
 	}
 }
 
-func TestPtolemyPQPrecompiles(t *testing.T) {
+func TestHookePrecompiles(t *testing.T) {
 	activation := uint64(1_800_000_000)
 	config := *params.ChapelChainConfig
-	config.PtolemyPQTime = &activation
+	config.HookeTime = &activation
 	require.NoError(t, config.CheckConfigForkOrder())
 
-	message := crypto.Keccak256([]byte("PtolemyPQ test"))
+	message := crypto.Keccak256([]byte("Hooke test"))
 	wantFalse := make([]byte, 32)
 	wantTrue := common.LeftPadBytes([]byte{1}, 32)
 
@@ -99,7 +99,7 @@ func TestPtolemyPQPrecompiles(t *testing.T) {
 }
 
 func BenchmarkPQVerify(b *testing.B) {
-	message := crypto.Keccak256([]byte("PtolemyPQ benchmark"))
+	message := crypto.Keccak256([]byte("Hooke benchmark"))
 	key, err := crypto.GenerateKey()
 	require.NoError(b, err)
 	signature, err := crypto.Sign(message, key)
@@ -138,7 +138,7 @@ func BenchmarkPQVerify(b *testing.B) {
 	})
 
 	for _, tt := range pqTestCases(b, message) {
-		contract := precompiledContractsPtolemyPQ[tt.address]
+		contract := precompiledContractsHooke[tt.address]
 		input := bytes.Join([][]byte{tt.publicKey, message, tt.signature}, nil)
 		wrongMessage := bytes.Clone(input)
 		wrongMessage[len(tt.publicKey)] ^= 1
