@@ -2238,20 +2238,20 @@ func (api *TransactionAPI) GetTransactionDataAndReceipt(ctx context.Context, has
 	// TODO use nil basefee before landon fork is enabled
 	rpcTransaction := newRPCTransaction(tx, blockHash, blockNumber, header.Time, index, nil, api.b.ChainConfig())
 	txData := map[string]interface{}{
-		"blockHash":        rpcTransaction.BlockHash.String(),
-		"blockNumber":      rpcTransaction.BlockNumber.String(),
-		"from":             rpcTransaction.From.String(),
-		"gas":              rpcTransaction.Gas.String(),
-		"gasPrice":         rpcTransaction.GasPrice.String(),
-		"hash":             rpcTransaction.Hash.String(),
-		"input":            rpcTransaction.Input.String(),
-		"nonce":            rpcTransaction.Nonce.String(),
+		"blockHash":        rpcTransaction.BlockHash,
+		"blockNumber":      rpcTransaction.BlockNumber,
+		"from":             common.AddressEIP55(rpcTransaction.From),
+		"gas":              rpcTransaction.Gas,
+		"gasPrice":         rpcTransaction.GasPrice,
+		"hash":             rpcTransaction.Hash,
+		"input":            rpcTransaction.Input,
+		"nonce":            rpcTransaction.Nonce,
 		"to":               (*common.AddressEIP55)(rpcTransaction.To),
-		"transactionIndex": rpcTransaction.TransactionIndex.String(),
-		"value":            rpcTransaction.Value.String(),
-		"v":                rpcTransaction.V.String(),
-		"r":                rpcTransaction.R.String(),
-		"s":                rpcTransaction.S.String(),
+		"transactionIndex": rpcTransaction.TransactionIndex,
+		"value":            rpcTransaction.Value,
+		"v":                rpcTransaction.V,
+		"r":                rpcTransaction.R,
+		"s":                rpcTransaction.S,
 	}
 
 	return map[string]interface{}{
