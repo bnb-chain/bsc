@@ -38,11 +38,9 @@ La chaîne sert des produits, elle n'est pas une fin en soi.
 | Produit | Nature | État |
 |---|---|---|
 | **Coinbosa Academy** | école de formation — forex, actions, puis crypto | en production |
-| **NextFuture** | place d'échange crypto — marché au comptant et contrats à terme | en construction |
 | **Coinbosa Card** | carte adossée à un prestataire agréé, dépense depuis le portefeuille | à venir |
-| **Neobanq** | plateforme bancaire | existante |
-| **Coinbosa VPN** | service d'abonnement | en cours |
-| **BOSA Omni AI** | atelier d'IA local, multi-métiers — clés et exécution chez l'utilisateur | en construction |
+| **Coinbosa VPN** | service d'abonnement | en test |
+| **BOSA Omni AI** | Omni Studio, système d'IA public destiné à tous — des agents reformulent la demande, la répartissent entre des spécialistes et rendent un travail terminé ; plusieurs modèles sur les serveurs de l'éditeur | en production, phase de tests internes |
 
 Aucun de ces produits n'est raccordé à la chaîne à ce jour. Chaque raccordement sera annoncé
 lorsqu'il fonctionnera, et pas avant.
@@ -150,7 +148,6 @@ six langues sans chaîne non traduite.
 ### Jalon 7 — L'écosystème est branché
 
 - Paiement en BOSA sur Coinbosa Academy, Coinbosa VPN et BOSA Omni AI
-- Cotation du BOSA sur NextFuture, au comptant puis à terme
 - Coinbosa Card intégrée à un prestataire agréé, conforme au routage GIM-Switch
 
 **Le point de blocage à lever en premier**, avant tout développement : les processeurs de

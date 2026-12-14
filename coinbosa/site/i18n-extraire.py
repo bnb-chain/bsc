@@ -36,7 +36,7 @@ import unicodedata
 from pathlib import Path
 
 RACINE = Path(__file__).resolve().parent
-PAGES = ["index.html", "ecosysteme.html", "chaine.html",
+PAGES = ["index.html", "ecosysteme.html", "bosa-omni-ai.html", "chaine.html",
          "developpeurs.html", "a-propos.html"]
 
 # Zones dont le contenu n'est jamais du texte d'écran.
@@ -74,7 +74,7 @@ def slug(texte, n=42):
 # Le nom de la marque, ses declinaisons, et les valeurs qui n'ont pas de
 # traduction : les traduire serait une faute, pas un oubli.
 JAMAIS = {"coinbosa", "coinbosa, inc.", "bosa", "coin", "brc20", "parlia",
-          "evm", "github", "metamask", "trust wallet", "nextfuture", "neobanq"}
+          "evm", "github", "metamask", "trust wallet"}
 
 
 IDENTIFIANT = re.compile(

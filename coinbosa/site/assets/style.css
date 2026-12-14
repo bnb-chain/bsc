@@ -110,12 +110,18 @@ a { color: inherit; }
 
 .wrap { width: min(100% - 44px, var(--wrap)); margin-inline: auto; }
 
+/* Caché AU-DESSUS de l'écran, pas à gauche : en arabe (dir="rtl"), un
+   débordement à gauche devient défilable. Avec « left: -9999px », chaque page
+   arabe faisait 11 439 px de large pour 1 440 px d'écran (mesuré le
+   2026-12-13) : une barre de défilement horizontale vers dix mille pixels de
+   vide. Un débordement vers le haut, lui, ne se fait défiler dans aucun sens. */
 .saut {
-  position: absolute; left: -9999px; top: 0; z-index: 100;
+  position: absolute; inset-inline-start: 0; top: 0; z-index: 100;
+  transform: translateY(-120%);
   background: var(--gold); color: #0B1220; padding: 11px 18px;
-  border-radius: 0 0 var(--r-s) 0; font-weight: 650; text-decoration: none;
+  border-end-end-radius: var(--r-s); font-weight: 650; text-decoration: none;
 }
-.saut:focus { left: 0; }
+.saut:focus { transform: none; }
 
 /* ───────────────────────────── TYPOGRAPHIE ─────────────────────────────
    Une seule famille, mais une échelle nette et des graisses tranchées : c'est
@@ -175,7 +181,7 @@ code, kbd, samp, pre { font-family: var(--mono); font-size: .875em; }
 
 .nav { display: flex; align-items: center; gap: 3px; margin-inline-end: auto; }
 .nav a {
-  position: relative; padding: 8px 13px; border-radius: var(--r-s);
+  position: relative; padding: 8px 13px; border-radius: var(--r-s); white-space: nowrap;
   font-size: .915rem; font-weight: 530; color: var(--ink-2); text-decoration: none;
   transition: color .18s var(--ease), background-color .18s var(--ease);
 }
@@ -357,7 +363,7 @@ code, kbd, samp, pre { font-family: var(--mono); font-size: .875em; }
 .card h3 { margin: 3px 0 9px; }
 .card p { color: var(--ink-2); font-size: .945rem; margin: 0; }
 
-.card-top { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 13px; }  /* ← js */
+.card-top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; margin-bottom: 13px; }  /* ← js */
 .card-cat { font-size: .665rem; letter-spacing: .15em; text-transform: uppercase; color: var(--ink-3); font-weight: 660; line-height: 1.4; } /* ← js */
 .card-link { margin-top: auto; padding-top: 17px; display: inline-flex; align-items: center; gap: 6px; font-size: .88rem; font-weight: 620; color: var(--gold); } /* ← js */
 .card-link svg { width: 14px; height: 14px; }
@@ -374,6 +380,17 @@ code, kbd, samp, pre { font-family: var(--mono); font-size: .875em; }
 .st-building { color: var(--wip);  border-color: color-mix(in srgb, var(--wip) 34%, transparent); }
 .st-soon     { color: var(--soon); border-color: color-mix(in srgb, var(--soon) 38%, transparent); }
 .st-external { color: var(--ext);  border-color: color-mix(in srgb, var(--ext) 38%, transparent); }
+/* Pastille longue (« En production — phase de tests internes ») : elle passe à
+   la ligne plutôt que de déborder de la carte sur un petit écran. */
+.st-tests { white-space: normal; line-height: 1.35; }
+
+/* Marqueur éditorial : une donnée attendue de l'éditeur (adresse, montant…).
+   Visible à dessein — la publication est bloquée tant qu'il en reste un. */
+.a-completer {
+  padding: 0 .35em; border: 1px dashed var(--wip); border-radius: 4px;
+  background: color-mix(in srgb, var(--wip) 14%, transparent);
+  color: var(--ink); font-weight: 640;
+}
 
 /* ──────────────────────────── TUILES DE MESURE ──────────────────────────── */
 .stats {
@@ -465,6 +482,61 @@ tbody tr:hover td, tbody tr:hover th { background: var(--surface-2); }
 }
 .duo > article h3 { margin-bottom: 9px; }
 .duo > article p { color: var(--ink-2); font-size: .945rem; margin: 0; }
+
+/* ─────────────────────────── FICHE PRODUIT ───────────────────────────
+   Page BOSA Omni AI et section correspondante de l'écosystème. Mêmes jetons,
+   mêmes surfaces : quelques pièces de plus pour dire ce qu'un produit EST et ce
+   qu'il n'est PAS ENCORE, sans inventer un deuxième style. */
+.tete-produit { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; }
+.page-head .tete-produit { margin-top: 18px; }
+.duo.duo-riche > article > * + * { margin-top: 14px; }
+.points { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
+.points li {
+  position: relative; padding-inline-start: 20px;
+  color: var(--ink-2); font-size: .945rem; line-height: 1.6;
+}
+.points li::before {
+  content: ""; position: absolute; inset-inline-start: 2px; top: .62em;
+  width: 7px; height: 7px; border-radius: 50%; background: var(--gold);
+}
+/* Ce qui n'existe pas encore : une puce vide, pas une croix rouge. C'est un
+   relevé, pas une alarme. */
+.points-creux li::before { background: transparent; border: 1.5px solid var(--ink-3); }
+.puces { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 8px; }
+.puces-grandes { gap: 10px; }
+.puces-grandes .badge { font-size: .9rem; padding: 9px 15px; }
+.promesse, .duo > article .promesse { color: var(--ink); font-size: 1.06rem; font-weight: 560; }
+.duo-riche .card-cat { display: block; }
+.invite {
+  padding: 14px 16px; border-radius: var(--r-m);
+  background: var(--ground-2); border: 1px solid var(--line);
+}
+.duo > article .invite { color: var(--ink); }
+/* --ink-2 et non --ink-3 : ces mentions sont des phrases à lire, et --ink-3 ne
+   donne que 3,4:1 sur fond sombre (4,25:1 en clair), sous le seuil AA de 4,5:1. */
+.mention { color: var(--ink-2); font-size: .86rem; line-height: 1.55; }
+.duo > article .mention { color: var(--ink-2); font-size: .86rem; }
+.scene .mention { margin-top: 14px; }
+.join .mention { margin: 22px auto 0; max-width: 56ch; }
+.etapes-liste { list-style: none; margin: 0; padding: 0; counter-reset: etape; display: grid; gap: 14px; }
+.etapes-liste li {
+  counter-increment: etape; position: relative; padding-inline-start: 38px;
+  color: var(--ink-2); font-size: .945rem; line-height: 1.6;
+}
+.etapes-liste li::before {
+  content: counter(etape, decimal-leading-zero); position: absolute; inset-inline-start: 0; top: 2px;
+  font-size: .78rem; font-weight: 700; color: var(--gold); font-variant-numeric: tabular-nums; letter-spacing: .06em;
+}
+.etapes-liste strong { display: block; color: var(--ink); font-weight: 640; }
+/* Tuiles qui portent du TEXTE, pas une mesure : la règle RTL qui force les
+   valeurs chiffrées de gauche à droite retournerait une phrase arabe. */
+.stats-texte { margin: 34px 0 0; }
+.stats-texte dd.v { margin: 7px 0 0; font-size: 1.16rem; }
+.stats-texte .stat .v small { color: var(--ink-2); }
+[dir="rtl"] .stats-texte .stat .v { direction: rtl; text-align: start; }
+.tarifs th .badge { margin-inline-start: 8px; vertical-align: middle; }
+.scene .tbl-wrap + .duo, .scene .mention + .duo, .scene .tbl-wrap + .note { margin-top: 26px; }
+.scene .duo + .tbl-wrap, .scene .note + .tbl-wrap { margin-top: 22px; }
 
 /* ─────────────────────────────── CODE ─────────────────────────────── */
 .code { border: 1px solid var(--line); border-radius: var(--r-m); overflow: hidden; background: var(--ground-2); }
@@ -569,7 +641,7 @@ tbody tr:hover td, tbody tr:hover th { background: var(--surface-2); }
 .wp-doc h3 { margin: 26px 0 12px; color: var(--ink); }
 .wp-doc p, .wp-doc li { color: var(--ink-2); font-size: 1.01rem; line-height: 1.74; }
 .wp-doc strong { color: var(--ink); font-weight: 640; }
-.wp-doc ul { padding-inline-start: 22px; margin: 0 0 1.05em; }
+.wp-doc ul, .wp-doc ol { padding-inline-start: 22px; margin: 0 0 1.05em; }
 .wp-doc li { margin-bottom: 9px; }
 .wp-doc code { color: var(--gold-soft); background: var(--surface-2);
   padding: 2px 6px; border-radius: 5px; word-break: break-all; }
@@ -601,6 +673,25 @@ tbody tr:hover td, tbody tr:hover th { background: var(--surface-2); }
   text-align: center; margin: 0 4px; }
 .wp-frac .haut { border-bottom: 1px solid currentColor; padding: 0 5px 2px; }
 .wp-frac .bas { padding: 2px 5px 0; }
+
+/* Sommaire : la carte du document avant la lecture. De vrais liens, numérotés
+   comme les chapitres, utilisables au clavier et conservés à l'impression. */
+.wp-sommaire {
+  margin-top: clamp(30px, 4vw, 46px); padding: 20px 24px 16px;
+  background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-l);
+}
+.wp-doc .wp-sommaire h2 {
+  display: block; margin: 0 0 8px; font-size: .69rem; letter-spacing: .13em;
+  text-transform: uppercase; color: var(--ink-3); font-weight: 660;
+}
+.wp-doc .wp-sommaire ol { list-style: none; margin: 0; padding: 0; columns: 2 17rem; column-gap: 34px; }
+.wp-doc .wp-sommaire li { margin: 0; break-inside: avoid; font-size: .96rem; }
+.wp-sommaire a { display: flex; gap: 12px; align-items: baseline; padding: 6px 0; color: var(--ink-2); text-decoration: none; }
+.wp-sommaire a:hover { color: var(--gold-soft); }
+.wp-sommaire a:focus-visible { outline: 2px solid var(--gold); outline-offset: 3px; border-radius: 4px; }
+.wp-sommaire .num { font-size: .78rem; font-weight: 700; color: var(--gold); font-variant-numeric: tabular-nums; letter-spacing: .06em; flex: 0 0 auto; }
+.wp-doc > section[id] { scroll-margin-top: 84px; }
+.wp-doc .wp-etat { font-size: .9rem; color: var(--ink-2); font-style: italic; }
 
 @media (max-width: 620px) {
   .wp-ident { grid-template-columns: 1fr; }
@@ -635,6 +726,18 @@ tbody tr:hover td, tbody tr:hover th { background: var(--surface-2); }
 @keyframes defile-rtl { to { transform: translateX(50%); } }
 
 /* ─────────────────────────────── ADAPTATIF ─────────────────────────────── */
+/* Le menu complet ne se coupe plus (white-space: nowrap) : il bascule donc en
+   menu repliable dès qu'il ne tient plus sur une ligne. Mesuré le 2026-12-13,
+   six entrées : 1 173 px en français, 1 208 px en portugais (la langue la plus
+   longue). Le seuil de 860 px laissait déjà, avec cinq entrées, les libellés
+   se couper sur deux lignes à 1 024 px et l'en-tête déborder à 880 px. */
+@media (max-width: 1220px) {
+  .nav { display: none; }
+  .menu-btn { display: grid; }
+  /* Sans le menu, plus rien ne repoussait les actions : elles se collaient au
+     logo. Le bouton du menu repliable va au bout de la barre, où on le cherche. */
+  .hdr-actions { margin-inline-start: auto; }
+}
 @media (max-width: 980px) {
   .ft-top { grid-template-columns: 1fr 1fr; gap: 34px; }
   .jalon { grid-template-columns: 1fr; gap: 8px; }
@@ -656,6 +759,15 @@ tbody tr:hover td, tbody tr:hover th { background: var(--surface-2); }
   .ft-top { grid-template-columns: 1fr; gap: 30px; }
   .card, .duo > article { padding: 21px; }
   .hero-cta .btn { flex: 1 1 100%; }
+}
+
+/* Téléphones : la barre portait logo, langue, thème, « Rejoindre » et menu, soit
+   458 px pour un écran de 390 (mesuré le 2026-12-13) — toute la page défilait
+   de côté. « Rejoindre » reste dans le menu repliable (« Rejoindre
+   l'écosystème ») : on le retire de la barre, et l'espacement se resserre. */
+@media (max-width: 520px) {
+  .hdr-inner { gap: 14px; }
+  .hdr-actions > .btn-primary { display: none; }
 }
 
 @media print {

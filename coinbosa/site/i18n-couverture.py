@@ -23,7 +23,7 @@ from pathlib import Path
 import re
 
 RACINE = Path(__file__).resolve().parent
-PAGES = ["index.html", "ecosysteme.html", "chaine.html",
+PAGES = ["index.html", "ecosysteme.html", "bosa-omni-ai.html", "chaine.html",
          "developpeurs.html", "a-propos.html"]
 
 VIDES = {"area", "base", "br", "col", "embed", "hr", "img", "input",
@@ -37,7 +37,7 @@ A_UNE_LETTRE = re.compile(r"[A-Za-zÀ-ÿ]{2,}")
 # Fragments qu'il serait FAUX de traduire. Ils doivent apparaitre comme exclus,
 # pas comme oublies : sinon le score plafonne sous 100 % et cesse d'alerter.
 _MARQUE = {"coin", "bosa", "coinbosa", "coinbosa, inc.", "brc20", "parlia",
-           "evm", "github", "metamask", "trust wallet", "nextfuture", "neobanq"}
+           "evm", "github", "metamask", "trust wallet"}
 
 
 # Noms de fichier et d'API : les traduire rendrait l'instruction inexecutable.

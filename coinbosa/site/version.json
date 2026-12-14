@@ -1,11 +1,12 @@
 {
   "site": "coinbosa.com",
-  "construit_depuis": "bcda9cca4",
-  "style": "9615e1993a",
-  "script": "745a7bde1d",
+  "construit_depuis": "e9fdb25da",
+  "style": "e0968c87ae",
+  "script": "f204be81fc",
   "pages": [
     "/",
     "/ecosysteme.html",
+    "/bosa-omni-ai.html",
     "/chaine.html",
     "/developpeurs.html",
     "/a-propos.html"

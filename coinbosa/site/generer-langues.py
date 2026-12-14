@@ -54,6 +54,7 @@ DOMAINE = "https://coinbosa.com"
 PAGES = {
     "index.html": "/",
     "ecosysteme.html": "/ecosysteme.html",
+    "bosa-omni-ai.html": "/bosa-omni-ai.html",
     "chaine.html": "/chaine.html",
     "developpeurs.html": "/developpeurs.html",
     "a-propos.html": "/a-propos.html",

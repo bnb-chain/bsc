@@ -16,7 +16,7 @@
    · links   : une valeur VIDE ("") masque automatiquement le lien.
    · products: la grille ET les pastilles d'état sont rendues d'ici.
                Changer un statut ("building" -> "live") = UNE ligne.
-               status ∈ "live" | "building" | "soon" | "external"
+               status ∈ "live" | "tests" | "essai" | "building" | "soon" | "external"
    · network : alimente la section « socle » (faits chaîne + BOSA).
    ================================================================ */
 var CONTENT = {
@@ -62,37 +62,41 @@ var CONTENT = {
       name: "Coinbosa Card",
       category: "Paiements",
       status: "soon",
-      url: "https://coinbosa.cards",
-      desc: "Carte de paiement virtuelle et physique, adossée à un prestataire agréé. Site en ligne ; paiements pas encore actifs."
+      // url videe le 2026-12-13 : le domaine de la carte affiche une page de
+      // parking pendant le developpement. Une valeur vide masque le lien, la
+      // carte reste dans la grille. A remettre quand son site sera en ligne.
+      url: "",
+      desc: "Carte de débit, mise en production prévue en 2027 ; le réseau, Visa ou Mastercard, sera choisi à ce moment-là. Son site est hors ligne pendant le développement, qui continue."
     },
     {
       name: "Coinbosa VPN",
       category: "Confidentialité",
-      status: "building",
+      // Statut fixe par l'editeur le 2026-12-14 : EN TEST — ni « en production »,
+      // ni « en construction ».
+      status: "essai",
       // url retirée : le domaine sert un certificat TLS qui ne correspond pas à
       // bosavpn.com — le visiteur recevait un avertissement de sécurité plein
       // écran depuis un lien de coinbosa.com. À rétablir dès que le certificat
       // est corrigé : il suffit de remettre cette ligne.
       // url: "https://bosavpn.com",
-      desc: "Réseau privé et confidentialité en ligne. En développement."
+      desc: "Réseau privé et confidentialité en ligne. En test."
     },
     {
       name: "BOSA Omni AI",
       category: "Intelligence artificielle",
-      status: "building",
-      // Le site est en ligne sur son domaine officiel depuis le 2026-09-20 ; la
-      // plateforme, elle, est encore en construction — d'où « building » malgré l'URL.
+      // Statut confirme par l'editeur le 2026-12-13 : la plateforme est EN
+      // PRODUCTION, en PHASE DE TESTS INTERNES. Aucune adresse d'application
+      // n'est publiee : ne pas annoncer d'ouverture au public ni d'inscriptions.
+      // Le site est en ligne sur son domaine officiel depuis le 2026-09-20.
+      status: "tests",
       url: "https://bosa-omni.com",
+      // Sa page de presentation SUR CE SITE : le pied de page y mene. La carte de
+      // la grille, elle, garde l'url ci-dessus (le site officiel du produit).
+      page: "/bosa-omni-ai.html",
       // La description precedente disait l'inverse du produit : « chacun apporte ses
       // propres cles, tout s'execute sur sa machine ». Le site BOSA Omni AI annonce
       // des modeles qui tournent sur SES serveurs (SPEC.md § 0). On aligne.
-      desc: "Omni Studio : une seule demande, un résultat terminé. Conversation, code, création d'images et de vidéos, agents. Site en ligne ; la plateforme est en construction."
-    },
-    {
-      name: "Neobanq",
-      category: "Banque",
-      status: "building",
-      desc: "Comptes et IBAN émis sous la licence d'un partenaire agréé, avec des contrôles appliqués selon les règles de chaque territoire servi. Projet distinct, en développement."
+      desc: "Omni Studio : une seule demande, un résultat terminé. Conversation, code, création d'images et de vidéos, agents. Site en ligne ; la plateforme est en production, en phase de tests internes."
     }
     ],
 
@@ -109,7 +113,7 @@ var CONTENT = {
     coin:          "BOSA",
     decimals:      "18",
     supply:        "700 000 000",
-    supplyNote:    "offre fixe, aucune émission",
+    supplyNote:    "offre fixe sur la Coinbosa Chain, aucune émission",
     tokenStandard: "BRC20 · compatible ERC-20"
   }
 };
@@ -136,6 +140,11 @@ var CONTENT = {
 
   var STATUS = {
     live:     { label: "En production",   cls: "st-live",     cle: "app.statut.live" },
+    // En production mais pas encore ouvert au public (BOSA Omni AI, 2026-12-13).
+    tests:    { label: "En production — phase de tests internes", cls: "st-live st-tests", cle: "app.statut.tests" },
+    // En test, pas encore en production (Coinbosa VPN, decision de l'editeur du
+    // 2026-12-14). A ne pas confondre avec « tests » ci-dessus, qui est en production.
+    essai:    { label: "En test",         cls: "st-building", cle: "app.statut.essai" },
     building: { label: "En construction", cls: "st-building", cle: "app.statut.building" },
     soon:     { label: "À venir",         cls: "st-soon",     cle: "app.statut.soon" },
     external: { label: "Externe",         cls: "st-external", cle: "app.statut.external" }
@@ -331,7 +340,7 @@ var CONTENT = {
       { c: "bloc",      k: "Temps de bloc",     v: esc(n.blockTime) },
       { c: "coin",      k: "Coin natif",        hl: true,
         v: esc(n.coin) + '<small data-i18n="app.reseau.decimales">' + esc(n.decimals) + ' décimales</small>' },
-      { c: "offre",     k: "Offre totale",      hl: true,
+      { c: "offre",     k: "Offre native",      hl: true,
         v: esc(n.supply) + '<small data-i18n="app.reseau.note-offre">' + esc(n.supplyNote) + '</small>' },
       { c: "standard",  k: "Standard de jeton", v: esc(n.tokenStandard), cv: "app.reseau.standard" }
     ];
@@ -425,7 +434,12 @@ var CONTENT = {
         // Des liens simples, comme les autres colonnes du pied : un <li> hors de
         // toute liste est invalide (audit d'accessibilite « listitem »).
         var a = el('a', null, esc(p.name));
-        a.href = '/ecosysteme.html';
+        // Un produit qui a sa propre page sur ce site y mene ; les autres
+        // renvoient a la page ecosysteme. Sur une page pre-rendue dans une
+        // langue (/en/, /ar/...), le lien reste dans cette langue : sinon un
+        // visiteur anglophone repartait vers la version francaise.
+        var lg = document.documentElement.getAttribute('data-i18n-source') || 'fr';
+        a.href = (lg === 'fr' ? '' : '/' + lg) + (p.page || '/ecosysteme.html');
         eco.appendChild(a);
       });
     }

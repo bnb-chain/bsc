@@ -46,6 +46,7 @@ REFERENCE = "index.html"
 PAGES = {
     "index.html": None,                     # l'accueil n'a pas d'entrée dans le menu
     "ecosysteme.html": "/ecosysteme.html",
+    "bosa-omni-ai.html": "/bosa-omni-ai.html",
     "chaine.html": "/chaine.html",
     "developpeurs.html": "/developpeurs.html",
     "a-propos.html": "/a-propos.html",

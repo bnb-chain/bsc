@@ -30,9 +30,9 @@
 <meta name="twitter:title" content="Développeurs — construire sur Coinbosa Chain" data-i18n-attr-content="developpeurs.meta.name-twitter-title.developpeurs-construire-sur">
 <meta name="twitter:description" content="Le réseau en trois champs, Hardhat et Foundry, la suite DeFi et DEX native, le standard BRC20 et la surface du point d'accès public." data-i18n-attr-content="developpeurs.meta.name-twitter-description.le-reseau-en-trois-champs-ha">
 <meta name="twitter:image" content="https://coinbosa.com/og-image.jpg">
-<link rel="stylesheet" href="/assets/style.css?v=9615e1993a">
+<link rel="stylesheet" href="/assets/style.css?v=e0968c87ae">
 <script src="/assets/i18n.js?v=8efdddda3c" defer></script>
-<script src="/app.js?v=745a7bde1d" defer></script>
+<script src="/app.js?v=f204be81fc" defer></script>
 
 <a class="saut" href="#main" data-i18n="accueil.a.aller-au-contenu">Aller au contenu</a>
 
@@ -45,6 +45,7 @@
 
     <nav class="nav" aria-label="Navigation principale" data-i18n-attr-aria-label="accueil.attr.aria-label.navigation-principale">
       <a href="/ecosysteme.html" data-i18n="nav.ecosysteme">Écosystème</a>
+      <a href="/bosa-omni-ai.html" data-i18n="nav.bosa-omni-ai">BOSA Omni AI</a>
       <a href="/chaine.html" data-i18n="nav.chaine">Chaîne &amp; BOSA</a>
       <a href="/developpeurs.html" aria-current="page" data-i18n="nav.developpeurs">Développeurs</a>
       <a href="/a-propos.html" data-i18n="nav.a-propos">À propos</a>
@@ -57,7 +58,7 @@
         <svg class="i-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z" stroke-linecap="round" stroke-linejoin="round"/></svg>
         <svg class="i-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="12" cy="12" r="4.2"/><path d="M12 2v2.4M12 19.6V22M4.9 4.9l1.7 1.7M17.4 17.4l1.7 1.7M2 12h2.4M19.6 12H22M4.9 19.1l1.7-1.7M17.4 6.6l1.7-1.7" stroke-linecap="round"/></svg>
       </button>
-      <a class="btn btn-primary btn-sm" href="#rejoindre" data-i18n="nav.rejoindre">Rejoindre</a>
+      <a class="btn btn-primary btn-sm" href="https://t.me/Coinbosaofficial" target="_blank" rel="noopener" aria-label="Rejoindre le groupe Telegram officiel (nouvel onglet)" data-i18n-attr-aria-label="accueil.attr.aria-label.rejoindre-le-groupe-telegram-officiel-nouv" data-i18n="nav.rejoindre">Rejoindre</a>
       <button class="menu-btn" id="menu-btn" type="button" aria-label="Ouvrir le menu" data-i18n-attr-aria-label="accueil.attr.aria-label.ouvrir-le-menu" aria-expanded="false" aria-controls="mobile-menu">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16" stroke-linecap="round"/></svg>
       </button>
@@ -66,11 +67,12 @@
 
   <div class="mobile-menu" id="mobile-menu">
     <a href="/ecosysteme.html" data-i18n="nav.ecosysteme">Écosystème</a>
+    <a href="/bosa-omni-ai.html" data-i18n="nav.bosa-omni-ai">BOSA Omni AI</a>
     <a href="/chaine.html" data-i18n="nav.chaine">Chaîne &amp; BOSA</a>
     <a href="/developpeurs.html" aria-current="page" data-i18n="nav.developpeurs">Développeurs</a>
     <a href="/a-propos.html" data-i18n="nav.a-propos">À propos</a>
     <span id="mnav-extra"></span>
-    <a class="btn btn-primary" href="#rejoindre" data-i18n="nav.rejoindre-long">Rejoindre l'écosystème</a>
+    <a class="btn btn-primary" href="https://t.me/Coinbosaofficial" target="_blank" rel="noopener" aria-label="Rejoindre l'écosystème sur le groupe Telegram officiel (nouvel onglet)" data-i18n-attr-aria-label="accueil.attr.aria-label.rejoindre-l-ecosysteme-sur-le-groupe-teleg" data-i18n="nav.rejoindre-long">Rejoindre l'écosystème</a>
   </div>
 </header>
 
@@ -479,7 +481,7 @@ coinbosa = "https://explorer.coinbosa.com/rpc"
             <tr><th data-i18n="developpeurs.th.franchissement-d-epoch">Franchissement d'epoch</th><td data-i18n="developpeurs.td.intervalles-de-validateurs-fixes-verifie-a">Intervalles de validateurs fixés — vérifié aux blocs <span class="tnum">200</span>, <span class="tnum">400</span>, <span class="tnum">600</span>, <span class="tnum">800</span></td></tr>
             <tr><th data-i18n="developpeurs.th.contrat-systeme-du-consensus">Contrat système du consensus</th><td data-i18n="developpeurs.td.ecrit-sur-mesure-solidity-go-ethereum-en-f">Écrit sur mesure (Solidity / Go-Ethereum), en fonctionnement direct sur la chaîne</td></tr>
             <tr><th data-i18n="developpeurs.th.standard-de-jeton-natif">Standard de jeton natif</th><td data-i18n="developpeurs.td.brc20-compatible-erc-20-banc-de-tests-auto">BRC20, compatible ERC-20 — banc de tests automatisé</td></tr>
-            <tr><th data-i18n="developpeurs.th.offre-de-bosa">Offre de BOSA</th><td data-i18n="developpeurs.td.700-000-000-18-decimales"><span class="tnum">700 000 000</span>, <span class="tnum">18</span> décimales</td></tr>
+            <tr><th data-i18n="developpeurs.th.offre-sur-la-coinbosa-chain">Offre sur la Coinbosa Chain</th><td data-i18n="developpeurs.td.700-000-000-18-decimales"><span class="tnum">700 000 000</span>, <span class="tnum">18</span> décimales</td></tr>
             <tr><th data-i18n="developpeurs.th.empreinte-du-bloc-0">Empreinte du bloc 0</th><td><span class="mono">0x8dcdadc247a98f33728cae944e20ce7c49c74b35cfba31495f85e98979018da6</span></td></tr>
             <tr><th data-i18n="developpeurs.th.racine-d-etat-du-bloc-0">Racine d'état du bloc 0</th><td><span class="mono">0x93682eb9182a55531d47014b76a285b45d3e720a2951f9ffbdc67f52995f8c03</span></td></tr>
             <tr><th data-i18n="developpeurs.th.mise-en-production">Mise en production</th><td data-i18n="developpeurs.td.7-aout-2026">7 août 2026</td></tr>
@@ -544,7 +546,7 @@ curl -s -X POST https://explorer.coinbosa.com/rpc \
           <img class="logo" src="/assets/logo-64.jpg" alt="Coinbosa" width="32" height="32">
           <span class="brand-name">Coin<b>bosa</b></span>
         </a>
-        <p data-i18n="accueil.p.un-ecosysteme-technologique-education-marc">Un écosystème technologique — éducation, marchés, paiements, banque, confidentialité — avec une blockchain souveraine comme socle.</p>
+        <p data-i18n="accueil.p.un-ecosysteme-technologique-education-marc">Un écosystème technologique — éducation, marchés, paiements, confidentialité — avec une blockchain souveraine comme socle.</p>
         <div class="ft-socials" id="ft-socials"></div>
       </div>
       <div class="ft-col">

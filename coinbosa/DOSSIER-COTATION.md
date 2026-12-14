@@ -15,7 +15,7 @@ recopié d'un document antérieur. La commande qui l'établit est citée à côt
 pu être vérifié est écrit **« non vérifié »**, avec la raison.
 
 Trois faits contredisent des documents publiés du projet. Ils sont dans ce dossier, aux
-sections [8](#8--le-jeton-historique-sur-solana--écart-mesuré) et
+sections [8](#8--bosa-sur-trois-réseaux) et
 [11](#11--écarts-relevés-entre-les-documents-publiés-et-la-chaîne). Une place d'échange les
 trouvera en quelques minutes ; il vaut mieux qu'elle les lise ici.
 
@@ -129,33 +129,38 @@ seule de ces deux valeurs serait faux la moitié du temps.
 | Nom | **Coinbosa** | `chainid.network/chains.json` → `nativeCurrency.name` |
 | Symbole | **BOSA** | idem, `nativeCurrency.symbol` |
 | Décimales | **18** | idem ; imposées par l'EVM (unité de base = wei) |
-| Offre totale | **700 000 000 BOSA** = `7e26` wei | somme des allocations du bloc 0 |
+| Offre sur Coinbosa Chain | **700 000 000 BOSA** = `7e26` wei, offre native fixée au bloc 0 ; l'offre totale de BOSA est la somme de ses trois réseaux (§ 8) | somme des allocations du bloc 0 |
 | Émission | **aucune** — pas de récompense de bloc | le moteur Parlia ne crédite aucun coin ; § 4 |
 | Destruction (*burn*) | **aucune** — `baseFeePerGas = 0`, rien n'est brûlé | mesuré : l'offre est conservée au wei près |
-| **Offre en circulation** | **0** — voir ci-dessous | § 7 |
+| **Offre en circulation** | non chiffrée pour l'ensemble des réseaux (§ 8) ; sur Coinbosa Chain, **110 BOSA** sont détenus hors des 15 comptes du genesis — voir ci-dessous | § 7 |
 
 ### Conservation de l'offre — vérifiée au wei près
 
-La chaîne a connu **deux transactions utilisateur** depuis le bloc 1 (§ 9), toutes deux
-émises par le poste Équipe. L'offre se répartit donc, au 2026-09-07, sur **16 comptes** —
-les 15 d'origine, plus l'adresse de dépôt de la bourse qui a reçu la seconde :
+La chaîne a connu **trois transactions utilisateur** depuis le bloc 1 (§ 7) : deux émises par
+le poste Équipe, une par le poste Développement. L'offre se répartit donc, au 2026-12-13, sur
+**17 comptes** — les 15 déjà publiés (13 postes, gouverneur, contrat système), plus l'adresse
+de dépôt de la bourse et l'adresse de test de l'équipe :
 
 ```
-13 adresses de répartition   699 998 999,999979 BOSA
+13 adresses de répartition   699 998 889,999937 BOSA
 gouverneur (0x1EEf…082A)           1 000,000000 BOSA
-contrat système 0x…1000                0,000021 BOSA   (frais de la transaction unique)
+adresse de dépôt de la bourse        100,000000 BOSA
+adresse de test de l'équipe           10,000000 BOSA
+contrat système 0x…1000                0,000063 BOSA   (frais des trois transactions)
 --------------------------------------------------------
 TOTAL                        700 000 000,000000 BOSA
 ```
 
-Le total tombe **exactement** sur 700 000 000. Aucune émission, aucune destruction.
+Le total tombe **exactement** sur 700 000 000. Aucune émission, aucune destruction. Relevé
+au bloc 2 217 432 (2026-12-13T22:26:42Z), `eth_getBalance` sur chacun des 17 comptes.
 
 ### Ce que « offre en circulation » veut dire ici
 
 La notion n'a presque pas de contenu marchand aujourd'hui : **BOSA n'a pas de marché** et
 aucune place d'échange ne le cote. Les 700 000 000 sont sur 13 clés du projet, plus
-1 000 BOSA sur l'adresse du gouverneur — elle aussi du projet — **et 100 BOSA sur une
-seizième adresse, hors de l'allocation du genesis.**
+1 000 BOSA sur l'adresse du gouverneur — elle aussi du projet — **et 110 BOSA sur deux
+adresses hors de l'allocation du genesis** : 100 sur une seizième adresse, de dépôt de la
+bourse, et 10 sur une dix-septième, de test de l'équipe.
 
 Ce paragraphe affirmait « aucun BOSA n'est détenu par un tiers » et « 0 BOSA (0,00 %) ».
 Ce n'est plus exact depuis le 5 septembre 2026, et il vaut mieux le lire ici que le
@@ -170,18 +175,42 @@ découvrir en une requête :
 | transaction | `0xc26ccf9d3c9fa7d32b9aa0255b9d2d43e0c8c00a751c607e1069d091d0e1b32b` |
 | nature | adresse de dépôt `bite-fast.com`, **déclarée par l'éditeur — non vérifiable depuis la chaîne** |
 
-**Sans ce seizième compte, la réconciliation ne boucle plus :** les 15 comptes publiés ne
-totalisent que 699 999 900 BOSA. L'intégrateur qui recompte doit s'attendre à seize
+Depuis le 24 novembre 2026, une dix-septième adresse détient des BOSA :
+
+| | |
+|---|---|
+| adresse | `0x1b778947e58bc1bedfaf58e80608543628db7fd1` |
+| solde | **10,000000 BOSA** — `eth_getBalance` = `0x8ac7230489e80000` |
+| code | aucun (`eth_getCode` → `0x`) ; nonce 0 |
+| origine | bloc 1 880 374, le 2026-11-24T10:16:42Z, depuis le poste `developpement` |
+| transaction | `0xad4dfd19663ee421a0ba97f98468e1be4db8aeae0074faf59c2d7b1e18e91ce3` |
+| nature | transfert de test de l'équipe, **déclaré par l'éditeur — non vérifiable depuis la chaîne** |
+
+**Sans ces deux comptes, la réconciliation ne boucle plus :** les 15 comptes publiés ne
+totalisent que 699 999 890 BOSA. L'intégrateur qui recompte doit s'attendre à dix-sept
 comptes non nuls.
 
-- **Offre en circulation au sens « détenue hors des 15 comptes du genesis » :
-  100 BOSA (0,0000143 %)**, depuis le bloc 502 125.
+- **Détenus hors des 15 comptes du genesis : 110 BOSA (0,0000157 %)** — 100 BOSA depuis le
+  bloc 502 125 (adresse de dépôt de la bourse) et 10 BOSA depuis le bloc 1 880 374 (adresse
+  de test de l'équipe).
 - **Offre débloquée (aucun verrou contractuel, aucun séquestre) : 700 000 000 BOSA (100 %).**
 
 Ce second chiffre est celui qui compte pour un risque de marché : **il n'existe aucun
 calendrier de déblocage, aucun contrat de séquestre, aucun *timelock***. Les 13 adresses sont
 des clés simples, dépensables immédiatement et intégralement. Un document qui annoncerait un
 « calendrier de déblocage » serait faux : il n'y en a pas.
+
+**Méthode retenue par l'éditeur le 2026-12-13.** BOSA étant un seul actif sur trois réseaux (§ 8),
+l'offre en circulation se calcule réseau par réseau, puis s'additionne :
+
+```
+offre en circulation = somme, sur chaque réseau, de
+                       (offre du réseau − avoirs des portefeuilles du projet − allocations bloquées)
+```
+
+Elle **n'est pas chiffrée ici** pour l'ensemble des réseaux : les portefeuilles du projet ne sont
+pas publiés pour chaque réseau et l'adresse du contrat BEP-20 sur BNB Smart Chain ne l'est pas non
+plus. Les deux chiffres ci-dessus sont des mesures de la seule Coinbosa Chain, au sens indiqué.
 
 ---
 
@@ -257,11 +286,11 @@ Aucun BOSA ne peut entrer ou sortir par un mécanisme de protocole.
 
 ## 7 — Répartition de l'offre
 
-Soldes réels lus au bloc 403 277 (`eth_getBalance`), et non recopiés du livre blanc.
+Soldes réels lus le 2026-12-13 au bloc 2 217 432 (`eth_getBalance`), et non recopiés du livre blanc.
 
 | # | Poste | Adresse | Solde mesuré (BOSA) | Part de l'offre | Nonce |
 |---|---|---|---|---|---|
-| 1 | Développement | `0xCa6f08e549290BbF161fF45c475fd3f7A6e65f04` | 140 000 000 | 20,0000 % | 0 |
+| 1 | Développement | `0xCa6f08e549290BbF161fF45c475fd3f7A6e65f04` | **139 999 989,999979** | 20,0000 % | **1** |
 | 2 | Technique | `0xf4cEbe2d34A9a996cAD0c02345d6c3fB69B0E6C1` | 70 000 000 | 10,0000 % | 0 |
 | 3 | Recherche | `0xb3B91c44f7D48e814aC37c3ED3C691eEDd728b1b` | 70 000 000 | 10,0000 % | 0 |
 | 4 | Équipe | `0x41Ab22491Ba87eda15927286D744ebdaAE5B2FC9` | **69 998 899,999958** | 9,9998 % | **2** |
@@ -274,14 +303,18 @@ Soldes réels lus au bloc 403 277 (`eth_getBalance`), et non recopiés du livre 
 | 11 | Réserve stratégique | `0x69B3C57Ba943c31489Eb6A1d7727f550B42512F8` | 21 000 000 | 3,0000 % | 0 |
 | 12 | Audit | `0x223C546d25032E209556e9607041F0A1EFe4674D` | 14 000 000 | 2,0000 % | 0 |
 | 13 | Événements / formation | `0xd53de8724Fef3Dc24bF12a34adEf68c3Cd30c07E` | 14 000 000 | 2,0000 % | 0 |
-| | **Sous-total 13 adresses** | | **699 998 999,999979** | **99,99986 %** | |
+| | **Sous-total 13 adresses** | | **699 998 889,999937** | **99,99984 %** | |
 | — | Gouverneur | `0x1EEf3830833d83AcD3152A511853fd04a0b4082A` | 1 000 | 0,00014 % | 0 |
-| — | Contrat `0x…1000` (frais perçus) | `0x0000000000000000000000000000000000001000` | 0,000021 | ~0 % | — |
-| | **TOTAL** | | **700 000 000,000000** | **100 %** | |
+| — | Adresse de dépôt de la bourse (Bite Fast) | `0x45010bd571E2AfC94303D05FDCB542a0C7B06468` | 100 | 0,0000143 % | 0 |
+| — | Adresse de test de l'équipe | `0x1b778947e58bc1bedfaf58e80608543628db7fd1` | 10 | 0,0000014 % | 0 |
+| — | Contrat `0x…1000` (frais perçus) | `0x0000000000000000000000000000000000001000` | 0,000063 | ~0 % | — |
+| | **TOTAL (17 comptes)** | | **700 000 000,000000** | **100 %** | |
 
-Le poste **Équipe** est le seul à avoir bougé : nonce 1, une transaction de **1 000 BOSA**
-vers le gouverneur au bloc 160 399, plus 0,000021 BOSA de frais. Les 12 autres postes ont un
-nonce de 0 : **aucune sortie de fonds** depuis le genesis.
+Deux postes ont bougé. **Équipe**, nonce 2 : **1 000 BOSA** vers le gouverneur au bloc
+160 399, puis **100 BOSA** vers l'adresse de dépôt de la bourse au bloc 502 125, plus
+0,000042 BOSA de frais. **Développement**, nonce 1 : **10 BOSA** vers une adresse de test de
+l'équipe au bloc 1 880 374, le 2026-11-24, plus 0,000021 BOSA de frais. Les 11 autres postes
+ont un nonce de 0 : **aucune sortie de fonds** depuis le genesis.
 
 ### Ce qu'un tiers peut vérifier seul
 
@@ -291,20 +324,38 @@ nonce de 0 : **aucune sortie de fonds** depuis le genesis.
   qu'il reconstruit lui-même depuis le dépôt public (§ 1).
 - Que **les 13 adresses ne portent aucun code** : `eth_getCode` renvoie 0 octet aux treize.
   Ce sont des clés simples, **pas des coffres multi-signatures**.
-- Que **12 des 13 n'ont jamais émis de transaction** — `eth_getTransactionCount` = 0.
+- Que **11 des 13 n'ont jamais émis de transaction** — `eth_getTransactionCount` = 0.
 - Que **tous les mouvements historiques** de la chaîne sont visibles, et qu'il y en a
-  **deux**, tous deux émis par le poste Équipe :
+  **trois** : deux émis par le poste Équipe, un par le poste Développement :
 
   | bloc | transaction | vers | montant |
   |---|---|---|---|
   | 160 399 | `0xb10cf391c74a81336e7e4037f84e30ceacab52a59d239452453360b5a9790544` | gouverneur `0x1EEf3830…4082A` | 1 000 BOSA |
   | 502 125 | `0xc26ccf9d3c9fa7d32b9aa0255b9d2d43e0c8c00a751c607e1069d091d0e1b32b` | `0x45010bd5…6468` (dépôt bourse) | 100 BOSA |
+  | 1 880 374 | `0xad4dfd19663ee421a0ba97f98468e1be4db8aeae0074faf59c2d7b1e18e91ce3` | `0x1b778947…7fd1` (test de l'équipe) | 10 BOSA |
 
   Le second est le premier dépôt réel vers une place de marché. C'est aussi la première
-  fois qu'une adresse extérieure à l'allocation du genesis détient des BOSA : l'intégrateur
-  qui recompte doit s'attendre à **seize** comptes non nuls, pas quinze.
+  fois qu'une adresse extérieure à l'allocation du genesis détient des BOSA. Le troisième,
+  du 2026-11-24, est un transfert de test de l'équipe, déclaré comme tel par l'éditeur.
+  L'intégrateur qui recompte doit s'attendre à **dix-sept** comptes non nuls.
 
-- Que **le compte se ferme au wei près**, frais compris. Recomptage du 2026-09-07 :
+- Que **le compte se ferme au wei près**, frais compris. Recomptage du 2026-12-13, au bloc
+  2 217 432 :
+
+  ```
+  13 postes de trésorerie          699 998 889,999937
+  gouverneur                             1 000,000000
+  adresse de dépôt de la bourse            100,000000
+  adresse de test de l'équipe               10,000000
+  contrat système (frais)                    0,000063
+  ------------------------------------------------------
+  total                            700 000 000,000000    écart : 0
+  ```
+
+  Les 0,000063 BOSA du contrat système sont les frais des trois transactions (3 × 21 000 gaz
+  à 1 gwei).
+
+  Recomptage précédent, du 2026-09-07 — juste à sa date, conservé comme historique :
 
   ```
   13 postes de trésorerie          699 998 899,999958
@@ -323,7 +374,7 @@ nonce de 0 : **aucune sortie de fonds** depuis le genesis.
 
 ### Ce qu'il doit croire sur parole
 
-- **Que le projet contrôle réellement ces 13 clés.** Rien on-chain ne le prouve pour les 12
+- **Que le projet contrôle réellement ces 13 clés.** Rien on-chain ne le prouve pour les 11
   adresses au nonce 0 : elles n'ont jamais signé. Une signature de message par adresse
   (*proof of control*) lèverait ce doute en une heure — voir § 15.
 - **Que les 13 clés sont indépendantes les unes des autres.** Elles ne le sont pas au sens
@@ -339,10 +390,43 @@ nonce de 0 : **aucune sortie de fonds** depuis le genesis.
 
 ---
 
-## 8 — Le jeton historique sur Solana : écart mesuré
+## 8 — BOSA sur trois réseaux
+
+### Le modèle retenu — décision de l'éditeur du 2026-12-13, complétée le 2026-12-14
+
+- **Un seul actif, sur trois réseaux** : coin natif de Coinbosa Chain (chaîne de référence du
+  projet), BOSA sera aussi disponible sur Solana (nouveau jeton SPL, à créer) et sur BNB Smart
+  Chain (jeton BEP-20, à déployer).
+  **L'utilisateur choisit le réseau de dépôt et de retrait.** Les plateformes d'échange qui
+  listent BOSA proposeront les trois réseaux, à commencer par Bite Fast.
+- **L'offre est publiée réseau par réseau, et l'offre totale est la somme des réseaux** :
+
+| Réseau | Offre publiée | Plafond garanti par le projet | Répartition |
+|---|---|---|---|
+| Coinbosa Chain | **700 000 000 BOSA** — offre native, fixée au bloc de genèse, vérifiable au wei près (§ 1, § 3, § 7) | **oui** | 13 postes (§ 7) |
+| Solana — nouveau jeton SPL, à créer | **700 000 000 BOSA prévus** — `a-completer` : *adresse du jeton à publier* à sa création | à préciser au déploiement | publiée au déploiement |
+| BNB Smart Chain | **700 000 000 BOSA prévus** — `a-completer` : *adresse du contrat à publier* au déploiement | à préciser au déploiement | publiée au déploiement |
+| **Offre totale** | **somme des trois réseaux** | | |
+
+- **700 000 000 BOSA est l'offre native de Coinbosa Chain, pas l'offre totale.**
+- **Offre en circulation** : somme, sur chaque réseau, de `(offre du réseau − portefeuilles du
+  projet − allocations bloquées)` — non chiffrée tant que les portefeuilles du projet, l'adresse
+  du nouveau jeton SPL et celle du contrat BEP-20 ne sont pas publiés (§ 3).
+- **Aucun pont ni aucune conversion automatique** ne relie les réseaux à ce jour ; le portail de
+  migration (`docs/MIGRATION.md`) est spécifié, pas ouvert.
+
+**Le jeton SPL de 2022, à remplacer.** Décision de l'éditeur du 2026-12-14 : le jeton SPL créé
+en 2022, mint `8UyvxCoVXoVaftWzp7j9yo2sGL2HnHTFDV4capenyFaf`, n'est plus le jeton de référence de
+BOSA sur Solana ; il sera remplacé par le nouveau jeton SPL, dont l'adresse sera publiée à sa
+création. Relevé on-chain du 13 décembre 2026 : **499 999 940,39** unités (environ
+500 000 000 émis, une petite part brûlée). **Son autorité d'émission n'est pas détenue par le
+projet** (confirmé par l'éditeur le 2026-09-10, puis le 2026-12-13) : le projet ne peut garantir
+aucun plafond pour ce jeton. Les mesures ci-dessous le concernent.
+
+### Historique — le jeton SPL de 2022, à remplacer : ce que la mesure a établi, et ce qui était écrit
 
 Le projet a émis, avant cette chaîne, un jeton SPL sur Solana. **`TOKENOMICS.md`** — et non
-`WHITEPAPER.md`, qui ne contient aucune occurrence du mot « Solana » ; la référence était
+`WHITEPAPER.md`, qui ne contenait alors aucune occurrence du mot « Solana » ; la référence était
 fausse et une bourse qui l'aurait vérifiée n'aurait rien trouvé — écrivait qu'il est
 « **détenu dans sa totalité par le projet** » et que les 500 000 000 unités « **seront
 retirées de la circulation sur Solana, de manière publique et vérifiable** ».
@@ -388,16 +472,23 @@ négociable :
 - le projet **ne peut pas retirer de la circulation ce qu'il ne détient pas** — ni les
   20 009 540,39 unités hors de son portefeuille, ni celles qui seraient frappées après coup.
 
-**Ce que cela ne change pas.** L'offre native de BOSA sur Coinbosa Chain vaut 700 000 000,
+**Ce que cela ne changeait pas.** L'offre native de BOSA sur Coinbosa Chain vaut 700 000 000,
 fixée au bloc de genèse, et reste vérifiable au wei près : empreinte du bloc 0 conforme à la
 référence publiée (§ 1), aucune émission, base de frais nulle, réconciliation des comptes à
-zéro d'écart (§ 3, § 7). **Les deux jetons sont indépendants** : rien n'est migré, aucune part
-des 700 000 000 BOSA n'est adossée au jeton Solana, et ce qui arrive sur Solana ne peut ni
-créer ni détruire un seul BOSA. Le jeton SPL `8Uyvx…yFaf` doit être traité comme un
-**artefact historique, hors du contrôle du projet** — c'est ce que `TOKENOMICS.md` déclare
-désormais.
+zéro d'écart (§ 3, § 7). Ce qui arrive sur Solana ne peut ni créer ni détruire un seul BOSA
+natif.
 
-**Non vérifié :** la liste détaillée des détenteurs Solana. `getTokenLargestAccounts` est
+**Conclusion remplacée le 2026-12-13.** Ce paragraphe concluait que les deux jetons étaient
+« indépendants », que rien n'était adossé au jeton Solana et que le jeton SPL devait être
+traité comme un « artefact historique, hors du contrôle du projet ». Cette conclusion est
+remplacée par le modèle en tête de section : un seul actif, sur trois réseaux, dont
+l'offre est publiée réseau par réseau. Les mesures ci-dessus restent valables à leur date.
+
+**Complément du 2026-12-14.** Ce jeton n'est plus le jeton de référence de BOSA sur Solana :
+un nouveau jeton SPL sera créé, et le tableau en tête de section le présente comme le BEP-20.
+Les mesures ci-dessus restent valables à leur date et concernent le jeton de 2022.
+
+**Non vérifié :** la liste détaillée des détenteurs du jeton SPL de 2022. `getTokenLargestAccounts` est
 limité par débit sur les points d'accès publics (HTTP 429 sur trois tentatives ;
 `solana-rpc.publicnode.com` exige un jeton). Les 4,00 % pourraient appartenir à d'autres
 portefeuilles du projet — **rien ne le prouve depuis l'extérieur, et rien ne le réfute**.
@@ -408,7 +499,10 @@ impossible. Une place d'échange demandera cette adresse.
 
 Une place d'échange qui liste BOSA fera cette vérification. Si le dossier annonce « offre
 totale 700 000 000 » sans mentionner les ~500 000 000 unités SPL toujours vivantes et
-toujours émissibles, l'écart sera lu comme une dissimulation.
+toujours émissibles, l'écart sera lu comme une dissimulation. Le modèle retenu répond à cette
+lecture : l'offre est publiée réseau par réseau et l'offre totale est leur somme ; le jeton SPL
+de 2022, toujours vivant et toujours émissible, est mentionné comme tel, avec son remplacement
+annoncé. Il reste à publier l'adresse du nouveau jeton SPL et celle du contrat BEP-20.
 
 ---
 
@@ -613,7 +707,10 @@ trou dans l'offre. Le script a par ailleurs été durci depuis : au bloc 0 il co
 au bloc courant il n'échoue que si le total DÉPASSE l'offre — la borne qui compte.
 
 **b) Le retrait des jetons Solana est annoncé mais n'a pas eu lieu**, et 4,00 % de ces jetons
-sont hors du portefeuille projet. § 8.
+sont hors du portefeuille projet. § 8. *Depuis le 2026-12-13, le retrait annoncé est
+remplacé par le modèle à trois réseaux : Solana est l'un des trois réseaux de BOSA, et son offre
+est publiée avec celle des deux autres (§ 8). Depuis le 2026-12-14, ce jeton de 2022 est appelé
+à être remplacé par un nouveau jeton SPL, à créer (§ 8).*
 
 **c) « 13 adresses de répartition » se lit comme une garde répartie ; ce n'en est pas une.**
 Un seul secret dérive les treize et le gouverneur. § 7.
@@ -838,10 +935,10 @@ reste du réseau. Ces risques sont réels tant que l'audit externe n'a pas eu li
 - **Aucun bloc n'est jamais finalisé** ; `finalized` reste au bloc 0 (§ 9).
 - **État historique limité à ~36 heures** (25 758 blocs mesurés) : un rapprochement
   comptable rétroactif est impossible sur le point d'accès public (§ 12).
-- **Le jeton SPL Solana reste vivant et émissible, et hors du contrôle du projet** : les
-  autorités de frappe et de gel sont détenues par un portefeuille dont l'éditeur n'a ni
-  l'accès ni la propriété (§ 8). L'offre native de 700 000 000 BOSA n'est pas affectée : les
-  deux jetons sont indépendants.
+- **L'autorité d'émission du jeton SPL de 2022 sur Solana, à remplacer, n'est pas détenue par
+  le projet** : les autorités de frappe et de gel sont sur un portefeuille dont l'éditeur n'a
+  ni l'accès ni la propriété (§ 8). Le projet ne peut garantir aucun plafond pour ce jeton ;
+  le plafond de 700 000 000 BOSA n'est garanti que sur Coinbosa Chain.
 
 ---
 
@@ -884,13 +981,17 @@ publiquement vérifiables.
 
 ### Trois pièces de plus, moins lourdes, qu'une place d'échange demandera
 
-- **Preuve de contrôle des 13 adresses.** Douze n'ont jamais signé (nonce 0) : rien ne prouve
+- **Preuve de contrôle des 13 adresses.** Onze n'ont jamais signé (nonce 0) : rien ne prouve
   que le projet détient leurs clés. Une signature de message par adresse
   (`personal_sign` d'une phrase datée) règle la question en une heure, sans déplacer un wei.
-- **Le sort réel du jeton SPL Solana.** Soit la preuve publique du retrait de circulation,
-  soit la correction du livre blanc — et dans les deux cas, l'explication des **4,00 %**
-  détenus hors du portefeuille projet, plus la révocation de `mintAuthority` et
-  `freezeAuthority` si le jeton doit être considéré comme clos.
+- **Les adresses du nouveau jeton SPL et du contrat BEP-20, et les portefeuilles du projet sur
+  chaque réseau.** L'adresse du nouveau jeton SPL sur Solana (`a-completer` — *adresse du jeton
+  à publier*, § 8) et celle du contrat sur BNB Smart Chain (`a-completer` — *adresse du contrat
+  à publier*, § 8), la répartition des 700 000 000 BOSA prévus sur chacun de ces réseaux, la
+  liste des portefeuilles du projet sur Solana et sur BNB Smart Chain — et, pour le jeton SPL de
+  2022, à remplacer : l'explication des **4,00 %** détenus hors du portefeuille projet et, si
+  le contrôle de l'autorité était un jour acquis, la révocation de `mintAuthority` et
+  `freezeAuthority`.
 - **Un second point d'accès RPC indépendant**, sur une autre machine, avec un nœud
   d'archive et le WebSocket : sans état historique au-delà de 36 heures ni redondance,
   l'intégration comptable d'une place d'échange n'a pas de filet. Le script existe déjà
@@ -940,22 +1041,22 @@ publiquement vérifiables.
 | Item | Value |
 |---|---|
 | Name / Symbol / Decimals | **Coinbosa / BOSA / 18** |
-| Total supply | **700,000,000 BOSA** — fixed at genesis |
+| Supply on Coinbosa Chain | **700,000,000 BOSA** — native supply, fixed at genesis; the total supply of BOSA is the sum of its three networks (§ 8) |
 | Inflation | **none** — no block reward, the consensus engine mints nothing |
 | Burn | **none** — base fee is 0 |
-| Supply conservation | verified to the wei: 699,998,999.999979 (13 addresses) + 1,000 (governor) + 0.000021 (system contract `0x…1000`) = **700,000,000.000000** |
-| **Circulating supply (held outside the 15 genesis accounts)** | **100 BOSA (0.0000143%)** — `0x45010bd571E2AfC94303D05FDCB542a0C7B06468`, since block 502,125 (2026-09-05). Declared by the publisher as the bite-fast.com deposit address; not verifiable on-chain. No market, no exchange listing. |
+| Supply conservation | verified to the wei on 2026-12-13 (block 2,217,432), 17 accounts: 699,998,889.999937 (13 addresses) + 1,000 (governor) + 100 (exchange deposit address) + 10 (team test address) + 0.000063 (system contract `0x…1000`) = **700,000,000.000000** |
+| **Held outside the 15 genesis accounts** | **110 BOSA (0.0000157%)** — 100 BOSA on `0x45010bd571E2AfC94303D05FDCB542a0C7B06468` since block 502,125 (2026-09-05), declared by the publisher as the bite-fast.com deposit address; 10 BOSA on `0x1b778947e58bc1bedfaf58e80608543628db7fd1` since block 1,880,374 (2026-11-24), a team test transfer declared as such by the publisher. Neither declaration is verifiable on-chain. No market, no exchange listing. |
 | **Unlocked supply (no contractual lock, no escrow, no timelock)** | **700,000,000 BOSA (100%)** |
 | Vesting schedule | **none exists** |
 
-### Supply distribution — 13 addresses, measured balances
+### Supply distribution — 13 addresses, measured balances (2026-12-13, block 2,217,432)
 
 | # | Bucket | Address | BOSA | Share | Nonce |
 |---|---|---|---|---|---|
-| 1 | Development | `0xCa6f08e549290BbF161fF45c475fd3f7A6e65f04` | 140,000,000 | 20.00% | 0 |
+| 1 | Development | `0xCa6f08e549290BbF161fF45c475fd3f7A6e65f04` | **139,999,989.999979** | 20.00% | **1** |
 | 2 | Technical | `0xf4cEbe2d34A9a996cAD0c02345d6c3fB69B0E6C1` | 70,000,000 | 10.00% | 0 |
 | 3 | Research | `0xb3B91c44f7D48e814aC37c3ED3C691eEDd728b1b` | 70,000,000 | 10.00% | 0 |
-| 4 | Team | `0x41Ab22491Ba87eda15927286D744ebdaAE5B2FC9` | **69,998,999.999979** | 10.00% | **1** |
+| 4 | Team | `0x41Ab22491Ba87eda15927286D744ebdaAE5B2FC9` | **69,998,899.999958** | 9.9998% | **2** |
 | 5 | Card financial fund | `0x59dcf9E2A5C17D6C32dC00feCdd8419954494E3f` | 70,000,000 | 10.00% | 0 |
 | 6 | Liquidity fund | `0xF85C43a06032F557323545dC3353f31dF1fBDD65` | 70,000,000 | 10.00% | 0 |
 | 7 | AI research | `0x7a8E70400Af9b66E22cefF574Dba9B293f3Ca6b5` | 70,000,000 | 10.00% | 0 |
@@ -966,6 +1067,10 @@ publiquement vérifiables.
 | 12 | Audit | `0x223C546d25032E209556e9607041F0A1EFe4674D` | 14,000,000 | 2.00% | 0 |
 | 13 | Events / training | `0xd53de8724Fef3Dc24bF12a34adEf68c3Cd30c07E` | 14,000,000 | 2.00% | 0 |
 | — | Governor | `0x1EEf3830833d83AcD3152A511853fd04a0b4082A` | 1,000 | 0.0001% | 0 |
+| — | Exchange deposit address (Bite Fast) | `0x45010bd571E2AfC94303D05FDCB542a0C7B06468` | 100 | 0.0000143% | 0 |
+| — | Team test address | `0x1b778947e58bc1bedfaf58e80608543628db7fd1` | 10 | 0.0000014% | 0 |
+| — | System contract `0x…1000` (fees) | `0x0000000000000000000000000000000000001000` | 0.000063 | ~0% | — |
+| | **Total (17 accounts)** | | **700,000,000.000000** | **100%** | |
 
 **Custody disclosure.** All thirteen addresses return **0 bytes** from `eth_getCode`: they are
 **plain externally-owned accounts, not multisig vaults**. The project's own genesis procedure
@@ -973,7 +1078,7 @@ derives **all thirteen addresses and the governor from a single hardware-wallet 
 (`m/44'/60'/0'/0/i`). **Thirteen addresses therefore do not mean thirteen custodians: one
 recovery phrase opens the entire 700,000,000 BOSA supply and the consensus governance key.**
 
-Twelve of the thirteen have **never signed a transaction** (nonce 0), so on-chain evidence of
+Eleven of the thirteen have **never signed a transaction** (nonce 0), so on-chain evidence of
 key control does not exist for them.
 
 ### Consensus — stated plainly
@@ -1069,9 +1174,37 @@ BNB Chain bytecode written into block 0 with **no source in the Coinbosa reposit
 have been verified byte-identical to the upstream bytecode, and they cannot be replaced: their
 bytecode fixes the genesis state root, hence the chain's identity.
 
-### Legacy Solana token — outside the project's control
+### BOSA on three networks
 
-`TOKENOMICS.md` used to state the 500,000,000 legacy SPL tokens were held **in full** by the
+**Model decided by the publisher on 2026-12-13, completed on 2026-12-14.** BOSA is one asset
+across three networks: the native coin of Coinbosa Chain (the project's reference chain), it will
+also be available on Solana (a new SPL token, to be created) and on BNB Smart Chain (a BEP-20
+token, to be deployed). Users choose the network for
+deposits and withdrawals; the exchanges that list BOSA will offer all three networks, starting
+with Bite Fast. The supply is published network by network, and **the total supply is the sum
+of the three networks**:
+
+| Network | Published supply | Cap guaranteed by the project | Breakdown |
+|---|---|---|---|
+| Coinbosa Chain | **700,000,000 BOSA** — native supply, fixed at genesis | **yes** | 13 allocations |
+| Solana — new SPL token, to be created | **700,000,000 BOSA planned** — `a-completer`: *token address to be published* when it is created | to be stated at deployment | published at deployment |
+| BNB Smart Chain | **700,000,000 BOSA planned** — `a-completer`: *contract address to be published* at deployment | to be stated at deployment | published at deployment |
+| **Total supply** | **sum of the three networks** | | |
+
+700,000,000 BOSA is the native supply of Coinbosa Chain, not the total supply. Circulating
+supply = sum over each network of (network supply − project wallets − locked allocations), not
+computed until the project's wallets on each network, the new SPL token address and the BEP-20
+contract address are published. To date, no bridge and no automatic conversion connects the
+networks.
+
+**The 2022 SPL token, to be replaced.** Publisher's decision of 2026-12-14: the SPL token created
+in 2022, mint `8UyvxCoVXoVaftWzp7j9yo2sGL2HnHTFDV4capenyFaf`, is no longer BOSA's reference token
+on Solana; it will be replaced by the new SPL token, whose address will be published when it is
+created. On-chain reading of 2026-12-13: **499,999,940.39** units (about 500,000,000 issued, a
+small part burned). **Its issuance authority is not held by the project: the project cannot
+guarantee any cap for this token.**
+
+History (2022 SPL token, to be replaced). `TOKENOMICS.md` used to state the 500,000,000 legacy SPL tokens were held **in full** by the
 project and **would be removed from circulation, publicly and verifiably**. Measured on Solana
 mainnet, mint `8UyvxCoVXoVaftWzp7j9yo2sGL2HnHTFDV4capenyFaf`:
 
@@ -1088,9 +1221,9 @@ mainnet, mint `8UyvxCoVXoVaftWzp7j9yo2sGL2HnHTFDV4capenyFaf`:
 be minted on Solana. The publisher confirmed in writing on 2026-09-10 that it has neither
 access to nor ownership of `3zADMByrBhWTnQETN2gv5Gt7jhQKyyprjLCLVVnv2Pkq`, the wallet holding
 both authorities: the project cannot revoke them, cannot guarantee that token's supply, and
-cannot retire from circulation what it does not hold.** The two tokens are independent:
-nothing is migrated, no part of the 700,000,000 BOSA is backed by the Solana token, and
-nothing that happens on Solana can create or destroy a single BOSA. Not verified: the identity
+cannot retire from circulation what it does not hold.** Nothing that happens on Solana can
+create or destroy a single native BOSA. The earlier conclusion — two independent tokens, the
+SPL token treated as a historical artefact — is superseded by the model above. Not verified: the identity
 of the holders of the remaining 4.00%
 (public Solana RPC rate-limited `getTokenLargestAccounts`), and the claim that a legacy BNB
 Chain token "no longer exists" (no contract address published for it).
@@ -1104,8 +1237,8 @@ Chain token "no longer exists" (no contract address published for it).
 3. **Multisig custody** — 700,000,000 BOSA sit on 13 plain keys derived from one secret, which
    also derives the consensus governor.
 
-Secondary, but an exchange will ask: **proof of control** (signed messages from the 12
-never-used addresses), **the real status of the Solana SPL token**, and **a second,
+Secondary, but an exchange will ask: **proof of control** (signed messages from the 11
+never-used addresses), **the address of the new SPL token on Solana, the BEP-20 contract address on BNB Smart Chain and the project's wallets on each network**, and **a second,
 independent, archive-capable RPC endpoint**.
 
 ---
