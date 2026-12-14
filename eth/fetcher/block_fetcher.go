@@ -35,11 +35,10 @@ import (
 )
 
 const (
-	lightTimeout        = time.Millisecond       // Time allowance before an announced header is explicitly requested
-	arriveTimeout       = 200 * time.Millisecond // Time allowance before an announced block/transaction is explicitly requested
-	gatherSlack         = 50 * time.Millisecond  // Interval used to collate almost-expired announces with fetches
-	fetchTimeout        = 5 * time.Second        // Maximum allotted time to return an explicitly requested block/transaction
-	reQueueBlockTimeout = 200 * time.Millisecond // Time allowance before blocks are requeued for import
+	lightTimeout  = time.Millisecond       // Time allowance before an announced header is explicitly requested
+	arriveTimeout = 200 * time.Millisecond // Time allowance before an announced block/transaction is explicitly requested
+	gatherSlack   = 50 * time.Millisecond  // Interval used to collate almost-expired announces with fetches
+	fetchTimeout  = 5 * time.Second        // Maximum allotted time to return an explicitly requested block/transaction
 
 )
 
@@ -187,8 +186,6 @@ type BlockFetcher struct {
 	done chan common.Hash
 	quit chan struct{}
 
-	requeue chan *blockOrHeaderInject
-
 	// Announce states
 	announces  map[string]int                   // Per peer blockAnnounce counts to prevent memory exhaustion
 	announced  map[common.Hash][]*blockAnnounce // Announced blocks, scheduled for fetching
@@ -231,7 +228,6 @@ func NewBlockFetcher(getBlock blockRetrievalFn, verifyHeader headerVerifierFn, b
 		quickBlockFetchingCh: make(chan *BlockFetchingEntry),
 		done:                 make(chan common.Hash),
 		quit:                 make(chan struct{}),
-		requeue:              make(chan *blockOrHeaderInject),
 		announces:            make(map[string]int),
 		announced:            make(map[common.Hash][]*blockAnnounce),
 		fetching:             make(map[common.Hash]*blockAnnounce),
@@ -471,21 +467,6 @@ func (f *BlockFetcher) loop() {
 			if len(f.announced) == 1 {
 				f.rescheduleFetch(fetchTimer)
 			}
-
-		case op := <-f.requeue:
-			// Re-queue blocks that have not been written due to fork block competition
-			number := int64(0)
-			hash := ""
-			if op.header != nil {
-				number = op.header.Number.Int64()
-				hash = op.header.Hash().String()
-			} else if op.block != nil {
-				number = op.block.Number().Int64()
-				hash = op.block.Hash().String()
-			}
-
-			log.Info("Re-queue blocks", "number", number, "hash", hash)
-			f.enqueue(op.origin, op.header, op.block)
 
 		case op := <-f.inject:
 			// A direct block insertion was requested, try and fill any pending gaps
@@ -924,27 +905,21 @@ func (f *BlockFetcher) importBlocks(op *blockOrHeaderInject) {
 	// Run the import on a new thread
 	log.Debug("Importing propagated block", "peer", peer, "number", block.Number(), "hash", hash)
 	go func() {
-		// If the parent's unknown, abort insertion
-		parent := f.getBlock(block.ParentHash())
-		if parent == nil {
-			log.Debug("Unknown parent of propagated block", "peer", peer, "number", block.Number(), "hash", hash, "parent", block.ParentHash())
-			// forget block first, then re-queue
-			f.done <- hash
-			time.Sleep(reQueueBlockTimeout)
-			f.requeue <- op
-			return
-		}
-
-		if block.Header().EmptyWithdrawalsHash() {
-			block = block.WithWithdrawals(make([]*types.Withdrawal, 0))
-		}
-
 		defer func() {
 			select {
 			case f.done <- hash:
 			case <-f.quit:
 			}
 		}()
+		// If the parent is unknown, let chain sync fetch the missing blocks.
+		if f.getBlock(block.ParentHash()) == nil {
+			log.Debug("Unknown parent of propagated block", "peer", peer, "number", block.Number(), "hash", hash, "parent", block.ParentHash())
+			return
+		}
+		if block.Header().EmptyWithdrawalsHash() {
+			block = block.WithWithdrawals(make([]*types.Withdrawal, 0))
+		}
+
 		// Quickly validate the header and propagate the block if it passes
 		switch err := f.verifyHeader(block.Header()); err {
 		case nil:

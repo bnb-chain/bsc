@@ -81,7 +81,12 @@ func (t *rlpxTransport) ReadMsg() (Msg, error) {
 }
 
 func (t *rlpxTransport) WriteMsg(msg Msg) error {
-	t.wmu.Lock()
+	if msg.writeDeadline.IsZero() {
+		t.wmu.Lock()
+	} else if !t.wmu.TryLock() {
+		// A base-protocol write can hold the transport lock without a protocol write slot.
+		return errWriteSkipped
+	}
 	defer t.wmu.Unlock()
 
 	// Copy message data to write buffer.
@@ -90,8 +95,20 @@ func (t *rlpxTransport) WriteMsg(msg Msg) error {
 		return err
 	}
 
-	// Write the message.
-	t.conn.SetWriteDeadline(time.Now().Add(frameWriteTimeout))
+	// Once a frame has started, a write error must close the connection.
+	now := time.Now()
+	deadline := now.Add(frameWriteTimeout)
+	if !msg.writeDeadline.IsZero() {
+		if !now.Before(msg.writeDeadline) {
+			return errWriteSkipped
+		}
+		if msg.writeDeadline.Before(deadline) {
+			deadline = msg.writeDeadline
+		}
+	}
+	if err := t.conn.SetWriteDeadline(deadline); err != nil {
+		return err
+	}
 	size, err := t.conn.Write(msg.Code, t.wbuf.Bytes())
 	if err != nil {
 		return err

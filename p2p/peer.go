@@ -567,6 +567,9 @@ type protoRW struct {
 	w      MsgWriter
 }
 
+// errWriteSkipped means that no frame was written and the peer can keep using its connection.
+var errWriteSkipped = errors.New("optional message write skipped")
+
 func (rw *protoRW) WriteMsg(msg Msg) (err error) {
 	if msg.Code >= rw.Length {
 		return newPeerError(errInvalidMsgCode, "not handled")
@@ -576,14 +579,34 @@ func (rw *protoRW) WriteMsg(msg Msg) (err error) {
 
 	msg.Code += rw.offset
 
+	var expired <-chan time.Time
+	if !msg.writeDeadline.IsZero() {
+		remaining := time.Until(msg.writeDeadline)
+		if remaining <= 0 {
+			return errWriteSkipped
+		}
+		timer := time.NewTimer(remaining)
+		defer timer.Stop()
+		expired = timer.C
+	}
 	select {
 	case <-rw.wstart:
-		err = rw.w.WriteMsg(msg)
-		// Report write status back to Peer.run. It will initiate
-		// shutdown if the error is non-nil and unblock the next write
-		// otherwise. The calling protocol code should exit for errors
-		// as well but we don't want to rely on that.
-		rw.werr <- err
+		if !msg.writeDeadline.IsZero() && !time.Now().Before(msg.writeDeadline) {
+			err = errWriteSkipped
+		} else {
+			err = rw.w.WriteMsg(msg)
+		}
+		// Return the write slot without disconnecting when no frame was started.
+		result := err
+		if errors.Is(err, errWriteSkipped) {
+			result = nil
+		}
+		select {
+		case rw.werr <- result:
+		case <-rw.closed:
+		}
+	case <-expired:
+		err = errWriteSkipped
 	case <-rw.closed:
 		err = ErrShuttingDown
 	}

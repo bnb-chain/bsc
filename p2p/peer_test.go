@@ -360,3 +360,46 @@ func TestMatchProtocols(t *testing.T) {
 		}
 	}
 }
+
+type recordingMsgWriter struct {
+	message Msg
+}
+
+func (w *recordingMsgWriter) WriteMsg(msg Msg) error {
+	w.message = msg
+	return msg.Discard()
+}
+
+func TestOptionalWriteDeadline(t *testing.T) {
+	writer := new(recordingMsgWriter)
+	start := make(chan struct{}, 1)
+	result := make(chan error, 1)
+	rw := &protoRW{
+		Protocol: Protocol{Length: 1},
+		closed:   make(chan struct{}),
+		wstart:   start,
+		werr:     result,
+		w:        writer,
+	}
+
+	done := make(chan error, 1)
+	go func() {
+		done <- SendWithDeadline(rw, 0, []uint{1}, time.Now().Add(20*time.Millisecond))
+	}()
+	select {
+	case err := <-done:
+		if !errors.Is(err, errWriteSkipped) {
+			t.Fatalf("optional write error = %v, want %v", err, errWriteSkipped)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("optional write waited for the unavailable write slot")
+	}
+
+	start <- struct{}{}
+	if err := Send(rw, 0, []uint{2}); err != nil {
+		t.Fatalf("ordinary write failed: %v", err)
+	}
+	if err := <-result; err != nil || !writer.message.writeDeadline.IsZero() {
+		t.Fatalf("ordinary write result = %v, deadline = %v", err, writer.message.writeDeadline)
+	}
+}

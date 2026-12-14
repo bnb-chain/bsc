@@ -24,6 +24,7 @@ import (
 	"math"
 
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/consensus"
 	"github.com/ethereum/go-ethereum/core"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/crypto"
@@ -389,45 +390,103 @@ func handleNewBlockhashes(backend Backend, msg Decoder, peer *Peer) error {
 }
 
 func handleNewBlock(backend Backend, msg Decoder, peer *Peer) error {
-	// Retrieve and decode the propagated block
-	ann := new(NewBlockPacket)
-	if err := msg.Decode(ann); err != nil {
+	var wire newBlockPacketRLP
+	if err := msg.Decode(&wire); err != nil {
 		return fmt.Errorf("%w: message %v: %v", errDecode, msg, err)
 	}
-
-	// Now that we have our packet, perform operations using the interface methods
-	if err := ann.sanityCheck(); err != nil {
+	header := wire.Block.Header
+	if err := header.SanityCheck(); err != nil {
 		return err
 	}
+	if bits := wire.TD.BitLen(); bits > 100 {
+		return fmt.Errorf("too large block TD: bitlen %d", bits)
+	}
+	if header.Number == nil || header.Difficulty == nil {
+		return errors.New("propagated block missing number or difficulty")
+	}
 
-	if hash := types.CalcUncleHash(ann.Block.Uncles()); hash != ann.Block.UncleHash() {
-		log.Warn("Propagated block has invalid uncles", "have", hash, "exp", ann.Block.UncleHash())
-		return nil // TODO(karalabe): return error eventually, but wait a few releases
-	}
-	if hash := types.DeriveSha(ann.Block.Transactions(), trie.NewStackTrie(nil)); hash != ann.Block.TxHash() {
-		log.Warn("Propagated block has invalid body", "have", hash, "exp", ann.Block.TxHash())
-		return nil // TODO(karalabe): return error eventually, but wait a few releases
-	}
-	if peer.isAmsterdamBlock(ann.Block) {
-		if len(ann.BlockAccessList) == 0 {
-			// Leave the block eligible for a later broadcast with its BAL.
-			return nil
+	// Verify the Parlia seal before materializing the body. A missing parent
+	// is a sync hint; the full body can be retrieved after syncing the parent.
+	chain := backend.Chain()
+	var headerOnly bool
+	if engine, ok := chain.Engine().(consensus.PoSA); ok {
+		if header.Number.Sign() == 0 {
+			return nil // The local genesis block does not need propagation.
 		}
-		block, err := ann.Block.WithAccessListRLP(ann.BlockAccessList)
+		if err := engine.VerifyHeader(chain, header); err != nil {
+			switch {
+			case errors.Is(err, consensus.ErrUnknownAncestor):
+				headerOnly = true
+			case errors.Is(err, consensus.ErrFutureBlock):
+				return nil
+			default:
+				return err
+			}
+		}
+	}
+
+	uncleHash := crypto.Keccak256Hash(wire.Block.Uncles.Bytes())
+	if uncleHash != header.UncleHash {
+		log.Warn("Propagated block has invalid uncles", "have", uncleHash, "exp", header.UncleHash)
+		return nil
+	}
+	txs := newDerivableRawList(&wire.Block.Transactions, writeTxForHash)
+	if hash := types.DeriveSha(txs, trie.NewStackTrie(nil)); hash != header.TxHash {
+		log.Warn("Propagated block has invalid body", "have", hash, "exp", header.TxHash)
+		return nil
+	}
+
+	block := types.NewBlockWithHeader(header)
+	if headerOnly {
+		return backend.Handle(peer, &NewBlockPacket{Block: block, TD: wire.TD, HeaderOnly: true})
+	}
+	transactions, err := wire.Block.Transactions.Items()
+	if err != nil {
+		return err
+	}
+	uncles, err := wire.Block.Uncles.Items()
+	if err != nil {
+		return err
+	}
+	body := types.Body{Transactions: transactions, Uncles: uncles}
+	if wire.Block.Withdrawals != nil {
+		body.Withdrawals, err = wire.Block.Withdrawals.Items()
 		if err != nil {
 			return err
 		}
-		ann.Block = block
-	} else if len(ann.BlockAccessList) != 0 {
+	}
+	block = block.WithBody(body)
+
+	// TODO(BEP-732): Apply negotiated BAL rules to EVN and relay peers. Keep the
+	// block hash eligible for a later complete broadcast or retrieval.
+	if peer.isAmsterdamBlock(block) {
+		if len(wire.BlockAccessList) == 0 {
+			return nil
+		}
+		block, err = block.WithAccessListRLP(wire.BlockAccessList)
+		if err != nil {
+			return err
+		}
+	} else if len(wire.BlockAccessList) != 0 {
 		return errors.New("block access list before Amsterdam")
 	}
-	ann.Block.ReceivedAt = msg.Time()
-	ann.Block.ReceivedFrom = peer
+	var sidecars types.BlobSidecars
+	if wire.Sidecars.Len() != 0 {
+		sidecars, err = wire.Sidecars.Items()
+		if err != nil {
+			return err
+		}
+		for _, sidecar := range sidecars {
+			if err := sidecar.SanityCheck(header.Number, block.Hash()); err != nil {
+				return err
+			}
+		}
+	}
 
-	// Mark the peer as owning the block
-	peer.markBlock(ann.Block.Hash())
-
-	return backend.Handle(peer, ann)
+	block.ReceivedAt = msg.Time()
+	block.ReceivedFrom = peer
+	peer.markBlock(block.Hash())
+	return backend.Handle(peer, &NewBlockPacket{Block: block, TD: wire.TD, Sidecars: sidecars, BlockAccessList: wire.BlockAccessList})
 }
 
 func handleBlockHeaders(backend Backend, msg Decoder, peer *Peer) error {

@@ -1367,3 +1367,40 @@ func TestBSCBlockPropagation(t *testing.T) {
 		})
 	}
 }
+
+func TestNewBlockPacketDeferredDecoding(t *testing.T) {
+	tx := types.NewTx(&types.LegacyTx{Nonce: 1, Gas: params.TxGas})
+	header := &types.Header{
+		Number:          big.NewInt(2),
+		Difficulty:      big.NewInt(1),
+		UncleHash:       types.EmptyUncleHash,
+		WithdrawalsHash: &types.EmptyWithdrawalsHash,
+		TxHash:          types.DeriveSha(types.Transactions{tx}, trie.NewStackTrie(nil)),
+	}
+	body := types.Body{
+		Transactions: []*types.Transaction{tx},
+		Withdrawals:  make([]*types.Withdrawal, 0),
+	}
+	block := types.NewBlockWithHeader(header).WithBody(body)
+	packet := &NewBlockPacket{Block: block, TD: big.NewInt(2)}
+
+	size, payload, err := rlp.EncodeToReader(packet)
+	if err != nil {
+		t.Fatal(err)
+	}
+	msg := p2p.Msg{Code: NewBlockMsg, Size: uint32(size), Payload: payload}
+	var wire newBlockPacketRLP
+	if err := msg.Decode(&wire); err != nil {
+		t.Fatal(err)
+	}
+	if wire.Block.Header.Hash() != block.Hash() || wire.Block.Transactions.Len() != 1 {
+		t.Fatal("deferred packet lost its header or transactions")
+	}
+	rawTxs := newDerivableRawList(&wire.Block.Transactions, writeTxForHash)
+	if hash := types.DeriveSha(rawTxs, trie.NewStackTrie(nil)); hash != header.TxHash {
+		t.Fatalf("encoded transactions root = %s, want %s", hash, header.TxHash)
+	}
+	if wire.Block.Withdrawals == nil || wire.Block.Withdrawals.Len() != 0 {
+		t.Fatal("deferred packet lost the explicit empty withdrawals list")
+	}
+}
