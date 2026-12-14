@@ -1483,7 +1483,16 @@ func (api *BlockChainAPI) GetDiffAccountsWithScope(ctx context.Context, blockNr 
 		return nil, fmt.Errorf("block not found for block number %d", blockNr)
 	}
 
-	needReplay, err := api.needToReplay(ctx, block, accounts)
+	uniqueAccounts := make([]common.Address, 0, len(accounts))
+	seen := make(map[common.Address]bool, len(accounts))
+	for _, account := range accounts {
+		if !seen[account] {
+			seen[account] = true
+			uniqueAccounts = append(uniqueAccounts, account)
+		}
+	}
+
+	needReplay, err := api.needToReplay(ctx, block, uniqueAccounts)
 	if err != nil {
 		return nil, err
 	}
@@ -1495,7 +1504,7 @@ func (api *BlockChainAPI) GetDiffAccountsWithScope(ctx context.Context, blockNr 
 		}, nil
 	}
 
-	result, _, err := api.replay(ctx, block, accounts)
+	result, _, err := api.replay(ctx, block, uniqueAccounts)
 	return result, err
 }
 
@@ -2235,7 +2244,7 @@ func (api *TransactionAPI) GetTransactionDataAndReceipt(ctx context.Context, has
 		"hash":             rpcTransaction.Hash.String(),
 		"input":            rpcTransaction.Input.String(),
 		"nonce":            rpcTransaction.Nonce.String(),
-		"to":               rpcTransaction.To.String(),
+		"to":               (*common.AddressEIP55)(rpcTransaction.To),
 		"transactionIndex": rpcTransaction.TransactionIndex.String(),
 		"value":            rpcTransaction.Value.String(),
 		"v":                rpcTransaction.V.String(),
