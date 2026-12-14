@@ -1483,15 +1483,13 @@ func (api *BlockChainAPI) GetDiffAccountsWithScope(ctx context.Context, blockNr 
 		return nil, fmt.Errorf("block not found for block number %d", blockNr)
 	}
 
-	// Scope is a set of addresses, and replay computes each balance delta once.
 	uniqueAccounts := make([]common.Address, 0, len(accounts))
-	seen := make(map[common.Address]struct{}, len(accounts))
+	seen := make(map[common.Address]bool, len(accounts))
 	for _, account := range accounts {
-		if _, exists := seen[account]; exists {
-			continue
+		if !seen[account] {
+			seen[account] = true
+			uniqueAccounts = append(uniqueAccounts, account)
 		}
-		seen[account] = struct{}{}
-		uniqueAccounts = append(uniqueAccounts, account)
 	}
 
 	needReplay, err := api.needToReplay(ctx, block, uniqueAccounts)
