@@ -2246,22 +2246,18 @@ func (api *TransactionAPI) GetTransactionDataAndReceipt(ctx context.Context, has
 		"hash":             rpcTransaction.Hash.String(),
 		"input":            rpcTransaction.Input.String(),
 		"nonce":            rpcTransaction.Nonce.String(),
-		"to":               nil,
+		"to":               (*common.AddressEIP55)(rpcTransaction.To),
 		"transactionIndex": rpcTransaction.TransactionIndex.String(),
 		"value":            rpcTransaction.Value.String(),
 		"v":                rpcTransaction.V.String(),
 		"r":                rpcTransaction.R.String(),
 		"s":                rpcTransaction.S.String(),
 	}
-	if rpcTransaction.To != nil {
-		txData["to"] = rpcTransaction.To.String()
-	}
 
-	result := map[string]interface{}{
+	return map[string]interface{}{
 		"txData":  txData,
 		"receipt": fields,
-	}
-	return result, nil
+	}, nil
 }
 
 // GetTransactionReceipt returns the transaction receipt for the given transaction hash.
