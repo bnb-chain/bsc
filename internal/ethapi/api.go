@@ -1832,7 +1832,7 @@ func (api *BlockChainAPI) Config(ctx context.Context) (*configResponse, error) {
 		t = api.b.CurrentHeader().Time
 	)
 	resp := configResponse{
-		Next:    assemble(c, c.Timestamp(c.NextFork(t))),
+		Next:    assemble(c, c.Timestamp(c.LatestFork(t)+1)),
 		Current: assemble(c, c.Timestamp(c.LatestFork(t))),
 		Last:    assemble(c, c.Timestamp(c.LatestFork(^uint64(0)))),
 	}
