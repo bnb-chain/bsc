@@ -1483,7 +1483,18 @@ func (api *BlockChainAPI) GetDiffAccountsWithScope(ctx context.Context, blockNr 
 		return nil, fmt.Errorf("block not found for block number %d", blockNr)
 	}
 
-	needReplay, err := api.needToReplay(ctx, block, accounts)
+	// Scope is a set of addresses, and replay computes each balance delta once.
+	uniqueAccounts := make([]common.Address, 0, len(accounts))
+	seen := make(map[common.Address]struct{}, len(accounts))
+	for _, account := range accounts {
+		if _, exists := seen[account]; exists {
+			continue
+		}
+		seen[account] = struct{}{}
+		uniqueAccounts = append(uniqueAccounts, account)
+	}
+
+	needReplay, err := api.needToReplay(ctx, block, uniqueAccounts)
 	if err != nil {
 		return nil, err
 	}
@@ -1495,7 +1506,7 @@ func (api *BlockChainAPI) GetDiffAccountsWithScope(ctx context.Context, blockNr 
 		}, nil
 	}
 
-	result, _, err := api.replay(ctx, block, accounts)
+	result, _, err := api.replay(ctx, block, uniqueAccounts)
 	return result, err
 }
 
@@ -2226,6 +2237,11 @@ func (api *TransactionAPI) GetTransactionDataAndReceipt(ctx context.Context, has
 
 	// TODO use nil basefee before landon fork is enabled
 	rpcTransaction := newRPCTransaction(tx, blockHash, blockNumber, header.Time, index, nil, api.b.ChainConfig())
+	// Contract creation has no recipient and is encoded as JSON null.
+	var to interface{}
+	if rpcTransaction.To != nil {
+		to = rpcTransaction.To.String()
+	}
 	txData := map[string]interface{}{
 		"blockHash":        rpcTransaction.BlockHash.String(),
 		"blockNumber":      rpcTransaction.BlockNumber.String(),
@@ -2235,7 +2251,7 @@ func (api *TransactionAPI) GetTransactionDataAndReceipt(ctx context.Context, has
 		"hash":             rpcTransaction.Hash.String(),
 		"input":            rpcTransaction.Input.String(),
 		"nonce":            rpcTransaction.Nonce.String(),
-		"to":               rpcTransaction.To.String(),
+		"to":               to,
 		"transactionIndex": rpcTransaction.TransactionIndex.String(),
 		"value":            rpcTransaction.Value.String(),
 		"v":                rpcTransaction.V.String(),
