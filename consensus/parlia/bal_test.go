@@ -229,8 +229,15 @@ func TestParliaSystemTransactionBAL(t *testing.T) {
 
 	t.Run("unimported-parent", func(t *testing.T) {
 		ctx := context.Background()
-		// N carries the checked BAL and its block is still outside the chain.
-		unimported := types.NewBlock(header, &body, res.Receipts, trie.NewStackTrie(nil)).WithAccessList(list)
+		// Populate the fields preceding the BAL hash so N's header survives an RLP round trip.
+		h := types.CopyHeader(header)
+		h.ParentBeaconRoot = new(common.Hash)
+		h.RequestsHash = &types.EmptyRequestsHash
+		slot := h.Number.Uint64()
+		h.SlotNumber = &slot
+		parentBody := body
+		parentBody.Withdrawals = types.Withdrawals{}
+		unimported := types.NewBlock(h, &parentBody, res.Receipts, trie.NewStackTrie(nil)).WithAccessList(list)
 		require.Nil(t, chain.GetBlock(unimported.Hash(), unimported.NumberU64()))
 		engine.recentSnaps.Add(unimported.Hash(), newSnapshot(config.Parlia, engine.signatures, unimported.NumberU64(), unimported.Hash(), []common.Address{testAddr}, nil, nil))
 		overlay, err := chain.StateFromBAL(parent, unimported.Header(), unimported.AccessList())
