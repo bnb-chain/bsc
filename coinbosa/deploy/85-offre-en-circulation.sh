@@ -63,7 +63,8 @@ echo "==> Préalables"
 command -v python3 >/dev/null || ko "python3 absent"
 ok "python3 présent"
 
-install -d -o caddy -g caddy "$RACINE"
+# root : seul coinbosa-offre (root) écrit ici ; Caddy ne fait que lire ces chiffres.
+install -d -o root -g root -m 0755 "$RACINE"
 
 cat > "$OUTIL" <<'OUTIL_FIN'
 #!/usr/bin/env python3
@@ -220,7 +221,7 @@ ok "minuteur actif (toutes les 10 min)"
 echo
 echo "==> Premier calcul"
 "$OUTIL" || ko "le calcul a échoué — voir : journalctl -t coinbosa-offre -n 20"
-chown -R caddy:caddy "$RACINE"
+chown -R root:root "$RACINE"
 for f in circulating-supply circulating-supply.txt total-supply total-supply.txt supply.json; do
   [ -s "$RACINE/$f" ] || ko "$f vide ou absent"
   printf '    %-22s %s\n' "$f" "$(head -c 80 "$RACINE/$f" | tr '\n' ' ')"

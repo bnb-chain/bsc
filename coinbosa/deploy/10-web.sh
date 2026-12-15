@@ -38,9 +38,10 @@ else
 fi
 
 echo "==> Arborescence web"
-install -d -o caddy -g caddy /var/www/coinbosa/site
-install -d -o caddy -g caddy /var/www/coinbosa/explorer
-install -d -o caddy -g caddy /var/www/coinbosa/whitepaper
+# Le site appartient à root : Caddy le LIT seulement (voir publish-static.sh).
+install -d -o root -g root -m 0755 /var/www/coinbosa/site
+install -d -o root -g root -m 0755 /var/www/coinbosa/explorer
+install -d -o root -g root -m 0755 /var/www/coinbosa/whitepaper
 
 # Journal d'accès : indispensable pour la forensique ET comme source de la prison
 # fail2ban HTTP (21-fail2ban-web.sh). Sans journal, aucun bannissement possible.
@@ -51,7 +52,7 @@ for d in site explorer whitepaper; do
   if [ ! -f "/var/www/coinbosa/$d/index.html" ]; then
     printf '<!doctype html><meta charset=utf-8><title>Coinbosa</title><p>Coinbosa — déploiement en cours.</p>\n' \
       > "/var/www/coinbosa/$d/index.html"
-    chown caddy:caddy "/var/www/coinbosa/$d/index.html"
+    chmod 0644 "/var/www/coinbosa/$d/index.html"
   fi
 done
 
