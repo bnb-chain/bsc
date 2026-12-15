@@ -273,6 +273,7 @@ type newWorkReq struct {
 	interruptCh chan int32
 	timestamp   int64
 	parent      *parentContext
+	submitted   chan bool // Parallel builds report whether the local block or a builder bid reached the sealing queue.
 }
 
 // newPayloadResult is the result of payload generation.
@@ -510,33 +511,50 @@ func (w *worker) close() {
 
 // newWorkLoop is a standalone goroutine to submit new sealing work upon received events.
 func (w *worker) newWorkLoop(recommit time.Duration) {
-	// TODO(BEP-732): At handover or during BidBlock verification, build ahead on a
-	// single pending parent extending the head. Wait for import if its BAL is unusable.
 	defer w.wg.Done()
 	var (
 		interruptCh chan int32
 		minRecommit = recommit // minimal resubmit interval specified by user.
 		timestamp   int64      // timestamp for each round of sealing.
+		imports     chan core.BlockImportStartedEvent
+		earlyParent *types.Header
+		submitted   chan bool
+		headSeen    bool
 	)
+	engine, _ := w.engine.(*parlia.Parlia)
+	if w.config.BALParallelBuild && engine != nil {
+		imports = make(chan core.BlockImportStartedEvent, 1)
+		sub := w.chain.SubscribeBlockImportStartedEvent(imports)
+		defer sub.Unsubscribe()
+	}
 
 	timer := time.NewTimer(0)
 	defer timer.Stop()
 	<-timer.C // discard the initial tick
 
-	// commit aborts in-flight transaction execution with given signal and resubmits a new one.
-	commit := func(reason int32) {
+	interrupt := func(reason int32) {
 		if interruptCh != nil {
-			// each commit work will have its own interruptCh to stop work with a reason
 			interruptCh <- reason
 			close(interruptCh)
+			interruptCh = nil
 		}
+		earlyParent, submitted, headSeen = nil, nil, false
+	}
+	commit := func(parent *parentContext) {
 		interruptCh = make(chan int32, 1)
-		select {
-		case w.newWorkCh <- &newWorkReq{interruptCh: interruptCh, timestamp: timestamp}:
-		case <-w.exitCh:
-			return
+		if parent != nil {
+			// A superseded request must never block mainLoop reporting its result.
+			earlyParent, submitted = parent.header, make(chan bool, 1)
+			timer.Stop()
 		}
-		timer.Reset(recommit)
+		req := &newWorkReq{interruptCh: interruptCh, timestamp: timestamp, parent: parent, submitted: submitted}
+		select {
+		case w.newWorkCh <- req:
+			if parent == nil {
+				timer.Reset(recommit)
+			}
+		case <-w.exitCh:
+		}
 	}
 	// clearPending cleans the stale pending tasks.
 	clearPending := func(number uint64) {
@@ -549,38 +567,96 @@ func (w *worker) newWorkLoop(recommit time.Duration) {
 		w.pendingMu.Unlock()
 	}
 
+	// A failed candidate and a normal head event use the same eligibility checks.
+	buildOnHead := func(head *types.Header) {
+		interrupt(commitInterruptNewHead)
+		timestamp = time.Now().Unix()
+		if engine != nil {
+			recent, err := engine.SignRecently(w.chain, head)
+			if err != nil || recent {
+				timer.Reset(recommit)
+				log.Debug("Not allowed to propose block", "recent", recent, "err", err)
+				return
+			}
+		}
+		commit(nil)
+	}
+
 	for {
 		select {
 		case <-w.startCh:
 			clearPending(w.chain.CurrentBlock().Number.Uint64())
 			timestamp = time.Now().Unix()
-			commit(commitInterruptNewHead)
+			interrupt(commitInterruptNewHead)
+			commit(nil)
+
+		case ev := <-imports:
+			if !w.isRunning() || w.syncing.Load() || ev.Block.ParentHash() != w.chain.CurrentBlock().Hash() ||
+				!w.chainConfig.IsBALEnabled(ev.Block.Number(), ev.Block.Time()) ||
+				(earlyParent != nil && earlyParent.Hash() == ev.Block.Hash()) {
+				continue
+			}
+			// A locally executed block already has a state to write. A signed
+			// BidBlock, on the other hand, still needs independent execution.
+			header := ev.Block.Header()
+			w.pendingMu.RLock()
+			local := w.pendingTasks[engine.SealHash(header)]
+			w.pendingMu.RUnlock()
+			if local != nil && local.state != nil {
+				continue
+			}
+			view := core.NewUnimportedHeaderChain(w.chain, ev.Block)
+			if next, err := engine.NextInTurnValidator(view, header); err != nil || next != w.etherbase() {
+				continue
+			}
+			if recent, err := engine.SignRecently(view, header); err != nil || recent {
+				continue
+			}
+			parent, err := w.unimportedParent(ev)
+			if err != nil || w.chain.CurrentBlock().Hash() != header.ParentHash {
+				continue
+			}
+			select {
+			case <-ev.Result:
+				continue // Import finished while preparing the overlay.
+			default:
+			}
+			interrupt(commitInterruptNewHead)
+			timestamp = time.Now().Unix()
+			commit(parent)
 
 		case head := <-w.chainHeadCh:
 			if !w.isRunning() {
 				continue
 			}
-			if interruptCh != nil {
-				interruptCh <- commitInterruptNewHead
-				close(interruptCh)
-				interruptCh = nil
-			}
 			clearPending(head.Header.Number.Uint64())
-			timestamp = time.Now().Unix()
-			if p, ok := w.engine.(*parlia.Parlia); ok {
-				signedRecent, err := p.SignRecently(w.chain, head.Header)
-				if err != nil {
-					timer.Reset(recommit)
-					log.Debug("Not allowed to propose block", "err", err)
+			if earlyParent != nil {
+				if head.Header.Hash() == earlyParent.Hash() {
+					// Import and packing can finish in either order. Keep the
+					// matching work even if it has already reached taskLoop.
+					headSeen = true
 					continue
 				}
-				if signedRecent {
-					timer.Reset(recommit)
-					log.Info("Signed recently, must wait")
+				// The ancestor's head event may still be queued when the
+				// next import starts on a separate subscription.
+				if (!headSeen && head.Header.Hash() == earlyParent.ParentHash) || head.Header.Hash() != w.chain.CurrentBlock().Hash() {
 					continue
 				}
 			}
-			commit(commitInterruptNewHead)
+			buildOnHead(head.Header)
+
+		case ok := <-submitted:
+			submitted = nil
+			timer.Reset(recommit)
+			if !ok {
+				// If the head event hasn't arrived, it will start ordinary work.
+				// Otherwise we suppressed it above and must replay it now.
+				parent := earlyParent
+				earlyParent = nil
+				if headSeen && w.isRunning() && !w.syncing.Load() && w.chain.CurrentBlock().Hash() == parent.Hash() {
+					buildOnHead(parent)
+				}
+			}
 
 		case <-timer.C:
 			// If sealing is running resubmit a new work cycle periodically to pull in
@@ -588,7 +664,8 @@ func (w *worker) newWorkLoop(recommit time.Duration) {
 			if w.isRunning() && ((w.chainConfig.Clique != nil &&
 				w.chainConfig.Clique.Period > 0) || (w.chainConfig.IsInBSC())) {
 				// Short circuit if no new transaction arrives.
-				commit(commitInterruptResubmit)
+				interrupt(commitInterruptResubmit)
+				commit(nil)
 			}
 
 		case interval := <-w.resubmitIntervalCh:
@@ -629,7 +706,10 @@ func (w *worker) mainLoop() {
 				// Select the default parent when work starts, after any wait on newWorkCh.
 				req.parent = w.importedParent(w.chain.CurrentBlock())
 			}
-			w.commitWork(req)
+			ok := w.commitWork(req)
+			if req.submitted != nil {
+				req.submitted <- ok
+			}
 
 		case req := <-w.getWorkCh:
 			req.result <- w.generateWork(req.params, false)
@@ -1497,10 +1577,11 @@ func (w *worker) delay(chain consensus.ChainReader, header *types.Header, leftOv
 
 // commitWork packs several rounds on the same parent and submits the winning work.
 // Work built on an unimported parent waits for import before bid comparison.
-func (w *worker) commitWork(req *newWorkReq) {
+// The result tells newWorkLoop whether to retry on the imported head.
+func (w *worker) commitWork(req *newWorkReq) bool {
 	// Abort committing if node is still syncing
 	if w.syncing.Load() {
-		return
+		return false
 	}
 	start := time.Now()
 
@@ -1510,7 +1591,7 @@ func (w *worker) commitWork(req *newWorkReq) {
 		coinbase = w.etherbase()
 		if coinbase == (common.Address{}) {
 			log.Error("Refusing to mine without etherbase")
-			return
+			return false
 		}
 	}
 
@@ -1549,7 +1630,7 @@ LOOP:
 			prevWork:  prevWork,
 		}, false)
 		if err != nil {
-			return
+			return false
 		}
 		prevWork = work
 		workList = append(workList, work)
@@ -1575,7 +1656,7 @@ LOOP:
 							case <-time.After(wait):
 							case <-interruptCh:
 								log.Debug("CommitWork interrupted: new block imported or resubmission triggered", "block", work.header.Number)
-								return
+								return false
 							}
 						}
 					}
@@ -1587,15 +1668,15 @@ LOOP:
 			stopTimer.Reset(*delay)
 		}
 
-		// subscribe before fillTransactions
-		txsCh := make(chan core.NewTxsEvent, txChanSize)
-		// Subscribe for transaction insertion events (whether from network or resurrects)
-		sub := w.eth.TxPool().SubscribeTransactions(txsCh, true)
-		// if TxPool has been stopped, `sub` would be nil, it could happen on shutdown.
-		if sub == nil {
-			log.Info("commitWork SubscribeTransactions return nil")
-		} else {
-			defer sub.Unsubscribe()
+		// Only multi-round builds wait for new transactions after filling.
+		var sub event.Subscription
+		var txsCh chan core.NewTxsEvent
+		if interruptCh != nil && stopTimer != nil {
+			txsCh = make(chan core.NewTxsEvent, txChanSize)
+			sub = w.eth.TxPool().SubscribeTransactions(txsCh, true)
+			if sub != nil {
+				defer sub.Unsubscribe()
+			}
 		}
 
 		// Fill pending transactions from the txpool into the block.
@@ -1606,7 +1687,7 @@ LOOP:
 		case errors.Is(err, errBlockInterruptedByNewHead):
 			// work.discard()
 			log.Debug("commitWork abort", "err", err)
-			return
+			return false
 		case errors.Is(err, errBlockInterruptedByRecommit):
 			fallthrough
 		case errors.Is(err, errBlockInterruptedByTimeout):
@@ -1635,7 +1716,7 @@ LOOP:
 				break LOOP
 			case <-interruptCh:
 				log.Debug("commitWork interruptCh closed, new block imported or resubmit triggered")
-				return
+				return false
 			case ev := <-txsCh:
 				delay := w.delay(parent.chain, work.header, w.config.DelayLeftOver)
 				log.Debug("commitWork txsCh arrived", "fillDuration", fillDuration.String(),
@@ -1692,15 +1773,15 @@ LOOP:
 		candidate, err := w.commit(bestWork, nil, start)
 		if err != nil {
 			log.Debug("Failed to assemble candidate block", "err", err)
-			return
+			return false
 		}
 		if candidate == nil {
-			return
+			return false
 		}
 		imported, err := w.awaitCandidateParent(parent, interruptCh)
 		if err != nil {
 			log.Debug("Discarding candidate block", "parent", parentHash, "err", err)
-			return
+			return false
 		}
 		localCandidate = candidate
 		// Use the remaining bid window to compute the child root. A local
@@ -1738,9 +1819,9 @@ LOOP:
 			case <-stopTimer.C:
 			case <-interruptCh:
 				log.Debug("commitWork interruptCh closed, new block imported or resubmit triggered")
-				return
+				return false
 			case <-w.exitCh:
-				return
+				return false
 			}
 		}
 
@@ -1762,9 +1843,12 @@ LOOP:
 	}
 
 	if localCandidate != nil {
+		if !w.isRunning() || w.syncing.Load() {
+			return false
+		}
 		if _, err := w.candidateParentHeader(parentHash, interruptCh); err != nil {
 			log.Debug("Discarding candidate block", "parent", parentHash, "err", err)
-			return
+			return false
 		}
 	}
 	if bestBidBlock != nil && w.selectBidBlock(bestBidBlock, simBidBlockReward, simBidValidatorReward, bestReward) {
@@ -1790,7 +1874,7 @@ LOOP:
 			w.current.discard()
 		}
 		w.current = nil
-		return
+		return true
 	}
 
 	// simBid fallback. Re-runs the legacy dual-threshold gate against simBid
@@ -1823,14 +1907,16 @@ LOOP:
 	if localCandidate != nil {
 		if candidateErr != nil {
 			log.Debug("Failed to rebuild candidate state", "parent", parentHash, "err", candidateErr)
-			return
+			return false
 		}
 		if err := w.submitCandidate(localCandidate, interruptCh); err != nil {
 			log.Debug("Discarding candidate block", "parent", parentHash, "err", err)
-			return
+			return false
 		}
 	} else {
-		w.commit(bestWork, w.fullTaskHook, start)
+		if _, err := w.commit(bestWork, w.fullTaskHook, start); err != nil {
+			return false
+		}
 	}
 
 	// Swap out the old work with the new one, terminating any leftover
@@ -1839,6 +1925,7 @@ LOOP:
 		w.current.discard()
 	}
 	w.current = bestWork
+	return true
 }
 
 // awaitCandidateParent waits for Core's import result before comparing work with builder bids.

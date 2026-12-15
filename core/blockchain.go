@@ -2553,7 +2553,7 @@ func (bc *BlockChain) insertChain(ctx context.Context, chain types.Blocks, setHe
 			EnableWitnessStats:      bc.cfg.EnableWitnessStats,
 		}
 		// Batch imports emit a head event only for the final canonical block.
-		// Offer early builds on single-block imports extending the current head.
+		// Allow miners to build the next block in parallel with a single-block import extending the head.
 		var importResults []chan error
 		if setHead && len(chain) == 1 && err == nil && bc.chainConfig.IsInBSC() &&
 			block.AccessList() != nil && block.ParentHash() == bc.CurrentBlock().Hash() {

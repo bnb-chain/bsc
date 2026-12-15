@@ -25,9 +25,10 @@ type blockImportSubscriber struct {
 	events chan<- BlockImportStartedEvent
 }
 
-// SubscribeBlockImportStartedEvent subscribes to early build opportunities. If ch
-// cannot accept an event immediately, that opportunity is skipped. A delivered
-// event has a buffered result channel so import can always report its outcome.
+// SubscribeBlockImportStartedEvent subscribes to opportunities to build a child block
+// in parallel with parent import. If ch cannot accept an event immediately,
+// that opportunity is skipped. Each event has a buffered result channel
+// so import can always report its outcome.
 func (bc *BlockChain) SubscribeBlockImportStartedEvent(ch chan<- BlockImportStartedEvent) event.Subscription {
 	subscriber := &blockImportSubscriber{events: ch}
 	bc.blockImportMu.Lock()
