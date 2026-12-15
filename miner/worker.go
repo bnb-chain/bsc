@@ -242,6 +242,9 @@ type task struct {
 
 	bidBlockInfo *bidBlockTaskInfo
 
+	// Only the winning local candidate consumes this result, before queueing.
+	parentCheck <-chan error
+
 	createdAt     time.Time
 	miningStartAt time.Time
 }
@@ -1684,6 +1687,7 @@ LOOP:
 	}
 
 	var localCandidate *task
+	var candidateErr error
 	if parent.isUnimported() {
 		candidate, err := w.commit(bestWork, nil, start)
 		if err != nil {
@@ -1693,11 +1697,15 @@ LOOP:
 		if candidate == nil {
 			return
 		}
-		if err := w.awaitCandidateParent(parent, interruptCh); err != nil {
+		imported, err := w.awaitCandidateParent(parent, interruptCh)
+		if err != nil {
 			log.Debug("Discarding candidate block", "parent", parentHash, "err", err)
 			return
 		}
 		localCandidate = candidate
+		// Use the remaining bid window to compute the child root. A local
+		// rebuild failure must not prevent a winning builder bid from sealing.
+		candidateErr = w.completeCandidate(imported, parent.candidateState, candidate)
 	}
 
 	// when out-turn, use bestWork to prevent bundle leakage.
@@ -1813,7 +1821,11 @@ LOOP:
 	}
 
 	if localCandidate != nil {
-		if err := w.submitCandidate(parent, localCandidate, interruptCh); err != nil {
+		if candidateErr != nil {
+			log.Debug("Failed to rebuild candidate state", "parent", parentHash, "err", candidateErr)
+			return
+		}
+		if err := w.submitCandidate(localCandidate, interruptCh); err != nil {
 			log.Debug("Discarding candidate block", "parent", parentHash, "err", err)
 			return
 		}
@@ -1830,19 +1842,18 @@ LOOP:
 }
 
 // awaitCandidateParent waits for Core's import result before comparing work with builder bids.
-func (w *worker) awaitCandidateParent(parent *parentContext, interrupt <-chan int32) error {
+func (w *worker) awaitCandidateParent(parent *parentContext, interrupt <-chan int32) (*types.Header, error) {
 	select {
 	case err := <-parent.importResult:
 		if err != nil {
-			return err
+			return nil, err
 		}
 	case <-interrupt:
-		return errBlockInterruptedByNewHead
+		return nil, errBlockInterruptedByNewHead
 	case <-w.exitCh:
-		return context.Canceled
+		return nil, context.Canceled
 	}
-	_, err := w.candidateParentHeader(parent.header.Hash(), interrupt)
-	return err
+	return w.candidateParentHeader(parent.header.Hash(), interrupt)
 }
 
 // candidateParentHeader also checks for cancellation if import and interruption
@@ -1862,19 +1873,10 @@ func (w *worker) candidateParentHeader(hash common.Hash, interrupt <-chan int32)
 	return head, nil
 }
 
-// submitCandidate completes the winning local block. The resulting task owns
-// the writable state that resultLoop will commit after sealing.
-func (w *worker) submitCandidate(parent *parentContext, work *task, interrupt <-chan int32) error {
-	if work.state != nil {
-		return nil // This task has already been completed by the worker.
-	}
-	header := work.block.Header()
-	imported, err := w.candidateParentHeader(header.ParentHash, interrupt)
-	if err != nil {
-		return err
-	}
-	// Hash a copy to preserve the original BAL-derived parent state.
-	parentState := parent.candidateState.Copy()
+// verifyCandidateParent checks the state used for speculative execution against
+// the imported header. Hash a copy so the original overlay remains reusable.
+func (w *worker) verifyCandidateParent(imported *types.Header, overlay *state.StateDB) error {
+	parentState := overlay.Copy()
 	root := parentState.IntermediateRoot(w.chainConfig.Rules(imported.Number, imported.Difficulty.Sign() == 0, imported.Time))
 	if err := parentState.Error(); err != nil {
 		return err
@@ -1882,6 +1884,17 @@ func (w *worker) submitCandidate(parent *parentContext, work *task, interrupt <-
 	if root != imported.Root {
 		return fmt.Errorf("candidate parent state root %s does not match imported root %s", root, imported.Root)
 	}
+	return nil
+}
+
+// completeCandidate rebuilds the child from the imported parent as soon as both
+// the import and local assembly finish. Parent verification can overlap the
+// rebuild and bid collection, even if a builder ultimately wins.
+func (w *worker) completeCandidate(imported *types.Header, overlay *state.StateDB, work *task) error {
+	check := make(chan error, 1) // The worker may discard this candidate without waiting.
+	w.wg.Go(func() { check <- w.verifyCandidateParent(imported, overlay) })
+
+	header := work.block.Header()
 	statedb, err := w.chain.StateFromBAL(imported, header, work.block.AccessList())
 	if err != nil {
 		return err
@@ -1890,22 +1903,43 @@ func (w *worker) submitCandidate(parent *parentContext, work *task, interrupt <-
 	if err := statedb.Error(); err != nil {
 		return err
 	}
+	work.block = work.block.WithSeal(header)
+	work.state = statedb
+	work.parentCheck = check
+	return nil
+}
+
+// submitCandidate releases a completed local winner only once, after its
+// parent state has been verified and the parent is still the canonical head.
+func (w *worker) submitCandidate(work *task, interrupt <-chan int32) error {
+	if work.parentCheck == nil {
+		return nil // The worker has already consumed this candidate.
+	}
+	select {
+	case err := <-work.parentCheck:
+		work.parentCheck = nil
+		if err != nil {
+			return err
+		}
+	case <-interrupt:
+		return errBlockInterruptedByNewHead
+	case <-w.exitCh:
+		return context.Canceled
+	}
 	if w.fullTaskHook != nil {
 		w.fullTaskHook()
 	}
-	if _, err := w.candidateParentHeader(header.ParentHash, interrupt); err != nil {
+	if _, err := w.candidateParentHeader(work.block.ParentHash(), interrupt); err != nil {
 		return err
 	}
-	work.block = work.block.WithSeal(header)
-	work.state = statedb
 	select {
 	case <-interrupt:
 		return errBlockInterruptedByNewHead
 	case <-w.exitCh:
 		return context.Canceled
 	case w.taskCh <- work:
-		log.Info("Commit candidate sealing work", "number", header.Number, "parent", header.ParentHash,
-			"root", header.Root, "elapsed", common.PrettyDuration(time.Since(work.miningStartAt)))
+		log.Info("Commit candidate sealing work", "number", work.block.Number(), "parent", work.block.ParentHash(),
+			"root", work.block.Root(), "elapsed", common.PrettyDuration(time.Since(work.miningStartAt)))
 		return nil
 	}
 }

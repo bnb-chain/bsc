@@ -58,6 +58,8 @@ func TestSealCandidateAfterParentImport(t *testing.T) {
 	for _, tc := range []struct {
 		name        string
 		parentFirst bool
+		wrongRoot   bool
+		builderWins bool
 		importErr   error
 		interrupt   bool
 		exit        bool
@@ -65,12 +67,15 @@ func TestSealCandidateAfterParentImport(t *testing.T) {
 	}{
 		{name: "parent finishes first", parentFirst: true},
 		{name: "candidate finishes first"},
+		{name: "candidate parent root mismatch", parentFirst: true, wrongRoot: true},
+		{name: "builder wins", parentFirst: true, builderWins: true},
 		{name: "parent import fails", importErr: importFailure, wantErr: importFailure},
 		{name: "work is interrupted", interrupt: true, wantErr: errBlockInterruptedByNewHead},
 		{name: "worker exits", exit: true, wantErr: context.Canceled},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			w, config, ancestor, parentHeader, _ := laneMinerChain(t, false)
+			t.Cleanup(w.wg.Wait)
 			w.taskCh = make(chan *task, 2)
 			w.exitCh = make(chan struct{})
 			interrupt := make(chan int32, 1)
@@ -91,6 +96,9 @@ func TestSealCandidateAfterParentImport(t *testing.T) {
 
 			ctx, err := w.unimportedParent(core.BlockImportStartedEvent{Block: parent, Ancestor: ancestor, Result: result})
 			require.NoError(t, err)
+			if tc.wrongRoot {
+				ctx.candidateState.SetBalance(account, uint256.NewInt(8), tracing.BalanceChangeUnspecified)
+			}
 			finishImport := func() {
 				if tc.importErr != nil {
 					result <- tc.importErr
@@ -119,11 +127,12 @@ func TestSealCandidateAfterParentImport(t *testing.T) {
 			work := &task{block: types.NewBlockWithHeader(childHeader).WithAccessList(childList), miningStartAt: time.Now()}
 			done := make(chan error, 1)
 			go func() {
-				if err := w.awaitCandidateParent(ctx, interrupt); err != nil {
+				imported, err := w.awaitCandidateParent(ctx, interrupt)
+				if err != nil {
 					done <- err
 					return
 				}
-				done <- w.submitCandidate(ctx, work, interrupt)
+				done <- w.completeCandidate(imported, ctx.candidateState, work)
 			}()
 			if !tc.parentFirst {
 				select {
@@ -148,23 +157,43 @@ func TestSealCandidateAfterParentImport(t *testing.T) {
 			case <-time.After(5 * time.Second):
 				t.Fatal("candidate did not finish")
 			}
+			require.Empty(t, w.taskCh)
 			if tc.wantErr != nil {
-				require.Empty(t, w.taskCh)
+				require.Nil(t, work.state)
 				return
 			}
 
+			// Before bid comparison the local task must already own the final
+			// root and writable state, without having reached the sealing queue.
 			expected, err := w.chain.StateAtForkBoundary(parentHeader, childHeader)
 			require.NoError(t, err)
 			expected.SetBalance(account, uint256.NewInt(11), tracing.BalanceChangeUnspecified)
 			wantRoot := expected.IntermediateRoot(config.Rules(childHeader.Number, false, childHeader.Time))
+			require.Equal(t, wantRoot, work.block.Root())
+			require.NotNil(t, work.state)
+			rebuilt := work.state
+			if tc.builderWins {
+				// No receiver consumes the check when the local task loses.
+				w.wg.Wait()
+				require.Len(t, work.parentCheck, 1)
+				require.Empty(t, w.taskCh)
+				return
+			}
+			if tc.wrongRoot {
+				require.ErrorContains(t, w.submitCandidate(work, interrupt), "candidate parent state root")
+				require.Empty(t, w.taskCh)
+				return
+			}
+			require.NoError(t, w.submitCandidate(work, interrupt))
 			require.Len(t, w.taskCh, 1)
 			queued := <-w.taskCh
 			require.Same(t, work, queued)
+			require.Same(t, rebuilt, queued.state)
 			require.Equal(t, wantRoot, queued.block.Root())
 			require.Same(t, childList, queued.block.AccessList())
 			require.Equal(t, uint64(11), queued.state.GetBalance(account).Uint64())
 			// The same completed task must not reach the sealing queue again.
-			require.NoError(t, w.submitCandidate(ctx, work, interrupt))
+			require.NoError(t, w.submitCandidate(work, interrupt))
 			require.Empty(t, w.taskCh)
 
 			status, err := w.chain.WriteBlockAndSetHead(queued.block, queued.receipts, nil, queued.state, nil)
