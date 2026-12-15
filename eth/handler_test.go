@@ -24,6 +24,7 @@ import (
 	"sort"
 	"sync"
 	"testing"
+	"testing/synctest"
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/consensus"
@@ -59,6 +60,56 @@ var (
 	// testAddr is the Ethereum address of the tester account.
 	testAddr = crypto.PubkeyToAddress(testKey.PublicKey)
 )
+
+func TestBlockRangeBroadcastIsolation(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := &handler{peers: &peerSet{peers: make(map[string]*ethPeer)}}
+		addPeer := func(name string) *p2p.MsgPipeRW {
+			local, remote := p2p.MsgPipe()
+			peer := eth.NewPeer(eth.ETH70, p2p.NewPeer(enode.ID{}, name, nil), local, nil, nil, nil)
+			h.peers.peers[name] = &ethPeer{Peer: peer}
+			t.Cleanup(peer.Close)
+			t.Cleanup(func() { remote.Close() })
+			return remote
+		}
+		slow := addPeer("slow")
+		fast := addPeer("fast")
+		var state blockRangeState
+		announce := func(height uint64) {
+			t.Helper()
+			update := eth.BlockRangeUpdatePacket{LatestBlock: height, LatestBlockHash: common.Hash{byte(height)}}
+			state.next.Store(&update)
+			if !state.shouldSend() {
+				t.Fatalf("expected an announcement at %d", height)
+			}
+			done := make(chan struct{})
+			go func() {
+				h.broadcastBlockRange(&state)
+				close(done)
+			}()
+			synctest.Wait()
+			select {
+			case <-done:
+			default:
+				t.Fatal("broadcast waited for peer I/O")
+			}
+			if err := p2p.ExpectMsg(fast, eth.BlockRangeUpdateMsg, update); err != nil {
+				t.Fatal(err)
+			}
+		}
+		// Leave the first write pending while the chain advances and then rewinds.
+		announce(32)
+		announce(64)
+		announce(96)
+		announce(80)
+		for _, height := range []uint64{32, 80} {
+			want := eth.BlockRangeUpdatePacket{LatestBlock: height, LatestBlockHash: common.Hash{byte(height)}}
+			if err := p2p.ExpectMsg(slow, eth.BlockRangeUpdateMsg, want); err != nil {
+				t.Fatal(err)
+			}
+		}
+	})
+}
 
 // testTxPool is a mock transaction pool that blindly accepts all transactions.
 // Its goal is to get around setting up a valid statedb for the balance and nonce
