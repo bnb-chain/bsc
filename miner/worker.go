@@ -591,6 +591,7 @@ func (w *worker) newWorkLoop(recommit time.Duration) {
 			commit(nil)
 
 		case ev := <-imports:
+			log.Debug("Received parent import event", "atNs", time.Now().UnixNano(), "parent", ev.Block.Hash(), "parentNumber", ev.Block.NumberU64())
 			if !w.isRunning() || w.syncing.Load() || ev.Block.ParentHash() != w.chain.CurrentBlock().Hash() ||
 				!w.chainConfig.IsBALEnabled(ev.Block.Number(), ev.Block.Time()) ||
 				(earlyParent != nil && earlyParent.Hash() == ev.Block.Hash()) {
@@ -1683,6 +1684,11 @@ LOOP:
 		fillStart := time.Now()
 		err = w.fillTransactions(interruptCh, work, stopTimer, nil)
 		fillDuration := time.Since(fillStart)
+		if parent.isUnimported() && len(workList) == 1 {
+			// Record the start of the first round without logging on the way into execution.
+			log.Debug("Candidate first packing round", "startNs", fillStart.UnixNano(), "endNs", fillStart.Add(fillDuration).UnixNano(),
+				"parent", parentHash, "number", work.header.Number, "txs", work.tcount, "err", err)
+		}
 		switch {
 		case errors.Is(err, errBlockInterruptedByNewHead):
 			// work.discard()
