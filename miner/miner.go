@@ -167,7 +167,8 @@ func (miner *Miner) Mining() bool {
 }
 
 func (miner *Miner) InTurn() bool {
-	return miner.worker.inTurn()
+	worker := miner.worker
+	return worker.inTurn(worker.importedParent(worker.chain.CurrentBlock()))
 }
 
 func (miner *Miner) TryWaitProposalDoneWhenStopping() {
