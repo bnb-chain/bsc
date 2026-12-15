@@ -46,6 +46,7 @@ import (
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/eth"
+	"github.com/ethereum/go-ethereum/eth/ethconfig"
 	"github.com/ethereum/go-ethereum/ethdb"
 	"github.com/ethereum/go-ethereum/internal/debug"
 	"github.com/ethereum/go-ethereum/internal/era"
@@ -552,6 +553,8 @@ func initNetwork(ctx *cli.Context) error {
 
 	// load config
 	var config gethConfig
+	config.Eth.Miner.NormalMining = ethconfig.Defaults.Miner.NormalMining
+	config.Eth.Miner.BALEarlyMining = ethconfig.Defaults.Miner.BALEarlyMining
 	err = loadConfig(cfgFile, &config)
 	if err != nil {
 		return err

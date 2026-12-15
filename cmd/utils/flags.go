@@ -718,6 +718,12 @@ var (
 		Value:    *ethconfig.Defaults.Miner.Recommit,
 		Category: flags.MinerCategory,
 	}
+	MinerNormalMiningFlag = &cli.BoolFlag{
+		Name:     "miner.normalmining",
+		Usage:    "Pack transactions after import even when BAL early mining is in progress",
+		Value:    ethconfig.Defaults.Miner.NormalMining,
+		Category: flags.MinerCategory,
+	}
 	MinerBALEarlyMiningFlag = &cli.BoolFlag{
 		Name:     "miner.balearlymining",
 		Usage:    "Start building the next block from its parent's BAL during import",
@@ -2108,6 +2114,9 @@ func setMiner(ctx *cli.Context, cfg *minerconfig.Config) {
 	if ctx.IsSet(MinerRecommitIntervalFlag.Name) {
 		recommitIntervalFlag := ctx.Duration(MinerRecommitIntervalFlag.Name)
 		cfg.Recommit = &recommitIntervalFlag
+	}
+	if ctx.IsSet(MinerNormalMiningFlag.Name) {
+		cfg.NormalMining = ctx.Bool(MinerNormalMiningFlag.Name)
 	}
 	if ctx.IsSet(MinerBALEarlyMiningFlag.Name) {
 		cfg.BALEarlyMining = ctx.Bool(MinerBALEarlyMiningFlag.Name)

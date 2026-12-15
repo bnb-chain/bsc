@@ -142,6 +142,7 @@ var (
 		utils.MinerExtraDataFlag,
 		utils.MinerMaxBlobsFlag,
 		utils.MinerRecommitIntervalFlag,
+		utils.MinerNormalMiningFlag,
 		utils.MinerBALEarlyMiningFlag,
 		utils.MinerDelayLeftoverFlag,
 		// utils.MinerNewPayloadTimeout,

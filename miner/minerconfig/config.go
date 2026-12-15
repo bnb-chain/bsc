@@ -74,6 +74,7 @@ type Config struct {
 	GasCeil                uint64         // Target gas ceiling for mined blocks.
 	GasPrice               *big.Int       // Minimum gas price for mining a transaction
 	Recommit               *time.Duration `toml:",omitempty"` // The time interval for miner to re-create mining work.
+	NormalMining           bool           // Pack transactions after import even when BAL early mining is in progress.
 	BALEarlyMining         bool           // Build on the incoming block's BAL during import.
 	VoteEnable             bool           // Whether to vote when mining
 	MaxWaitProposalInSecs  *uint64        `toml:",omitempty"` // The maximum time to wait for the proposal to be done, it's aimed to prevent validator being slashed when restarting
@@ -99,6 +100,7 @@ var DefaultConfig = Config{
 	// run 3 rounds.
 	Recommit:       &defaultRecommit,
 	DelayLeftOver:  &defaultDelayLeftOver,
+	NormalMining:   true,
 	BALEarlyMining: true,
 
 	// The default value is set to 45 seconds.
@@ -108,6 +110,14 @@ var DefaultConfig = Config{
 	BidBlockRevokesJournal: defaultBidBlockRevokesJournal,
 
 	Mev: DefaultMevConfig,
+}
+
+// UnmarshalTOML keeps both mining modes enabled when [Eth.Miner] omits them.
+func (c *Config) UnmarshalTOML(unmarshal func(interface{}) error) error {
+	type plain Config
+	c.NormalMining = DefaultConfig.NormalMining
+	c.BALEarlyMining = DefaultConfig.BALEarlyMining
+	return unmarshal((*plain)(c))
 }
 
 type BuilderConfig struct {

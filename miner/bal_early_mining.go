@@ -23,7 +23,7 @@ type miningChain interface {
 	Engine() consensus.Engine
 }
 
-// One import can contribute at most one extra round to local work selection.
+// Each import can produce one early candidate.
 type earlyWork struct {
 	*core.EarlyMiningRequest
 	chain      *parlia.BALEarlyMiningChain
@@ -130,6 +130,7 @@ func (w *worker) buildEarlyWork(p *parlia.Parlia, req *core.EarlyMiningRequest) 
 	timeout := time.AfterFunc(remaining, req.Cancel)
 	defer timeout.Stop()
 	e := &earlyWork{EarlyMiningRequest: req, chain: chain, generation: generation, result: make(chan *environment)}
+	defer close(e.result)
 	w.earlyWork.Store(e)
 	defer w.earlyWork.Store(nil)
 	if generation != w.earlyGeneration.Load() || !w.isRunning() || isClosed(req.Canceled()) || isClosed(req.ParentImported()) {
@@ -144,13 +145,25 @@ func (w *worker) buildEarlyWork(p *parlia.Parlia, req *core.EarlyMiningRequest) 
 			env.discard()
 		}
 	}()
-	delay := w.delay(chain, env.header, w.config.DelayLeftOver)
+	delay := chain.Engine().Delay(chain, env.header, w.config.DelayLeftOver)
 	const handoffBudget = time.Millisecond
 	if delay == nil || *delay <= handoffBudget || env.state.Error() != nil {
 		return
 	}
 	timer := time.NewTimer(*delay - handoffBudget)
 	defer timer.Stop()
+
+	// The turn-end budget starts after import, just as it does for normal mining.
+	imported := req.ParentImported()
+	env.guard = func() bool {
+		if imported != nil && isClosed(imported) {
+			imported = nil
+			if left := w.delay(chain, env.header, w.config.DelayLeftOver); left != nil {
+				timer.Reset(*left - handoffBudget)
+			}
+		}
+		return !isClosed(req.Canceled())
+	}
 	e.input = env.input()
 	included := mapset.NewThreadUnsafeSet[common.Hash]()
 	for _, tx := range req.Parent.Transactions() {
@@ -167,7 +180,7 @@ func (w *worker) buildEarlyWork(p *parlia.Parlia, req *core.EarlyMiningRequest) 
 		return
 	}
 
-	// Only the candidate waits. The importer and normal work never do.
+	// Wait for canonical import before handing the candidate to the worker.
 	select {
 	case <-req.ParentImported():
 	case <-req.Canceled():
@@ -252,17 +265,21 @@ func (w *worker) makeEarlyEnv(early *earlyWork, coinbase common.Address) (*envir
 	if lane == nil {
 		return nil, errors.New("payment lane metadata unavailable")
 	}
-	env := w.newEnvironment(early.chain, parent, header, coinbase, state, lane)
-	env.guard = func() bool { return !isClosed(early.Canceled()) }
-	return env, nil
+	return w.newEnvironment(early.chain, parent, header, coinbase, state, lane), nil
 }
 
 func (w *worker) takeEarlyWork(e *earlyWork, input workInput) *environment {
-	var env *environment
 	select {
-	case env = <-e.result:
+	case env := <-e.result:
+		return w.checkEarlyWork(e, env, input)
 	default:
 		e.Cancel()
+		return nil
+	}
+}
+
+func (w *worker) checkEarlyWork(e *earlyWork, env *environment, input workInput) *environment {
+	if env == nil {
 		return nil
 	}
 	parentHash := e.Parent.Hash()

@@ -1516,6 +1516,24 @@ LOOP:
 		}
 		workList = append(workList, work)
 
+		if early != nil && !w.config.NormalMining {
+			// Keep the canonical inputs for validation, but skip a second fill.
+			select {
+			case candidate := <-early.result:
+				if env := w.checkEarlyWork(early, candidate, initial); env != nil {
+					work.discard()
+					workList[0] = env
+					break LOOP
+				}
+			case <-early.Canceled():
+			case <-interruptCh:
+				return
+			case <-w.exitCh:
+				return
+			}
+			early = nil
+		}
+
 		delay := w.delay(w.chain, work.header, w.config.DelayLeftOver)
 		if delay == nil {
 			log.Warn("commitWork delay is nil, something is wrong")
@@ -1635,7 +1653,7 @@ LOOP:
 			sub.Unsubscribe()
 		}
 	}
-	if early != nil {
+	if early != nil && w.config.NormalMining {
 		if work := w.takeEarlyWork(early, initial); work != nil {
 			workList = append(workList, work)
 		}
