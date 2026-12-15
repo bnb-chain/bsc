@@ -20,6 +20,7 @@ import (
 	"bytes"
 	"math/big"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/ethereum/go-ethereum/accounts"
@@ -29,6 +30,7 @@ import (
 	"github.com/ethereum/go-ethereum/consensus/ethash"
 	"github.com/ethereum/go-ethereum/consensus/parlia"
 	"github.com/ethereum/go-ethereum/core"
+	"github.com/ethereum/go-ethereum/core/paymentlane"
 	"github.com/ethereum/go-ethereum/core/rawdb"
 	"github.com/ethereum/go-ethereum/core/txpool"
 	"github.com/ethereum/go-ethereum/core/txpool/legacypool"
@@ -43,6 +45,7 @@ import (
 	"github.com/ethereum/go-ethereum/params"
 	"github.com/ethereum/go-ethereum/trie"
 	"github.com/holiman/uint256"
+	"github.com/stretchr/testify/require"
 )
 
 const (
@@ -328,6 +331,145 @@ func TestBidBlockAccessListValidation(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestBALEarlyMiningMatchesCommittedParent(t *testing.T) {
+	t.Run("handover", func(t *testing.T) { testEarlyWork(t, true) })
+	t.Run("same validator", func(t *testing.T) { testEarlyWork(t, false) })
+}
+
+func testEarlyWork(t *testing.T, handover bool) {
+	genesis, key := laneMinerGenesis(t, false)
+	sender := crypto.PubkeyToAddress(key.PublicKey)
+	parentKey, proposer, signer := key, sender, sender
+	if handover {
+		other, err := crypto.GenerateKey()
+		require.NoError(t, err)
+		signer = crypto.PubkeyToAddress(other.PublicKey)
+		if signer.Cmp(proposer) < 0 {
+			parentKey, proposer, signer = other, signer, proposer
+		}
+	}
+	config := genesis.Config
+	config.PtolemyTime = config.JennerTime
+	// Use a fixed future slot so both calls to Prepare choose the same time.
+	genesis.Timestamp = 4102444800
+	validators := []common.Address{proposer}
+	if handover {
+		validators = append(validators, signer)
+	}
+	extra := append(make([]byte, 32), byte(len(validators)))
+	for _, addr := range validators {
+		extra = append(extra, addr[:]...)
+		extra = append(extra, make([]byte, len(types.BLSPublicKey{}))...)
+	}
+	genesis.ExtraData = append(append(extra, 2), make([]byte, crypto.SignatureLength)...)
+	disk := rawdb.NewMemoryDatabase()
+	defer disk.Close()
+	p := parlia.New(config, disk, nil, genesis.ToBlock().Hash())
+	defer p.Close()
+	p.Authorize(proposer, nil, nil)
+	chain, err := core.NewBlockChain(disk, genesis, p, core.DefaultConfig())
+	require.NoError(t, err)
+	defer chain.Stop()
+	w := &worker{chain: chain, chainConfig: config, engine: p, config: &minerconfig.Config{GasCeil: genesis.GasLimit}, coinbase: signer}
+	w.running.Store(true)
+	first, err := w.prepareWork(&generateParams{coinbase: proposer}, false)
+	require.NoError(t, err)
+	defer first.discard()
+	parent := first.header
+	changes := bal.NewConstructionBlockAccessList()
+	changes.NonceChange(sender, 1, 1)
+	list := changes.ToEncodingObj()
+	s, err := chain.State()
+	require.NoError(t, err)
+	require.NoError(t, s.ApplyBlockAccessList(list))
+	parent.Root = s.IntermediateRoot(config.Rules(parent.Number, false, parent.Time))
+	hash := list.Hash()
+	parent.BlockAccessListHash = &hash
+	sig, err := crypto.Sign(types.SealHash(parent, config.ChainID).Bytes(), parentKey)
+	require.NoError(t, err)
+	copy(parent.Extra[len(parent.Extra)-len(sig):], sig)
+	block := types.NewBlockWithHeader(parent).WithAccessList(list)
+	if handover {
+		require.Nil(t, p.NewBALEarlyMiningChain(chain, parent, proposer))
+		require.Nil(t, p.NewBALEarlyMiningChain(chain, parent, signer))
+	}
+	p.Authorize(signer, nil, nil)
+	e := &earlyWork{
+		EarlyMiningRequest: &core.EarlyMiningRequest{Parent: block},
+		chain:              p.NewBALEarlyMiningChain(chain, parent, signer),
+		result:             make(chan *environment, 1),
+	}
+	require.NotNil(t, e.chain)
+	early, err := w.makeEarlyEnv(e, signer)
+	require.NoError(t, err)
+	defer early.discard()
+	require.Equal(t, block.Hash(), early.evm.Context.GetHash(1))
+	require.Equal(t, parent.ParentHash, early.evm.Context.GetHash(0))
+	require.NotNil(t, w.delay(e.chain, early.header, new(time.Duration)))
+	require.Nil(t, chain.GetHeaderByHash(block.Hash()))
+	_, err = p.NextInTurnValidator(chain, parent)
+	require.Error(t, err, "candidate snapshot leaked into the canonical cache")
+	e.input = early.input()
+	tx := types.MustSignNewTx(key, early.signer, &types.LegacyTx{Nonce: 1, Gas: 30000, GasPrice: big.NewInt(1_000_000_000), To: &common.Address{1}, Value: common.Big1})
+	execute := func(env *environment) {
+		env.state.SetTxContext(tx.Hash(), 0, 1)
+		_, err := w.commitTransaction(env, tx)
+		require.NoError(t, err)
+	}
+	execute(early)
+	status, err := chain.WriteBlockAndSetHead(block, nil, nil, s, nil)
+	require.NoError(t, err)
+	require.Equal(t, core.CanonStatTy, status)
+	require.NoError(t, early.state.UseCommittedReader())
+	normal, err := w.prepareWork(&generateParams{coinbase: signer}, false)
+	require.NoError(t, err)
+	defer normal.discard()
+	e.result <- early
+	require.Same(t, early, w.takeEarlyWork(e, normal.input()))
+	execute(normal)
+	require.Equal(t, normal.header.GasUsed, early.header.GasUsed)
+	require.Equal(t, normal.receipts, early.receipts)
+	require.Equal(t, normal.bal.ToEncodingObj(), early.bal.ToEncodingObj())
+	rules := early.evm.GetRules()
+	require.Equal(t, normal.state.IntermediateRoot(rules), early.state.IntermediateRoot(rules))
+	require.True(t, early.guard())
+	require.NoError(t, early.state.Error())
+	synctest.Test(t, func(t *testing.T) {
+		var signed int
+		p.Authorize(signer, func(accounts.Account, string, []byte) ([]byte, error) {
+			signed++
+			w.setGasTip(big.NewInt(1)) // A new tip only affects future work.
+			return make([]byte, crypto.SignatureLength), nil
+		}, nil)
+		w.resultCh = make(chan *types.Block, 1)
+		h := types.CopyHeader(early.header)
+		seal := func() {
+			h.Time = uint64(time.Now().Unix()) + 1
+			task := &task{block: types.NewBlockWithHeader(h), guard: early.guard}
+			require.NoError(t, w.sealTask(task, make(chan struct{})))
+			synctest.Wait()
+		}
+		seal()
+		time.Sleep(2 * time.Second)
+		require.Len(t, w.resultCh, 1)
+		<-w.resultCh
+
+		seal()
+		w.stop()
+		time.Sleep(2 * time.Second)
+		require.Equal(t, 1, signed)
+		require.Empty(t, w.resultCh)
+	})
+}
+
+func TestEarlyBALPaymentLane(t *testing.T) {
+	list := bal.NewConstructionBlockAccessList()
+	list.StorageRead(paymentlane.ContractAddress, common.Hash{})
+	require.True(t, canApplyEarlyBAL(list.ToEncodingObj()))
+	list.StorageWrite(1, paymentlane.ContractAddress, common.Hash{}, common.Hash{1})
+	require.False(t, canApplyEarlyBAL(list.ToEncodingObj()))
 }
 
 func TestEmptyWorkEthash(t *testing.T) {

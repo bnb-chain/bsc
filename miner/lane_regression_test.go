@@ -20,8 +20,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// laneMinerChain builds an Ethash-driven BSC lane harness and preallocates 0x2007.
-func laneMinerChain(t *testing.T, corruptRatio bool) (*worker, *params.ChainConfig, *types.Header, *types.Header, *ecdsa.PrivateKey) {
+func laneMinerGenesis(t *testing.T, corruptRatio bool) (*core.Genesis, *ecdsa.PrivateKey) {
 	t.Helper()
 
 	code, err := hex.DecodeString(strings.TrimSpace(jenner.RialtoPaymentLaneContract))
@@ -62,6 +61,14 @@ func laneMinerChain(t *testing.T, corruptRatio bool) (*worker, *params.ChainConf
 			crypto.PubkeyToAddress(key.PublicKey): {Balance: new(big.Int).Mul(big.NewInt(1e18), big.NewInt(1e6))},
 		},
 	}
+	return gspec, key
+}
+
+// laneMinerChain builds an Ethash-driven BSC lane harness and preallocates 0x2007.
+func laneMinerChain(t *testing.T, corruptRatio bool) (*worker, *params.ChainConfig, *types.Header, *types.Header, *ecdsa.PrivateKey) {
+	t.Helper()
+	gspec, key := laneMinerGenesis(t, corruptRatio)
+	config := gspec.Config
 	db, blocks, _ := core.GenerateChainWithGenesis(gspec, ethash.NewFullFaker(), 2, nil)
 	chain, err := core.NewBlockChain(db, gspec, ethash.NewFullFaker(), core.DefaultConfig())
 	require.NoError(t, err)
@@ -73,7 +80,7 @@ func laneMinerChain(t *testing.T, corruptRatio bool) (*worker, *params.ChainConf
 	require.True(t, config.IsJenner(parent.Number, parent.Time),
 		"the candidate must be a lane block, or every assertion built on it is vacuous")
 
-	return &worker{chain: chain, chainConfig: &config, engine: ethash.NewFullFaker()}, &config, parent, &types.Header{
+	return &worker{chain: chain, chainConfig: config, engine: ethash.NewFullFaker()}, config, parent, &types.Header{
 		ParentHash: parent.Hash(),
 		Number:     new(big.Int).Add(parent.Number, common.Big1),
 		GasLimit:   parent.GasLimit,
@@ -92,7 +99,7 @@ func TestMakeEnvLeavesNoPrefetcherWhenTheLaneFails(t *testing.T) {
 	const iterations = 20
 	before := runtime.NumGoroutine()
 	for i := 0; i < iterations; i++ {
-		env, err := w.makeEnv(parent, header, common.Address{}, nil, false)
+		env, err := w.makeEnv(parent, header, common.Address{}, false)
 		require.ErrorIs(t, err, paymentlane.ErrCorruptConfig)
 		require.Nil(t, env)
 	}
@@ -105,7 +112,7 @@ func TestMakeEnvLeavesNoPrefetcherWhenTheLaneFails(t *testing.T) {
 func TestBidCommitTransactionBooksNothingForAFailedTransaction(t *testing.T) {
 	w, config, parent, header, key := laneMinerChain(t, false)
 
-	env, err := w.makeEnv(parent, header, common.Address{}, nil, false)
+	env, err := w.makeEnv(parent, header, common.Address{}, false)
 	require.NoError(t, err)
 	require.True(t, env.lane.On(), "the lane must bind, or the assertion below is vacuous")
 

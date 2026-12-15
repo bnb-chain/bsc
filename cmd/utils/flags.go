@@ -718,6 +718,12 @@ var (
 		Value:    *ethconfig.Defaults.Miner.Recommit,
 		Category: flags.MinerCategory,
 	}
+	MinerBALEarlyMiningFlag = &cli.BoolFlag{
+		Name:     "miner.balearlymining",
+		Usage:    "Start building the next block from its parent's BAL during import",
+		Value:    ethconfig.Defaults.Miner.BALEarlyMining,
+		Category: flags.MinerCategory,
+	}
 	MinerDelayLeftoverFlag = &cli.DurationFlag{
 		Name:     "miner.delayleftover",
 		Usage:    "Time reserved to finalize a block",
@@ -2102,6 +2108,9 @@ func setMiner(ctx *cli.Context, cfg *minerconfig.Config) {
 	if ctx.IsSet(MinerRecommitIntervalFlag.Name) {
 		recommitIntervalFlag := ctx.Duration(MinerRecommitIntervalFlag.Name)
 		cfg.Recommit = &recommitIntervalFlag
+	}
+	if ctx.IsSet(MinerBALEarlyMiningFlag.Name) {
+		cfg.BALEarlyMining = ctx.Bool(MinerBALEarlyMiningFlag.Name)
 	}
 	if ctx.IsSet(MinerDelayLeftoverFlag.Name) {
 		minerDelayLeftover := ctx.Duration(MinerDelayLeftoverFlag.Name)

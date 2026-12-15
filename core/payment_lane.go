@@ -63,13 +63,26 @@ func ResolveLaneState(config *params.ChainConfig, engine consensus.Engine, paren
 	if err != nil {
 		return nil, err
 	}
+	return newLaneState(config, engine, header, statedb, meta), nil
+}
+
+// CachedLaneState lets speculative work use only already resolved metadata.
+func CachedLaneState(config *params.ChainConfig, engine consensus.Engine, header *types.Header, statedb *state.StateDB) *LaneState {
+	meta := paymentlanemeta.CachedMeta(statedb)
+	if meta == nil {
+		return nil
+	}
+	return newLaneState(config, engine, header, statedb, meta)
+}
+
+func newLaneState(config *params.ChainConfig, engine consensus.Engine, header *types.Header, statedb *state.StateDB, meta *paymentlanemeta.Meta) *LaneState {
 	return &LaneState{
 		Budget:     paymentlane.Budget{PaymentLaneQuota: meta.Quota(header.GasLimit)},
 		classifier: meta.NewClassifier(systemTxOracle(engine, header), statedb),
 		state:      statedb,
 		gasLimit:   header.GasLimit,
 		amsterdam:  config.IsAmsterdam(header.Number, header.Time),
-	}, nil
+	}
 }
 
 func systemTxOracle(engine consensus.Engine, header *types.Header) paymentlane.SystemTxOracle {

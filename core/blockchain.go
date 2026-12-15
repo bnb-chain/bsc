@@ -404,6 +404,7 @@ type BlockChain struct {
 	rmLogsFeed               event.Feed
 	chainFeed                event.Feed
 	chainHeadFeed            event.Feed
+	earlyMiningCh            chan *EarlyMiningRequest
 	chainBlockFeed           event.Feed
 	logsFeed                 event.Feed
 	blockProcFeed            event.Feed
@@ -2549,7 +2550,14 @@ func (bc *BlockChain) insertChain(ctx context.Context, chain types.Blocks, setHe
 			StatelessSelfValidation: bc.cfg.StatelessSelfValidation,
 			EnableWitnessStats:      bc.cfg.EnableWitnessStats,
 		}
+		var early *EarlyMiningRequest
+		if bc.earlyMiningCh != nil && len(chain) == 1 && setHead && err == nil {
+			early = bc.requestEarlyMining(parent, block, config)
+		}
 		res, err := bc.ProcessBlock(ctx, parent.Root, block, config)
+		if early != nil {
+			early.finish(err == nil && res.status == CanonStatTy)
+		}
 		if err != nil {
 			return nil, it.index, err
 		}
