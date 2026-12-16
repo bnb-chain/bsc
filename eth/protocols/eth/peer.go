@@ -93,6 +93,9 @@ type Peer struct {
 	queuedBlocks    chan *blockPropagation // Queue of blocks to broadcast to the peer
 	queuedBlockAnns chan *types.Block      // Queue of blocks to announce to the peer
 
+	pendingRange atomic.Pointer[BlockRangeUpdatePacket] // Latest unsent local range
+	rangeNotify  chan struct{}                          // Coalesced wakeup for the range broadcaster
+
 	txpool      TxPool // Transaction pool used by the broadcasters for liveness checks
 	blobpool    BlobPool
 	knownTxs    *knownCache        // Set of transaction hashes known to be known by this peer
@@ -144,6 +147,10 @@ func NewPeer(version uint, p *p2p.Peer, rw p2p.MsgReadWriter, txpool TxPool, blo
 		blobpool:        blobpool,
 	}
 	// Start up all the broadcasters
+	if version >= ETH70 {
+		peer.rangeNotify = make(chan struct{}, 1)
+		go peer.broadcastBlockRangeUpdates()
+	}
 	go peer.broadcastBlocks()
 	go peer.broadcastTransactions()
 	go peer.announceTransactions()
@@ -859,6 +866,24 @@ func (p *Peer) RequestTxs(hashes []common.Hash) error {
 		RequestId:                    id,
 		GetPooledTransactionsRequest: hashes,
 	})
+}
+
+// AsyncSendBlockRangeUpdate queues the latest snapshot without waiting for peer I/O.
+// A rewind supersedes any pending announcement even if its height is lower.
+func (p *Peer) AsyncSendBlockRangeUpdate(msg BlockRangeUpdatePacket) {
+	if p.version < ETH70 {
+		return
+	}
+	select {
+	case <-p.term:
+		return
+	default:
+	}
+	p.pendingRange.Store(&msg)
+	select {
+	case p.rangeNotify <- struct{}{}:
+	default: // A wakeup is already pending.
+	}
 }
 
 // SendBlockRangeUpdate sends a notification about our available block range to the peer.

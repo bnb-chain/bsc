@@ -1244,9 +1244,9 @@ func (h *handler) broadcastBlockRange(state *blockRangeState) {
 	msg := state.currentRange()
 	log.Debug("Sending BlockRangeUpdate", "peers", len(peerlist), "earliest", msg.EarliestBlock, "latest", msg.LatestBlock)
 	for _, p := range peerlist {
-		p.SendBlockRangeUpdate(msg)
+		p.AsyncSendBlockRangeUpdate(msg)
 	}
-	state.prev = *state.next.Load()
+	state.prev = msg
 }
 
 // update assigns the values of the next block range update from the chain.

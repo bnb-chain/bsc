@@ -39,6 +39,31 @@ type blockPropagation struct {
 	balPayload []byte
 }
 
+// broadcastBlockRangeUpdates serializes range writes for this peer.
+func (p *Peer) broadcastBlockRangeUpdates() {
+	for {
+		select {
+		case <-p.term:
+			return
+		case <-p.rangeNotify:
+		}
+		// A concurrent update can signal again before we take its snapshot,
+		// leaving a redundant wakeup on the next iteration.
+		msg := p.pendingRange.Swap(nil)
+		if msg == nil {
+			continue
+		}
+		select {
+		case <-p.term:
+			return
+		default:
+		}
+		if err := p.SendBlockRangeUpdate(*msg); err != nil {
+			return
+		}
+	}
+}
+
 // broadcastBlocks is a write loop that multiplexes blocks and block announcements
 // to the remote peer. The goal is to have an async writer that does not lock up
 // node internals and at the same time rate limits queued data.
