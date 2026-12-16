@@ -131,12 +131,16 @@ func (evm *EVM) Run(contract *Contract, input []byte, readOnly bool) (ret []byte
 		mem.Free()
 	}()
 
+	// Only the table loop can enforce the restricted PROOF instruction set.
+	if evm.chainRules.IsPtolemyII && evm.FrameContext.InPureContext() {
+		return evm.execTraced(scope, evm.pureJumpTable())
+	}
 	// The generated fast path resolves its fork gates at generate time, so it
 	// cannot see table changes made by ExtraEips. The same goes for verkle, which
 	// the generator gets no lane for at all. Those configs run the table
 	// loop, as do tracing and the differential test via forceTableLoop.
 	if evm.forceTableLoop || evm.chainRules.IsEIP4762 || len(evm.Config.ExtraEips) > 0 || evm.Config.Tracer != nil {
-		return evm.execTraced(scope)
+		return evm.execTraced(scope, evm.table)
 	}
 	return evm.execUntraced(scope)
 }
@@ -148,14 +152,13 @@ func (evm *EVM) Run(contract *Contract, input []byte, readOnly bool) (ret []byte
 // The differential test also runs this loop without a tracer and compares it
 // against the generated execUntraced, which keeps the two from drifting
 // apart.
-func (evm *EVM) execTraced(scope *ScopeContext) (ret []byte, err error) {
+func (evm *EVM) execTraced(scope *ScopeContext, jumpTable *JumpTable) (ret []byte, err error) {
 	var (
-		op          OpCode     // current opcode
-		jumpTable   *JumpTable = evm.table
-		mem                    = scope.Memory
-		stack                  = scope.Stack
-		contract               = scope.Contract
-		callContext            = scope
+		op          OpCode // current opcode
+		mem         = scope.Memory
+		stack       = scope.Stack
+		contract    = scope.Contract
+		callContext = scope
 		// For optimisation reason we're using uint64 as the program counter.
 		// It's theoretically possible to go above 2^64. The YP defines the PC
 		// to be uint256. Practically much less so feasible.

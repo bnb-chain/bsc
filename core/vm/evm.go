@@ -44,6 +44,9 @@ type (
 )
 
 func (evm *EVM) precompile(addr common.Address) (PrecompiledContract, bool) {
+	if evm.IsProtocolVerifier(addr) {
+		return claimOnly{}, true
+	}
 	if p, ok := evm.precompiles[addr]; ok {
 		if p == DisabledPrecompile {
 			return nil, false
@@ -142,7 +145,8 @@ type EVM struct {
 	StateDB StateDB
 
 	// table is the jump table for the current fork
-	table *JumpTable
+	table     *JumpTable
+	pureTable *JumpTable // Derived lazily for EIP-8141 contract verifiers.
 
 	// depth is the current call stack
 	depth int
@@ -802,14 +806,19 @@ func (evm *EVM) Create2(caller common.Address, code []byte, gas GasBudget, endow
 	return evm.create(caller, code, gas, endowment, contractAddr, CREATE2)
 }
 
-// resolveCode returns the code associated with the provided account. After
-// Prague, it can also resolve code pointed to by a delegation designator.
+// resolveCode returns the code associated with the account. It follows
+// EIP-7702 delegations from Prague and EIP-7851 delegations from PtolemyII.
 func (evm *EVM) resolveCode(addr common.Address) []byte {
 	code := evm.StateDB.GetCode(addr)
 	if !evm.chainRules.IsPrague {
 		return code
 	}
-	if target, ok := types.ParseDelegation(code); ok {
+	if target, ok := types.ParseDelegationForFork(code, evm.chainRules.IsPtolemyII); ok {
+		// A delegation to a protocol verifier resolves to empty code, as one
+		// to a precompile does (EIP-8141).
+		if evm.IsProtocolVerifier(target) {
+			return nil
+		}
 		// Note we only follow one level of delegation.
 		return evm.StateDB.GetCode(target)
 	}
@@ -823,7 +832,10 @@ func (evm *EVM) resolveCode(addr common.Address) []byte {
 func (evm *EVM) resolveCodeHash(addr common.Address) common.Hash {
 	if evm.chainRules.IsPrague {
 		code := evm.StateDB.GetCode(addr)
-		if target, ok := types.ParseDelegation(code); ok {
+		if target, ok := types.ParseDelegationForFork(code, evm.chainRules.IsPtolemyII); ok {
+			if evm.IsProtocolVerifier(target) {
+				return types.EmptyCodeHash
+			}
 			// Note we only follow one level of delegation.
 			return evm.StateDB.GetCodeHash(target)
 		}

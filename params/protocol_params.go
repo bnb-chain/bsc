@@ -38,6 +38,16 @@ const (
 	FrameTxExpiryDataLen          = 8     // Required calldata length of an expiry verifier frame (EIP-8141).
 	FrameTxClaimLength            = 64    // Length of the claim, key || msg, leading a PROOF frame's data (EIP-8141).
 
+	// Gas the protocol verifiers of EIP-8141 charge a PROOF frame on every
+	// input, after the frame's entry access charge.
+	Secp256k1VerifierGas   uint64 = 3000
+	LeanSphincsVerifierGas uint64 = 21200
+
+	// Sizes of the leanSPHINCS public key, PK.seed || PK.root, and signature
+	// that a LEANSPHINCS_VERIFIER proof carries, pk || signature (EIP-8141).
+	LeanSphincsPublicKeyLength = 36
+	LeanSphincsSignatureLength = 5646
+
 	MaximumExtraDataSize  uint64 = 32 // Maximum size extra data may be after Genesis.
 	ForkIDSize            uint64 = 4  // The length of fork id
 	ExpByteGas            uint64 = 10 // Times ceil(log256(exponent)) for the EXP instruction.
@@ -288,6 +298,15 @@ var (
 var (
 	// SystemAddress is where the system-transaction is sent from as per EIP-4788
 	SystemAddress = common.HexToAddress("0xfffffffffffffffffffffffffffffffffffffffe")
+
+	// FrameTxEntryPoint is the caller of DEFAULT and VERIFY mode frames (EIP-8141).
+	FrameTxEntryPoint = common.HexToAddress("0x00000000000000000000000000000000000000aa")
+
+	// Claim-only addresses of the EIP-8141 protocol verifiers, provisional
+	// devnet assignments per EIP-8141@2a8d5a46. Only a PROOF frame targeting
+	// one directly can invoke the verifier; every message call to it halts.
+	Secp256k1VerifierAddress   = common.HexToAddress("0x81a1")
+	LeanSphincsVerifierAddress = common.HexToAddress("0x81a3")
 
 	// EIP-8141 expiry verifier, installed at the PtolemyII boundary on BSC.
 	FrameTxExpiryVerifier     = common.HexToAddress("0x81413f0cF12e9b6a49B1D0439E081c577D57FfFf")
