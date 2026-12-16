@@ -293,7 +293,19 @@ func (t *StateTest) RunNoVerify(subtest StateSubtest, vmconfig vm.Config, snapsh
 		}
 	}
 	post := t.json.Post[subtest.Fork][subtest.Index]
-	msg, err := t.json.Tx.toMessage(post, baseFee)
+	// EIP-8141 gives each frame its own limits and has no top-level
+	// signature. Use the fixture's canonical bytes to preserve the exact
+	// signed payload, including malformed fields in negative tests.
+	var msg *core.Message
+	frameTx := len(post.TxBytes) > 0 && post.TxBytes[0] == types.FrameTxType
+	if frameTx {
+		var tx types.Transaction
+		if err = tx.UnmarshalBinary(post.TxBytes); err == nil {
+			msg, err = core.TransactionToMessage(&tx, types.MakeSigner(config, block.Number(), block.Time()), baseFee)
+		}
+	} else {
+		msg, err = t.json.Tx.toMessage(post, baseFee)
+	}
 	if err != nil {
 		return st, common.Hash{}, 0, err
 	}
@@ -311,7 +323,7 @@ func (t *StateTest) RunNoVerify(subtest StateSubtest, vmconfig vm.Config, snapsh
 	}
 
 	// Try to recover tx with current signer
-	if len(post.TxBytes) != 0 {
+	if !frameTx && len(post.TxBytes) != 0 {
 		var ttx types.Transaction
 		err := ttx.UnmarshalBinary(post.TxBytes)
 		if err != nil {

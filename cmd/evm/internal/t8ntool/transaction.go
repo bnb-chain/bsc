@@ -108,7 +108,9 @@ func Transaction(ctx *cli.Context) error {
 			return NewError(ErrorIO, errors.New("only rlp supported"))
 		}
 	}
-	signer := types.MakeSigner(chainConfig, new(big.Int), 0)
+	timestamp := tests.TransactionTestTime(chainConfig)
+	signer := types.MakeSigner(chainConfig, new(big.Int), timestamp)
+	rules := chainConfig.Rules(common.Big0, true, timestamp)
 
 	// We now have the transactions in 'body', which is supposed to be an
 	// rlp list of transactions
@@ -132,6 +134,12 @@ func Transaction(ctx *cli.Context) error {
 		} else {
 			r.Address = sender
 		}
+		if tx.Type() == types.FrameTxType {
+			quote, err := tx.FrameGasQuote(rules, nil)
+			r.IntrinsicGas, r.Error = quote.Intrinsic, err
+			results = append(results, r)
+			continue
+		}
 		// Check intrinsic gas
 		value, overflow := uint256.FromBig(tx.Value())
 		if overflow {
@@ -139,7 +147,7 @@ func Transaction(ctx *cli.Context) error {
 			// non-zero placeholder so intrinsic gas is still computed and reported.
 			value = uint256.NewInt(1)
 		}
-		rules := chainConfig.Rules(common.Big0, true, 0)
+
 		cost, err := core.IntrinsicGas(tx.Data(), tx.AccessList(), tx.SetCodeAuthorizations(), r.Address, tx.To(), value, rules)
 		if err != nil {
 			r.Error = err
@@ -193,7 +201,7 @@ func Transaction(ctx *cli.Context) error {
 		}
 
 		isOsaka := chainConfig.IsOsaka(new(big.Int), 0)
-		isAmsterdam := chainConfig.IsAmsterdam(new(big.Int), 0)
+		isAmsterdam := chainConfig.IsAmsterdam(new(big.Int), timestamp)
 		if isOsaka && !isAmsterdam && tx.Gas() > params.MaxTxGas {
 			r.Error = errors.New("gas limit exceeds maximum")
 		}
