@@ -1670,6 +1670,9 @@ LOOP:
 
 		// Stage 1 candidate A — legacy SendBid (simBid).
 		bestBid = w.bidFetcher.GetBestBid(bestWork.header.ParentHash)
+		if bestBid != nil && (bestBid.env == nil || !sameBidFork(w.chainConfig, bestWork.header, bestBid.env.header)) {
+			bestBid = nil
+		}
 		if bestBid != nil {
 			bidExistGauge.Inc(1)
 			bestBidGasUsedGauge.Update(int64(bestBid.bid.GasUsed) / 1_000_000)
@@ -1679,7 +1682,7 @@ LOOP:
 		}
 
 		// Stage 1 candidate B — SendBidBlock.
-		bestBidBlock = w.bidFetcher.GetBestBidBlock(parentHash)
+		bestBidBlock = w.cachedBidBlock(parent, bestWork.header)
 		if bestBidBlock != nil {
 			bidBlockExistGauge.Inc(1)
 		}

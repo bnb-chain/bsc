@@ -47,14 +47,14 @@ func TestFrameFeeSplit(t *testing.T) {
 		{"overflowing tip product", 2, big.NewInt(1), maximum, 51, 49, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			tip, returned, err := frameFeeSplit(tc.gas, tc.base, tc.cap, uint256.NewInt(tc.escrow))
+			tip, returned, err := FrameFeeSplit(tc.gas, tc.base, tc.cap, uint256.NewInt(tc.escrow))
 			require.NoError(t, err)
 			require.Equal(t, *uint256.NewInt(tc.tip), tip)
 			require.Equal(t, *uint256.NewInt(tc.returned), returned)
 		})
 	}
 	for _, base := range []*big.Int{big.NewInt(-1), big.NewInt(26), maximum.ToBig(), new(big.Int).Lsh(big.NewInt(1), 256)} {
-		_, _, err := frameFeeSplit(2, base, uint256.NewInt(3), uint256.NewInt(50))
+		_, _, err := FrameFeeSplit(2, base, uint256.NewInt(3), uint256.NewInt(50))
 		require.ErrorIs(t, err, ErrFrameTxInvalidExecution)
 	}
 }

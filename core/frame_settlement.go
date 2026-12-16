@@ -57,7 +57,7 @@ func (st *stateTransition) settleFrameGas(receipts []types.FrameReceipt) (gasUse
 	payerExecution := max(q.Floor, execution-min(execution, refund))
 	gasUsed = payerExecution + state
 	peakUsed = max(beforeRefund, gasUsed)
-	tip, returned, err := frameFeeSplit(gasUsed, st.evm.Context.BaseFee, st.msg.GasTipCap, fc.MaxCost)
+	tip, returned, err := FrameFeeSplit(gasUsed, st.evm.Context.BaseFee, st.msg.GasTipCap, fc.MaxCost)
 	if err != nil {
 		return 0, 0, nil, err
 	}
@@ -89,9 +89,9 @@ func (st *stateTransition) settleFrameGas(receipts []types.FrameReceipt) (gasUse
 	return gasUsed, peakUsed, usage, nil
 }
 
-// frameFeeSplit divides the APPROVE escrow after the base fee burn. Use the
+// FrameFeeSplit divides the APPROVE escrow after the base fee burn. Use the
 // signed tip cap, not the rounded GASPRICE. BSC frames never purchase blob gas.
-func frameFeeSplit(gasUsed uint64, baseFee *big.Int, tipCap, escrow *uint256.Int) (tip, returned uint256.Int, err error) {
+func FrameFeeSplit(gasUsed uint64, baseFee *big.Int, tipCap, escrow *uint256.Int) (tip, returned uint256.Int, err error) {
 	gas := uint256.NewInt(gasUsed)
 	var burned uint256.Int
 	if baseFee != nil {

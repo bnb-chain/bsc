@@ -23,6 +23,7 @@ import (
 	"github.com/ethereum/go-ethereum/core/types/bal"
 	buildertypes "github.com/ethereum/go-ethereum/core/types/builder"
 	"github.com/ethereum/go-ethereum/log"
+	"github.com/ethereum/go-ethereum/params"
 	"github.com/ethereum/go-ethereum/trie"
 )
 
@@ -34,6 +35,33 @@ type bidBlockTaskInfo struct {
 }
 
 var errInvalidBidBlockBlobTx = errors.New("BidBlock blob validation failed")
+
+// PtolemyII installs the expiry verifier in PreExecution. The validator
+// must build or simulate that block locally instead of accepting a BidBlock.
+func bidBlockActivation(config *params.ChainConfig, parent, header *types.Header) bool {
+	return config.IsOnPasteur(header.Number, parent.Time, header.Time) ||
+		config.IsOnJenner(header.Number, parent.Time, header.Time) ||
+		config.IsOnPtolemyII(header.Number, parent.Time, header.Time)
+}
+
+// Bids are cached by parent hash. Two candidates for the same parent can
+// nevertheless straddle a timestamp fork and require different gas rules.
+func sameBidFork(config *params.ChainConfig, header, cached *types.Header) bool {
+	return cached != nil && cached.Number != nil && cached.ParentHash == header.ParentHash && cached.Number.Cmp(header.Number) == 0 &&
+		config.IsPtolemyII(header.Number, header.Time) == config.IsPtolemyII(cached.Number, cached.Time) &&
+		config.IsAmsterdam(header.Number, header.Time) == config.IsAmsterdam(cached.Number, cached.Time)
+}
+
+func (w *worker) cachedBidBlock(parent, header *types.Header) *buildertypes.DecodedBidBlock {
+	if bidBlockActivation(w.chainConfig, parent, header) {
+		return nil
+	}
+	bid := w.bidFetcher.GetBestBidBlock(header.ParentHash)
+	if bid == nil || !sameBidFork(w.chainConfig, header, bid.Header) || bidBlockActivation(w.chainConfig, parent, bid.Header) {
+		return nil
+	}
+	return bid
+}
 
 func validateBidBlockAccessList(header *types.Header, accessList *bal.BlockAccessList, txCount int, amsterdam bool) error {
 	if !amsterdam {
@@ -158,6 +186,24 @@ func (w *worker) prepareBidBlockTask(
 	copy(allTxs, decoded.Txs)
 
 	header := types.CopyHeader(decoded.Header)
+	if decoded.SystemTxStart < 0 || decoded.SystemTxStart > len(allTxs) {
+		return nil, errors.New("invalid BidBlock system tx boundary")
+	}
+	if w.chainConfig.PtolemyIITime != nil {
+		parent := w.chain.CurrentBlock()
+		if parent == nil || parent.Hash() != header.ParentHash {
+			return nil, errors.New("stale BidBlock parent")
+		}
+		if bidBlockActivation(w.chainConfig, parent, header) || w.chainConfig.IsOnAmsterdam(header.Number, parent.Time, header.Time) {
+			return nil, errors.New("BidBlock disabled on hard-fork activation block")
+		}
+		if err := verifyBidBlockFrames(w.chain, w.chainConfig, p, decoded); err != nil {
+			return nil, err
+		}
+		if err := p.VerifyBidBlockSystemTxs(decoded, parent, decoded.SystemTxStart); err != nil {
+			return nil, err
+		}
+	}
 	if err := validateBidBlockBlobTxs(header, allTxs, decoded.Sidecars, decoded.SystemTxStart); err != nil {
 		if errors.Is(err, errInvalidBidBlockBlobTx) {
 			w.revokeBidBlockBuilder(decoded.Builder, err.Error(), decoded.Hash(), decoded.BlockNumber())

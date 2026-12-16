@@ -31,6 +31,7 @@ import (
 	"github.com/ethereum/go-ethereum/params"
 	"github.com/ethereum/go-ethereum/rpc"
 	"github.com/ethereum/go-ethereum/trie"
+	"github.com/holiman/uint256"
 )
 
 const prefetchTxNumber = 50
@@ -592,6 +593,10 @@ func (b *bidSimulator) checkIfBidExceedsTxGasLimit(bid *buildertypes.Bid, parent
 		return nil
 	}
 	for _, tx := range bid.Txs {
+		// Frame gas depends on the prepared candidate, not on the parent.
+		if tx.Type() == types.FrameTxType {
+			continue
+		}
 		if tx.Gas() > cap {
 			log.Debug("discard bid due to per-tx gas limit",
 				"block", bid.BlockNumber,
@@ -719,6 +724,58 @@ func (b *bidSimulator) recordBidBlockBuilder(builder common.Address) {
 	bidBlockBuildersGauge.Update(int64(count))
 }
 
+// validateBidFrames checks fork-dependent payload rules without executing
+// transactions. It also returns the last transaction's limits if it is a
+// frame payment. Actual proof, sender code and nonce checks require replay.
+func validateBidFrames(config *params.ChainConfig, header *types.Header, txs types.Transactions, capacity uint64) (payment types.Limits, err error) {
+	var (
+		signer  types.Signer
+		rules   params.Rules
+		baseFee *uint256.Int
+	)
+	for i, tx := range txs {
+		if tx.Type() != types.FrameTxType {
+			continue
+		}
+		if signer == nil {
+			signer = types.MakeSigner(config, header.Number, header.Time)
+			rules = config.Rules(header.Number, false, header.Time)
+			if header.BaseFee != nil && (header.BaseFee.Sign() < 0 || header.BaseFee.BitLen() > uint256BitLen) {
+				return payment, errors.New("invalid bid base fee")
+			}
+			baseFee = uint256.MustFromBig(header.BaseFee)
+		}
+		quote, err := tx.FrameGasQuote(rules, baseFee)
+		if err != nil {
+			return payment, err
+		}
+		sender, err := types.Sender(signer, tx)
+		if err != nil {
+			return payment, err
+		}
+		if err := core.CheckFrameTxBlacklist(rules, sender, tx.Frames()); err != nil {
+			return payment, err
+		}
+		// This is a per-transaction upper bound. A previous transaction can
+		// return unused gas, so summing signed budgets would reject valid bids.
+		if max(quote.Execution, quote.State) > capacity {
+			return payment, core.ErrGasLimitReached
+		}
+		if i == len(txs)-1 {
+			payment = types.Limits{Execution: quote.Execution, State: quote.State}
+		}
+	}
+	return payment, nil
+}
+
+func verifyBidBlockFrames(chain *core.BlockChain, config *params.ChainConfig, p *parlia.Parlia, decoded *buildertypes.DecodedBidBlock) error {
+	header := decoded.Header
+	reserved := p.EstimateGasReservedForSystemTxs(chain, header)
+	capacity := header.GasLimit - min(header.GasLimit, reserved)
+	_, err := validateBidFrames(config, header, decoded.Txs[:decoded.SystemTxStart], capacity)
+	return err
+}
+
 // preSealVerifyBidBlock validates a BidBlock before admission.
 func (b *bidSimulator) preSealVerifyBidBlock(decoded *buildertypes.DecodedBidBlock) error {
 	start := time.Now()
@@ -769,6 +826,10 @@ func (b *bidSimulator) preSealVerifyBidBlock(decoded *buildertypes.DecodedBidBlo
 		return fmt.Errorf("gasFee exceeds uint256: bitLen %d", decoded.GasFee.BitLen())
 	}
 
+	if err := verifyBidBlockFrames(b.chain, b.chainConfig, parliaEngine, decoded); err != nil {
+		return err
+	}
+
 	// Only cheap sidecar checks run at admission; KZG is checked for the selected BidBlock.
 	if err := b.validateBidBlockBlobSidecars(decoded); err != nil {
 		return err
@@ -781,7 +842,7 @@ func (b *bidSimulator) preSealVerifyBidBlock(decoded *buildertypes.DecodedBidBlo
 		cap = params.MaxTxTotalGas
 	}
 	for _, tx := range decoded.Txs[:decoded.SystemTxStart] {
-		if tx.Gas() > cap {
+		if tx.Type() != types.FrameTxType && tx.Gas() > cap {
 			return fmt.Errorf("%w (cap: %d, tx: %d)", core.ErrGasLimitTooHigh, cap, tx.Gas())
 		}
 	}
@@ -1078,11 +1139,24 @@ func (b *bidSimulator) simBid(interruptCh chan int32, bidRuntime *BidRuntime) {
 	}
 
 	amsterdam := bidRuntime.env.evm.GetRules().IsAmsterdam
+	// The prepared header fixes the fork for all transactions, including
+	// the separately appended payment. Keep ordinary payment rules intact.
+	payment, err := validateBidFrames(b.chainConfig, bidRuntime.env.header, bidTxs, bidRuntime.env.header.GasLimit)
+	if err != nil {
+		return
+	}
+	if payBidTx.Type() != types.FrameTxType {
+		payment.Execution = params.PayBidTxGasLimit
+		if amsterdam {
+			payment.Execution = min(payBidTx.Gas(), params.MaxTxGas)
+			payment.State = payBidTx.Gas()
+		}
+	}
 	// Reserve capacity for the payment appended after greedy merge.
 	if amsterdam {
-		err = bidRuntime.env.gasPool.ReserveGasAmsterdam(min(payBidTx.Gas(), params.MaxTxGas), payBidTx.Gas())
+		err = bidRuntime.env.gasPool.ReserveGasAmsterdam(payment.Execution, payment.State)
 	} else {
-		err = bidRuntime.env.gasPool.CheckGasLegacy(params.PayBidTxGasLimit)
+		err = bidRuntime.env.gasPool.CheckGasLegacy(payment.Execution)
 	}
 	if err != nil {
 		return
@@ -1164,6 +1238,15 @@ func (b *bidSimulator) simBid(interruptCh chan int32, bidRuntime *BidRuntime) {
 			tx := bidRuntime.env.txs[i]
 			if !b.txpool.Has(tx.Hash()) {
 				bidGasUsed += receipt.GasUsed
+				if tx.Type() == types.FrameTxType {
+					fee, feeErr := frameBidGasFee(tx, receipt.GasUsed, bidRuntime.env.evm.GetRules(), bidRuntime.env.header.BaseFee)
+					if feeErr != nil {
+						err = feeErr
+						return
+					}
+					bidGasFee.Add(bidGasFee, fee)
+					continue
+				}
 				effectiveTip, er := tx.EffectiveGasTip(bidRuntime.env.header.BaseFee)
 				if er != nil {
 					err = errors.New("failed to calculate effective tip")
@@ -1227,9 +1310,9 @@ func (b *bidSimulator) simBid(interruptCh chan int32, bidRuntime *BidRuntime) {
 
 	// commit payBidTx at the end of the block
 	if amsterdam {
-		err = bidRuntime.env.gasPool.ReleaseGasAmsterdam(min(payBidTx.Gas(), params.MaxTxGas), payBidTx.Gas())
+		err = bidRuntime.env.gasPool.ReleaseGasAmsterdam(payment.Execution, payment.State)
 	} else {
-		err = bidRuntime.env.gasPool.AddGas(params.PayBidTxGasLimit)
+		err = bidRuntime.env.gasPool.AddGas(payment.Execution)
 	}
 	if err != nil {
 		return
@@ -1371,6 +1454,12 @@ func (r *BidRuntime) commitTransaction(chain *core.BlockChain, chainConfig *para
 		env = r.env
 		sc  *types.BlobSidecar
 	)
+
+	// Leave the payment lane and any outstanding reservation untouched.
+	// ApplyTransaction charges the transaction once, after this check.
+	if tx.Type() == types.FrameTxType && !env.admitsTransaction(tx) {
+		return core.ErrGasLimitReached
+	}
 
 	// Start executing the transaction
 	r.env.state.SetTxContext(tx.Hash(), r.env.tcount, uint32(r.env.tcount+1))
