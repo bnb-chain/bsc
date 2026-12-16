@@ -102,6 +102,9 @@ type StateUpdate struct {
 
 	Codes map[common.Address]*ContractCode // Codes contains the set of dirty codes
 	Nodes *trienode.MergedNodeSet          // Aggregated dirty nodes caused by state changes
+
+	// Merging deletes and updates otherwise loses storage-reset boundaries.
+	recreated map[common.Address]struct{}
 }
 
 // Empty returns a flag indicating the state transition is empty or not.
@@ -119,6 +122,7 @@ func NewStateUpdate(typ StorageKeyEncoding, originRoot common.Hash, root common.
 		storages       = make(map[common.Hash]map[common.Hash]common.Hash)
 		storagesOrigin = make(map[common.Address]map[common.Hash]common.Hash)
 		codes          = make(map[common.Address]*ContractCode)
+		recreated      map[common.Address]struct{}
 	)
 	// Since some accounts might be deleted and recreated within the same
 	// block, deletions must be aggregated first.
@@ -147,6 +151,11 @@ func NewStateUpdate(typ StorageKeyEncoding, originRoot common.Hash, root common.
 		// present in the aggregated AccountsOrigin set, skip it.
 		if _, found := accountsOrigin[addr]; !found {
 			accountsOrigin[addr] = op.Origin
+		} else {
+			if recreated == nil {
+				recreated = make(map[common.Address]struct{})
+			}
+			recreated[addr] = struct{}{}
 		}
 		// Aggregate the storage mutation list. If a slot in op.storages is
 		// already present in aggregated storages set, the value will be
@@ -188,6 +197,7 @@ func NewStateUpdate(typ StorageKeyEncoding, originRoot common.Hash, root common.
 		StorageKeyType: typ,
 		Codes:          codes,
 		Nodes:          nodes,
+		recreated:      recreated,
 	}
 }
 

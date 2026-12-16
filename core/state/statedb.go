@@ -1632,6 +1632,16 @@ func (s *StateDB) Commit(rules params.Rules, block uint64) (common.Hash, error) 
 	return ret.Root, nil
 }
 
+// CommitWithChanges commits once, returning only the local pool summary.
+// Unlike CommitWithUpdate, it does not load previous bytecode for tracing.
+func (s *StateDB) CommitWithChanges(rules params.Rules, block uint64) (common.Hash, *LocalChanges, error) {
+	update, err := s.commitAndFlush(rules, block, false)
+	if err != nil {
+		return common.Hash{}, nil, err
+	}
+	return update.Root, update.LocalChanges(), nil
+}
+
 // CommitWithUpdate writes the state mutations and returns the state update for
 // external processing (e.g., live tracing hooks or size tracker).
 func (s *StateDB) CommitWithUpdate(rules params.Rules, block uint64) (common.Hash, *StateUpdate, error) {
