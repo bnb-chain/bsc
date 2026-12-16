@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"math"
 
+	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/params"
 )
 
@@ -81,6 +82,16 @@ func (gp *GasPool) CheckGasAmsterdam(executionReservation, stateReservation uint
 		return ErrGasLimitReached
 	}
 	return nil
+}
+
+// CheckFrameGas reserves the full legacy budget before Amsterdam. Under
+// EIP-8037 each dimension only needs to fit, including existing reservations.
+// Actual execution and net state growth are charged once at settlement.
+func (gp *GasPool) CheckFrameGas(rules params.Rules, quote *types.FrameGasQuote) error {
+	if rules.IsAmsterdam {
+		return gp.CheckGasAmsterdam(quote.Execution, quote.State)
+	}
+	return gp.CheckGasLegacy(quote.MaxGas)
 }
 
 // ReserveGasAmsterdam leaves room for a later transaction without charging gas used.

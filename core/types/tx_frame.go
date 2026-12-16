@@ -313,21 +313,11 @@ func (tx *FrameTx) hash() common.Hash {
 	return prefixedRlpHash(FrameTxType, []common.Hash{tx.sigHash(nil), witnessHash})
 }
 
-func (tx *FrameTx) copy() TxData {
-	cpy := &FrameTx{
-		NonceKeys:           make([]*uint256.Int, len(tx.NonceKeys)),
-		Nonce:               tx.Nonce,
-		Sender:              tx.Sender,
-		Frames:              make([]Frame, len(tx.Frames)),
-		BlobVersionedHashes: make([]common.Hash, len(tx.BlobVersionedHashes)),
-
-		ChainID: new(uint256.Int),
-		Fees: Fees{
-			MaxFee:               new(uint256.Int),
-			MaxPriorityFeePerGas: new(uint256.Int),
-		},
-	}
-	for i, frame := range tx.Frames {
+// CopyFrames copies the frame list and all nested fields so a mutable
+// execution message cannot alter the transaction's signed envelope.
+func CopyFrames(frames []Frame) []Frame {
+	cpy := make([]Frame, len(frames))
+	for i, frame := range frames {
 		var target *common.Address
 		if frame.Target != nil {
 			t := *frame.Target
@@ -337,7 +327,7 @@ func (tx *FrameTx) copy() TxData {
 		if frame.Value != nil {
 			value.Set(frame.Value)
 		}
-		cpy.Frames[i] = Frame{
+		cpy[i] = Frame{
 			Mode:      frame.Mode,
 			Flags:     frame.Flags,
 			Target:    target,
@@ -345,6 +335,23 @@ func (tx *FrameTx) copy() TxData {
 			Value:     value,
 			Data:      common.CopyBytes(frame.Data),
 		}
+	}
+	return cpy
+}
+
+func (tx *FrameTx) copy() TxData {
+	cpy := &FrameTx{
+		NonceKeys:           make([]*uint256.Int, len(tx.NonceKeys)),
+		Nonce:               tx.Nonce,
+		Sender:              tx.Sender,
+		Frames:              CopyFrames(tx.Frames),
+		BlobVersionedHashes: make([]common.Hash, len(tx.BlobVersionedHashes)),
+
+		ChainID: new(uint256.Int),
+		Fees: Fees{
+			MaxFee:               new(uint256.Int),
+			MaxPriorityFeePerGas: new(uint256.Int),
+		},
 	}
 	for i, key := range tx.NonceKeys {
 		if key != nil {
