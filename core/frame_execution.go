@@ -220,6 +220,9 @@ func (st *stateTransition) applyFrames() (*common.Address, []types.FrameReceipt,
 		// The ORIGIN opcode returns the frame caller throughout all call
 		// depths, and transient storage is discarded between frames.
 		st.evm.TxContext.Origin = caller
+		if hooks := st.evm.Config.Tracer; hooks != nil && hooks.OnFrameStart != nil && !st.prefixOnly {
+			hooks.OnFrameStart(i, caller, frame.ResolvedTarget(msg.From))
+		}
 		st.state.ClearTransientStorage()
 
 		if frame.Mode == types.ModeProof {

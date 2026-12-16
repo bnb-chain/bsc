@@ -50,6 +50,11 @@ func NewHookedState(stateDb *StateDB, hooks *tracing.Hooks) *hookedStateDB {
 	return s
 }
 
+// WithoutHooks returns the underlying state for calls outside the trace.
+func (s *hookedStateDB) WithoutHooks() *StateDB {
+	return s.inner
+}
+
 func (s *hookedStateDB) CreateAccount(addr common.Address) {
 	s.inner.CreateAccount(addr)
 }

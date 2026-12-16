@@ -142,6 +142,15 @@ type (
 	// TxEndHook is called after the execution of a transaction ends.
 	TxEndHook = func(receipt *types.Receipt, err error)
 
+	// FrameStartHook reports the start of a transaction frame, including proof
+	// verification and protocol defaults that never enter the EVM. Skipped
+	// frames only appear in the final receipt.
+	FrameStartHook = func(index int, caller, target common.Address)
+
+	// TxGasUsageHook reports the final Amsterdam settlement once per transaction,
+	// after cross-frame refills and batch rollbacks and before TxEndHook.
+	TxGasUsageHook = func(usage TxGasUsage)
+
 	// EnterHook is invoked when the processing of a message starts.
 	//
 	// Take note that EnterHook, when in the context of a live tracer, can be invoked
@@ -335,6 +344,8 @@ type Hooks struct {
 	// VM events
 	OnTxStart     TxStartHook
 	OnTxEnd       TxEndHook
+	OnFrameStart  FrameStartHook
+	OnTxGasUsage  TxGasUsageHook
 	OnEnter       EnterHook
 	OnEnterV2     EnterHookV2
 	OnExit        ExitHook
@@ -565,8 +576,8 @@ const (
 // pre-Amsterdam call sites can populate it as Gas{Execution: g} without loss
 // of fidelity relative to the legacy single-uint64 hook.
 type Gas struct {
-	Execution uint64 // Execution is the budget for ordinary execution gas.
-	State     uint64 // State is the budget dedicated to state-access gas (zero pre-Amsterdam).
+	Execution uint64 `json:"execution"` // Execution is the budget for ordinary execution gas.
+	State     uint64 `json:"state"`     // State is the budget dedicated to state-access gas (zero pre-Amsterdam).
 }
 
 // TxGasUsage is the EIP-8037 gas settlement of a transaction.
@@ -574,11 +585,11 @@ type TxGasUsage struct {
 	// Block is the transaction's contribution to the block's execution- and
 	// state-gas counters. The execution part includes the calldata floor and,
 	// per EIP-7778, is not reduced by the refund.
-	Block Gas
+	Block Gas `json:"block"`
 
 	// Refund is the EIP-3529 refund, capped at a fifth of the gas used before
 	// refunds, as applied before the calldata floor.
-	Refund uint64
+	Refund uint64 `json:"refund"`
 }
 
 // GasChangeReason is used to indicate the reason for a gas change, useful

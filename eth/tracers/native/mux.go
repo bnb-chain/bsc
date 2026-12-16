@@ -77,6 +77,8 @@ func NewMuxTracer(names []string, objects []*tracers.Tracer) (*tracers.Tracer, e
 	return &tracers.Tracer{
 		Hooks: &tracing.Hooks{
 			OnTxStart:                 t.OnTxStart,
+			OnFrameStart:              t.OnFrameStart,
+			OnTxGasUsage:              t.OnTxGasUsage,
 			OnTxEnd:                   t.OnTxEnd,
 			OnEnterV2:                 t.OnEnterV2,
 			OnExitV2:                  t.OnExitV2,
@@ -142,6 +144,22 @@ func (t *muxTracer) OnTxStart(env *tracing.VMContext, tx *types.Transaction, fro
 	for _, t := range t.tracers {
 		if t.OnTxStart != nil {
 			t.OnTxStart(env, tx, from)
+		}
+	}
+}
+
+func (t *muxTracer) OnFrameStart(index int, caller, target common.Address) {
+	for _, t := range t.tracers {
+		if t.OnFrameStart != nil {
+			t.OnFrameStart(index, caller, target)
+		}
+	}
+}
+
+func (t *muxTracer) OnTxGasUsage(usage tracing.TxGasUsage) {
+	for _, t := range t.tracers {
+		if t.OnTxGasUsage != nil {
+			t.OnTxGasUsage(usage)
 		}
 	}
 }

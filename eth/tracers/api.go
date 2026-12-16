@@ -36,7 +36,6 @@ import (
 	"github.com/ethereum/go-ethereum/core/rawdb"
 	"github.com/ethereum/go-ethereum/core/state"
 	"github.com/ethereum/go-ethereum/core/systemcontracts"
-	"github.com/ethereum/go-ethereum/core/tracing"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/core/vm"
 	"github.com/ethereum/go-ethereum/eth/tracers/logger"
@@ -47,7 +46,6 @@ import (
 	"github.com/ethereum/go-ethereum/params"
 	"github.com/ethereum/go-ethereum/rlp"
 	"github.com/ethereum/go-ethereum/rpc"
-	"github.com/holiman/uint256"
 )
 
 const (
@@ -270,21 +268,7 @@ func (api *API) traceChain(start, end *types.Block, config *TraceConfig, closed 
 				)
 				// Trace all the transactions contained within
 				for i, tx := range task.block.Transactions() {
-					// upgrade built-in system contract before system txs if Feynman is enabled
-					if beforeSystemTx {
-						if posa, ok := api.backend.Engine().(consensus.PoSA); ok {
-							if isSystem, _ := posa.IsSystemTransaction(tx, task.block.Header()); isSystem {
-								balance := task.statedb.GetBalance(consensus.SystemAddress)
-								if balance.Cmp(common.U2560) > 0 {
-									task.statedb.SetBalance(consensus.SystemAddress, uint256.NewInt(0), tracing.BalanceChangeUnspecified)
-									task.statedb.AddBalance(blockCtx.Coinbase, balance, tracing.BalanceChangeUnspecified)
-								}
-
-								systemcontracts.TryUpdateBuildInSystemContract(api.backend.ChainConfig(), task.block.Number(), task.parent.Time(), task.block.Time(), task.statedb, false)
-								beforeSystemTx = false
-							}
-						}
-					}
+					beforeSystemTx = !PrepareSystemTransaction(api.backend.ChainConfig(), api.backend.Engine(), task.block, task.parent.Time(), task.statedb, tx, beforeSystemTx)
 
 					msg, _ := core.TransactionToMessage(tx, signer, task.block.BaseFee())
 					txctx := &Context{
@@ -555,27 +539,11 @@ func (api *API) IntermediateRoots(ctx context.Context, hash common.Hash, config 
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		if posa, ok := api.backend.Engine().(consensus.PoSA); ok {
-			if isSystem, _ := posa.IsSystemTransaction(tx, block.Header()); isSystem {
-				balance := statedb.GetBalance(consensus.SystemAddress)
-				if balance.Cmp(common.U2560) > 0 {
-					statedb.SetBalance(consensus.SystemAddress, uint256.NewInt(0), tracing.BalanceChangeUnspecified)
-					statedb.AddBalance(vmctx.Coinbase, balance, tracing.BalanceChangeUnspecified)
-				}
-
-				if beforeSystemTx {
-					systemcontracts.TryUpdateBuildInSystemContract(api.backend.ChainConfig(), block.Number(), parent.Time(), block.Time(), statedb, false)
-					beforeSystemTx = false
-				}
-			}
-		}
+		beforeSystemTx = !PrepareSystemTransaction(chainConfig, api.backend.Engine(), block, parent.Time(), statedb, tx, beforeSystemTx)
 
 		msg, _ := core.TransactionToMessage(tx, signer, block.BaseFee())
-		if !beforeSystemTx {
-			msg.SkipNonceCheck().SkipEOACheck().SkipGasLimitCapCheck().SkipExecutionGasCapCheck()
-		}
 		statedb.SetTxContext(tx.Hash(), i, uint32(i+1))
-		if _, err := core.ApplyMessage(evm, msg, nil); err != nil {
+		if _, err := ReplayMessage(evm, msg, !beforeSystemTx); err != nil {
 			log.Warn("Tracing intermediate roots did not complete", "txindex", i, "txhash", tx.Hash(), "err", err)
 			// We intentionally don't return the error here: if we do, then the RPC server will not
 			// return the roots. Most likely, the caller already knows that a certain transaction fails to
@@ -646,21 +614,7 @@ func (api *API) traceBlock(ctx context.Context, block *types.Block, config *Trac
 		beforeSystemTx = true
 	)
 	for i, tx := range txs {
-		// upgrade built-in system contract before system txs if Feynman is enabled
-		if beforeSystemTx {
-			if posa, ok := api.backend.Engine().(consensus.PoSA); ok {
-				if isSystem, _ := posa.IsSystemTransaction(tx, block.Header()); isSystem {
-					balance := statedb.GetBalance(consensus.SystemAddress)
-					if balance.Cmp(common.U2560) > 0 {
-						statedb.SetBalance(consensus.SystemAddress, uint256.NewInt(0), tracing.BalanceChangeUnspecified)
-						statedb.AddBalance(blockCtx.Coinbase, balance, tracing.BalanceChangeUnspecified)
-					}
-
-					systemcontracts.TryUpdateBuildInSystemContract(api.backend.ChainConfig(), block.Number(), parent.Time(), block.Time(), statedb, false)
-					beforeSystemTx = false
-				}
-			}
-		}
+		beforeSystemTx = !PrepareSystemTransaction(api.backend.ChainConfig(), api.backend.Engine(), block, parent.Time(), statedb, tx, beforeSystemTx)
 
 		// Generate the next state snapshot fast without tracing
 		msg, _ := core.TransactionToMessage(tx, signer, block.BaseFee())
@@ -740,21 +694,7 @@ func (api *API) traceBlockParallel(ctx context.Context, block *types.Block, stat
 
 txloop:
 	for i, tx := range txs {
-		// upgrade built-in system contract before system txs if Feynman is enabled
-		if beforeSystemTx {
-			if posa, ok := api.backend.Engine().(consensus.PoSA); ok {
-				if isSystem, _ := posa.IsSystemTransaction(tx, block.Header()); isSystem {
-					balance := statedb.GetBalance(consensus.SystemAddress)
-					if balance.Cmp(common.U2560) > 0 {
-						statedb.SetBalance(consensus.SystemAddress, uint256.NewInt(0), tracing.BalanceChangeUnspecified)
-						statedb.AddBalance(block.Header().Coinbase, balance, tracing.BalanceChangeUnspecified)
-					}
-
-					systemcontracts.TryUpdateBuildInSystemContract(api.backend.ChainConfig(), block.Number(), parent.Time(), block.Time(), statedb, false)
-					beforeSystemTx = false
-				}
-			}
-		}
+		beforeSystemTx = !PrepareSystemTransaction(api.backend.ChainConfig(), api.backend.Engine(), block, parent.Time(), statedb, tx, beforeSystemTx)
 
 		// Send the trace task over for execution
 		task := &txTraceTask{statedb: statedb.Copy(), index: i, isSystemTx: !beforeSystemTx}
@@ -767,11 +707,8 @@ txloop:
 
 		// Generate the next state snapshot fast without tracing
 		msg, _ := core.TransactionToMessage(tx, signer, block.BaseFee())
-		if !beforeSystemTx {
-			msg.SkipNonceCheck().SkipEOACheck().SkipGasLimitCapCheck().SkipExecutionGasCapCheck()
-		}
 		statedb.SetTxContext(tx.Hash(), i, uint32(i+1))
-		if _, err := core.ApplyMessage(evm, msg, nil); err != nil {
+		if _, err := ReplayMessage(evm, msg, !beforeSystemTx); err != nil {
 			failed = err
 			break txloop
 		}
@@ -847,33 +784,16 @@ func (api *API) standardTraceBlockToFile(ctx context.Context, block *types.Block
 	core.PreExecution(ctx, block.BeaconRoot(), parent.Header(), chainConfig, evm, block.Number(), block.Time())
 
 	for i, tx := range block.Transactions() {
-		// upgrade built-in system contract before system txs if Feynman is enabled
-		if beforeSystemTx {
-			if posa, ok := api.backend.Engine().(consensus.PoSA); ok {
-				if isSystem, _ := posa.IsSystemTransaction(tx, block.Header()); isSystem {
-					balance := statedb.GetBalance(consensus.SystemAddress)
-					if balance.Cmp(common.U2560) > 0 {
-						statedb.SetBalance(consensus.SystemAddress, uint256.NewInt(0), tracing.BalanceChangeUnspecified)
-						statedb.AddBalance(vmctx.Coinbase, balance, tracing.BalanceChangeUnspecified)
-					}
-
-					systemcontracts.TryUpdateBuildInSystemContract(chainConfig, block.Number(), parent.Time(), block.Time(), statedb, false)
-					beforeSystemTx = false
-				}
-			}
-		}
+		beforeSystemTx = !PrepareSystemTransaction(chainConfig, api.backend.Engine(), block, parent.Time(), statedb, tx, beforeSystemTx)
 
 		// Prepare the transaction for un-traced execution
 		msg, err := core.TransactionToMessage(tx, signer, block.BaseFee())
 		if err != nil {
 			return dumps, err
 		}
-		if !beforeSystemTx {
-			msg.SkipNonceCheck().SkipEOACheck().SkipGasLimitCapCheck().SkipExecutionGasCapCheck()
-		}
 		if txHash != (common.Hash{}) && tx.Hash() != txHash {
 			// Process the tx to update state, but don't trace it.
-			_, err := core.ApplyMessage(evm, msg, nil)
+			_, err := ReplayMessage(evm, msg, !beforeSystemTx)
 			if err != nil {
 				return dumps, err
 			}
@@ -907,7 +827,7 @@ func (api *API) standardTraceBlockToFile(ctx context.Context, block *types.Block
 		if tracer.OnTxStart != nil {
 			tracer.OnTxStart(evm.GetVMContext(), tx, msg.From)
 		}
-		_, err = core.ApplyMessage(evm, msg, nil)
+		_, err = ReplayMessage(evm, msg, !beforeSystemTx)
 		evm.Release()
 		if writer != nil {
 			writer.Flush()
@@ -973,7 +893,7 @@ func (api *API) TraceTransaction(ctx context.Context, hash common.Hash, config *
 	}
 
 	var isSystemTx bool
-	if posa, ok := api.backend.Engine().(consensus.PoSA); ok {
+	if posa, ok := api.backend.Engine().(consensus.PoSA); ok && tx.Type() != types.FrameTxType {
 		if isSystem, _ := posa.IsSystemTransaction(tx, block.Header()); isSystem {
 			isSystemTx = true
 		}
@@ -1147,6 +1067,13 @@ func (api *API) traceTx(ctx context.Context, tx *types.Transaction, message *cor
 	}()
 	defer cancel()
 
+	statedb.SetTxContext(txctx.TxHash, txctx.TxIndex, uint32(txctx.TxIndex+1))
+	if isSystemTx && evm.GetRules().IsPtolemyII {
+		if err := traceSystemTx(evm, message, tx, txctx); err != nil {
+			return nil, fmt.Errorf("tracing system transaction: %w", err)
+		}
+		return tracer.GetResult()
+	}
 	var intrinsicGas uint64
 	// Run the transaction with tracing enabled.
 	if isSystemTx {
@@ -1155,10 +1082,12 @@ func (api *API) traceTx(ctx context.Context, tx *types.Transaction, message *cor
 		message.SkipNonceCheck().SkipEOACheck().SkipGasLimitCapCheck().SkipExecutionGasCapCheck()
 	}
 
-	// Call Prepare to clear out the statedb access list
-	statedb.SetTxContext(txctx.TxHash, txctx.TxIndex, uint32(txctx.TxIndex+1))
-
-	_, _, err = core.ApplyTransactionWithEVM(ctx, message, core.NewGasPool(message.GasLimit), statedb, vmctx.BlockNumber, txctx.BlockHash, vmctx.Time, tx, evm)
+	gasLimit := message.GasLimit
+	if message.IsFrameTx() {
+		// The signed budgets are priced against the target block in preCheckFrame.
+		gasLimit = vmctx.GasLimit
+	}
+	_, _, err = core.ApplyTransactionWithEVM(ctx, message, core.NewGasPool(gasLimit), statedb, vmctx.BlockNumber, txctx.BlockHash, vmctx.Time, tx, evm)
 	if err != nil {
 		return nil, fmt.Errorf("tracing failed: %w", err)
 	}

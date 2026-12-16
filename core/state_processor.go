@@ -343,6 +343,44 @@ func NewSystemTxStateDB(statedb vm.StateDB, accessList *bal.ConstructionBlockAcc
 	return &systemTxStateDB{StateDB: statedb, accessList: accessList}
 }
 
+// ApplyParliaMessage executes a system call shared by consensus and debug
+// replay. It does not charge intrinsic gas, issue refunds or advance the
+// nonce. Only a successful, included transaction may advance the nonce.
+func ApplyParliaMessage(msg *Message, evm *vm.EVM) (uint64, error) {
+	state := evm.StateDB
+	if evm.ChainConfig().IsCancun(evm.Context.BlockNumber, evm.Context.Time) {
+		rules := evm.GetRules()
+		state.Prepare(rules, msg.From, evm.Context.Coinbase, msg.To, vm.ActivePrecompiles(rules), msg.AccessList)
+	} else {
+		state.ClearAccessList()
+	}
+
+	gasBudget := vm.NewGasBudget(msg.GasLimit, 0)
+	ret, leftOverGas, err := evm.Call(
+		msg.From,
+		*msg.To,
+		msg.Data,
+		gasBudget,
+		msg.Value,
+	)
+	if err != nil {
+		log.Error("apply message failed", "msg", string(ret), "err", err)
+	}
+	return leftOverGas.Used(gasBudget), err
+}
+
+// SystemTxProbeState removes the BAL and tracing wrappers for a speculative
+// system call. It shares the original state; the caller must revert its writes.
+func SystemTxProbeState(db vm.StateDB) vm.StateDB {
+	if wrapped, ok := db.(*systemTxStateDB); ok {
+		db = wrapped.StateDB
+	}
+	if traced, ok := db.(interface{ WithoutHooks() *state.StateDB }); ok {
+		return traced.WithoutHooks()
+	}
+	return db
+}
+
 func (s *systemTxStateDB) Finalise(rules params.Rules) *bal.ConstructionBlockAccessList {
 	list := s.StateDB.Finalise(rules)
 	s.accessList.Merge(list)
@@ -434,6 +472,9 @@ func applyTransactionWithEVM(ctx context.Context, msg *Message, gp *GasPool, sta
 		statedb.AccessEvents().Merge(evm.AccessEvents)
 	}
 	receipt = makeReceipt(evm, result, statedb, blockNumber, blockHash, blockTime, tx, gp.CumulativeUsed(), root)
+	if hooks := evm.Config.Tracer; hooks != nil && hooks.OnTxGasUsage != nil && result.GasUsage != nil {
+		hooks.OnTxGasUsage(*result.GasUsage)
+	}
 	if withBloom {
 		receipt.Bloom = types.CreateBloom(receipt)
 	}

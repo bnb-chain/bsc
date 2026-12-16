@@ -338,19 +338,28 @@ func testParliaSystemTransactionBAL(t *testing.T, migrated bool) {
 	}
 	// A non-turn block requires a slash before the deposit. A failed
 	// slash is omitted by the producer and its callback must not persist.
-	for _, revert := range []bool{false, true} {
-		name := "slash"
-		if revert {
-			name = "reverting slash"
-		}
-		t.Run(name, func(t *testing.T) {
+	for _, tc := range []struct {
+		name                         string
+		revert, amsterdam, noDeposit bool
+	}{
+		{"slash", false, true, false},
+		{"reverting slash", true, true, false},
+		{"reverting slash no deposit", true, true, true},
+		{"P slash", false, false, false},
+		{"P reverting slash", true, false, false},
+		{"P reverting slash no deposit", true, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			slash := common.HexToAddress(systemcontracts.SlashContract)
 			origin, err := state.New(parent.Root, state.NewDatabase(tdb, nil))
 			require.NoError(t, err)
 			// Only slash should invoke the callback in this fixture.
 			origin.SetCode(validatorContract, []byte{byte(vm.STOP)}, tracing.CodeChangeUnspecified)
-			code := common.FromHex("0x5f5f5f5f5f61abcd5af150")
-			if revert {
+			code := common.FromHex("0x5f5f5f5f5f61abcd5af15060015f555f5fa0") // CALL, SSTORE and LOG0
+			if tc.noDeposit {
+				origin.SetBalance(consensus.SystemAddress, new(uint256.Int), tracing.BalanceChangeUnspecified)
+			}
+			if tc.revert {
 				code = append(code, byte(vm.PUSH0), byte(vm.PUSH0), byte(vm.REVERT))
 			}
 			origin.SetCode(slash, code, tracing.CodeChangeUnspecified)
@@ -364,7 +373,10 @@ func testParliaSystemTransactionBAL(t *testing.T, migrated bool) {
 			engine.recentSnaps.Add(prev.Hash(), snap)
 			next := types.CopyHeader(header)
 			next.ParentHash, next.Difficulty = prev.Hash(), diffNoTurn
-			next.GasUsed, next.BlockAccessListHash = 0, nil
+			next.GasUsed, next.BlockAccessListHash, next.Bloom = 0, nil, types.Bloom{}
+			if !tc.amsterdam {
+				next.Time = 3
+			}
 			newState := func() *state.StateDB {
 				db, err := state.New(prev.Root, state.NewDatabase(tdb, nil))
 				require.NoError(t, err)
@@ -378,8 +390,17 @@ func testParliaSystemTransactionBAL(t *testing.T, migrated bool) {
 			require.NoError(t, err)
 			tail := packed.Transactions()
 			wantCode := types.AddressToEIP7851Delegation(newTarget)
-			if revert {
-				require.Len(t, tail, 1)
+			if tc.revert {
+				if tc.noDeposit {
+					require.Empty(t, tail)
+				} else {
+					require.Len(t, tail, 1)
+				}
+				if tc.amsterdam {
+					for _, acc := range *packed.AccessList() {
+						require.NotContains(t, []common.Address{authority, oldTarget, slash}, acc.Address, "omitted slash contaminated the BAL")
+					}
+				}
 				wantCode = types.AddressToDelegation(oldTarget)
 			} else {
 				require.Len(t, tail, 2)
@@ -388,13 +409,39 @@ func testParliaSystemTransactionBAL(t *testing.T, migrated bool) {
 				require.NoError(t, err)
 				require.Equal(t, payload, tail[0].Data())
 			}
-			require.Equal(t, validatorContract, *tail[len(tail)-1].To())
 			require.True(t, produced.GetBalance(consensus.SystemAddress).IsZero())
-			require.Equal(t, uint256.NewInt(100), produced.GetBalance(validatorContract))
+			if !tc.noDeposit {
+				require.Equal(t, validatorContract, *tail[len(tail)-1].To())
+				require.Equal(t, uint256.NewInt(100), produced.GetBalance(validatorContract))
+			}
+			if tc.revert {
+				require.Zero(t, produced.GetState(slash, common.Hash{}))
+				for _, log := range produced.Logs() {
+					require.NotEqual(t, slash, log.Address)
+				}
+			}
 			require.Equal(t, wantCode, produced.GetCode(authority))
 			require.Zero(t, produced.GetPendingDelegation(authority))
-			for _, serial := range []bool{true, false} {
-				cfg := vm.Config{DisableParallelExecution: serial}
+
+			events := 0
+			hooks := &tracing.Hooks{
+				OnStorageChange: func(addr common.Address, _, _, _ common.Hash) {
+					if addr == slash {
+						events++
+					}
+				},
+				OnLog: func(log *types.Log) {
+					if log.Address == slash {
+						events++
+					}
+				},
+			}
+			cfgs := []vm.Config{{Tracer: hooks}, {DisableParallelExecution: true}}
+			if tc.amsterdam {
+				cfgs = append(cfgs, vm.Config{})
+			}
+			for _, cfg := range cfgs {
+				events = 0
 				current := newState()
 				proc := core.NewStateProcessor(chain.HeaderChain())
 				result, err := proc.Process(t.Context(), packed, current, nil, nil, cfg, nil)
@@ -402,7 +449,17 @@ func testParliaSystemTransactionBAL(t *testing.T, migrated bool) {
 				require.NoError(t, core.NewBlockValidator(&config, chain).ValidateState(packed, current, result, false))
 				require.Equal(t, wantCode, current.GetCode(authority))
 				require.Equal(t, uint64(len(tail)), current.GetNonce(testAddr))
-				if !revert {
+				if tc.revert {
+					require.Zero(t, current.GetState(slash, common.Hash{}))
+					for _, log := range result.Logs {
+						require.NotEqual(t, slash, log.Address)
+					}
+					require.Zero(t, current.GetPendingDelegation(authority))
+					require.Zero(t, events, "emitted omitted slash hooks")
+				} else {
+					if cfg.Tracer != nil {
+						require.Equal(t, 2, events, "missing real slash hooks")
+					}
 					// This deposit has nonce zero and would be valid by itself.
 					for _, bad := range []types.Transactions{{tx}, {tx, tail[0]}, {}} {
 						_, err = proc.Process(t.Context(), packed.WithBody(types.Body{Transactions: bad}), newState(), nil, nil, cfg, nil)

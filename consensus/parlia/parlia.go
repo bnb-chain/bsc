@@ -2114,12 +2114,13 @@ func (p *Parlia) slash(spoiledVal common.Address, state vm.StateDB, header *type
 			next = (*receivedTxs)[0].To()
 		}
 		if next == nil || *next != *msg.To {
+			state = core.SystemTxProbeState(state)
 			snapshot := state.Snapshot()
 			defer state.RevertToSnapshot(snapshot)
 			evm := vm.NewEVM(core.NewEVMBlockContext(header, chain, nil), state, p.chainConfig, vm.Config{})
 			defer evm.Release()
 			evm.SetTxContext(core.NewEVMTxContext(msg))
-			if _, err := applyMessage(msg, evm, state, header, p.chainConfig, chain); err == nil {
+			if _, err := core.ApplyParliaMessage(msg, evm); err == nil {
 				return errors.New("missing slash transaction")
 			}
 			return nil
@@ -2282,7 +2283,7 @@ func (p *Parlia) applyTransaction(
 		}
 	}
 
-	gasUsed, err := applyMessage(msg, evm, state, header, p.chainConfig, chainContext)
+	gasUsed, err := core.ApplyParliaMessage(msg, evm)
 	if err != nil {
 		return err
 	}
@@ -2587,36 +2588,6 @@ func (c chainContext) Engine() consensus.Engine {
 }
 
 // apply message
-func applyMessage(
-	msg *core.Message,
-	evm *vm.EVM,
-	state vm.StateDB,
-	header *types.Header,
-	chainConfig *params.ChainConfig,
-	chainContext core.ChainContext,
-) (uint64, error) {
-	// Apply the transaction to the current state (included in the env)
-	if chainConfig.IsCancun(header.Number, header.Time) {
-		rules := evm.ChainConfig().Rules(evm.Context.BlockNumber, evm.Context.Random != nil, evm.Context.Time)
-		state.Prepare(rules, msg.From, evm.Context.Coinbase, msg.To, vm.ActivePrecompiles(rules), msg.AccessList)
-	} else {
-		state.ClearAccessList()
-	}
-
-	gasBudget := vm.NewGasBudget(msg.GasLimit, 0)
-	ret, leftOverGas, err := evm.Call(
-		msg.From,
-		*msg.To,
-		msg.Data,
-		gasBudget,
-		msg.Value,
-	)
-	if err != nil {
-		log.Error("apply message failed", "msg", string(ret), "err", err)
-	}
-	return leftOverGas.Used(gasBudget), err
-}
-
 // proposalKey build a key which is a combination of the block number and the proposer address.
 func proposalKey(header types.Header) string {
 	return header.ParentHash.String() + header.Coinbase.String()

@@ -137,7 +137,7 @@ func TestStructLogLegacyJSONSpecFormatting(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			have := string(tt.log.toLegacyJSON())
+			have := string(tt.log.toLegacyJSON(nil))
 			if have != tt.want {
 				t.Fatalf("mismatched results\n\thave: %v\n\twant: %v", have, tt.want)
 			}
