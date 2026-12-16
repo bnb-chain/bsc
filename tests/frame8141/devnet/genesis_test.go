@@ -73,6 +73,15 @@ func TestProfiles(t *testing.T) {
 			if err := json.Unmarshal(data, &g); err != nil {
 				t.Fatal(err)
 			}
+			if profile == "ordered" {
+				if g.Config.PtolemyIITime == nil || g.Config.AmsterdamTime == nil || *g.Config.AmsterdamTime < *g.Config.PtolemyIITime+240 {
+					t.Fatal("invalid fork spacing")
+				}
+				account := g.Alloc[params.FrameTxExpiryVerifier]
+				if account.Balance == nil || account.Balance.Uint64() != 291 || len(account.Code) != 0 || account.Nonce != 0 {
+					t.Fatal("unexpected pre-P verifier")
+				}
+			}
 			if g.Config.IsPtolemyII(common.Big0, 0) != (profile == "ptolemy-ii") {
 				t.Fatal("wrong PtolemyII schedule")
 			}

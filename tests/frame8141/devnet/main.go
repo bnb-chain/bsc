@@ -25,7 +25,7 @@ import (
 
 const validatorCount = 4
 
-var profiles = []string{"baseline", "a-only", "ptolemy-ii"}
+var profiles = []string{"baseline", "a-only", "ptolemy-ii", "ordered"}
 
 type validator struct {
 	Address common.Address `json:"consensusAddr"`
@@ -47,9 +47,9 @@ func main() {
 	dir := flag.String("dir", "", "directory created by setup.sh")
 	prepare := flag.Bool("prepare", false, "write the validator manifest and private network settings")
 	template := flag.String("template", "", "optional dev genesis supplying the system contract allocation")
-	profile := flag.String("exercise", "", "exercise a running ptolemy-ii network")
+	profile := flag.String("exercise", "", "exercise a running ptolemy-ii or ordered network")
 	flag.Parse()
-	if flag.NArg() != 0 || *dir == "" || (*prepare && *template != "") || (*profile != "" && (*profile != "ptolemy-ii" || *prepare || *template != "")) {
+	if flag.NArg() != 0 || *dir == "" || (*prepare && *template != "") || (*profile != "" && ((*profile != "ptolemy-ii" && *profile != "ordered") || *prepare || *template != "")) {
 		flag.Usage()
 		os.Exit(2)
 	}

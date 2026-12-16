@@ -7,6 +7,7 @@ import (
 	"math/big"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"time"
 
@@ -19,6 +20,7 @@ import (
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/ethclient"
 	"github.com/ethereum/go-ethereum/rpc"
+	"github.com/holiman/uint256"
 )
 
 type observation struct {
@@ -52,7 +54,7 @@ func waitFor(ctx context.Context, condition func() (bool, error)) error {
 }
 
 func exercise(dir, profile string, m manifest) error {
-	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Minute)
 	defer cancel()
 	var nodes []*ethclient.Client
 	for _, name := range []string{"rpc", "v1", "v2", "v3", "v4"} {
@@ -99,13 +101,23 @@ func exercise(dir, profile string, m manifest) error {
 		return err
 	}
 	var results []observation
-	record := func(o observation) error {
-		fmt.Printf("%s %s rejected=%q finalized=%v\n", o.Scenario, o.Hash, o.Rejected, o.Finalized)
-		results = append(results, o)
-		return writeJSON(filepath.Join(dir, profile+"-report.json"), results)
+	if profile == "ordered" {
+		return ordered(ctx, dir, nodes, sender, payer)
 	}
+	return runSamples(ctx, nodes, sender, payer, false, func(o observation) error {
+		return appendReport(dir, profile, &results, o)
+	})
+}
+
+func appendReport(dir, profile string, results *[]observation, o observation) error {
+	fmt.Printf("%s %s rejected=%q finalized=%v\n", o.Scenario, o.Hash, o.Rejected, o.Finalized)
+	*results = append(*results, o)
+	return writeJSON(filepath.Join(dir, profile+"-report.json"), results)
+}
+
+func runSamples(ctx context.Context, nodes []*ethclient.Client, sender, payer *keystore.Key, amsterdam bool, record func(observation) error) error {
 	c := nodes[0]
-	nonce, err := c.NonceAt(ctx, m.Sender, nil)
+	nonce, err := c.NonceAt(ctx, sender.Address, nil)
 	if err != nil {
 		return err
 	}
@@ -148,7 +160,7 @@ func exercise(dir, profile string, m manifest) error {
 		if err != nil {
 			return fmt.Errorf("%s %s: %w", kind, tx.Hash(), err)
 		}
-		if err := validate(ctx, c, tx, result, m.Sender, keys[len(keys)-1].Address); err != nil {
+		if err := validate(ctx, c, tx, result, sender.Address, keys[len(keys)-1].Address, amsterdam); err != nil {
 			return fmt.Errorf("%s %s: %w", kind, tx.Hash(), err)
 		}
 		if err := record(result); err != nil {
@@ -224,7 +236,7 @@ func submit(ctx context.Context, nodes []*ethclient.Client, tx *types.Transactio
 	return o, nil
 }
 
-func validate(ctx context.Context, c *ethclient.Client, tx *types.Transaction, o observation, sender, payer common.Address) error {
+func validate(ctx context.Context, c *ethclient.Client, tx *types.Transaction, o observation, sender, payer common.Address, amsterdam bool) error {
 	r := o.Receipt
 	got, pending, err := c.TransactionByHash(ctx, tx.Hash())
 	if err != nil || pending || got.Hash() != tx.Hash() || r.EffectiveGasPrice == nil || r.EffectiveGasPrice.Cmp(big.NewInt(2000000000)) != 0 {
@@ -258,8 +270,18 @@ func validate(ctx context.Context, c *ethclient.Client, tx *types.Transaction, o
 		}
 		return nil
 	}
-	if r.Payer == nil || *r.Payer != payer || len(r.FrameReceipts) != len(tx.Frames()) || r.ContractAddress != (common.Address{}) || len(r.Logs) != 0 {
+	if r.Payer == nil || *r.Payer != payer || len(r.FrameReceipts) != len(tx.Frames()) || r.ContractAddress != (common.Address{}) {
 		return errors.New("invalid frame receipt")
+	}
+	wantLogs := 0
+	if amsterdam {
+		wantLogs = 1
+		if len(r.Logs) != 1 || !slices.Equal(r.Logs[0].Topics, types.EthTransferLog(sender, recipient, uint256.NewInt(101)).Topics) {
+			return errors.New("missing Amsterdam transfer log")
+		}
+	}
+	if len(r.Logs) != wantLogs {
+		return errors.New("unexpected log count")
 	}
 	if (r.Status == 0) != (o.Scenario == "atomic") {
 		return fmt.Errorf("status %d", r.Status)
@@ -269,7 +291,11 @@ func validate(ctx context.Context, c *ethclient.Client, tx *types.Transaction, o
 		if o.Scenario == "atomic" {
 			want = []uint64{1, 1, 1, 1, 0, 2, 1}[i]
 		}
-		if fr.Status != want || len(fr.Logs) > 0 {
+		logs := 0
+		if i == len(r.FrameReceipts)-1 {
+			logs = wantLogs
+		}
+		if fr.Status != want || len(fr.Logs) != logs {
 			return fmt.Errorf("frame %d: %+v", i, fr)
 		}
 	}
@@ -294,5 +320,5 @@ func validate(ctx context.Context, c *ethclient.Client, tx *types.Transaction, o
 	if len(diff.Transactions) != 1 || diff.Transactions[0].TxHash != tx.Hash() || !reflect.DeepEqual(delta, diff.Transactions[0].Accounts) {
 		return fmt.Errorf("balance replay: %+v", diff)
 	}
-	return checkTrace(ctx, c, tx, r)
+	return checkTrace(ctx, c, tx, r, amsterdam)
 }

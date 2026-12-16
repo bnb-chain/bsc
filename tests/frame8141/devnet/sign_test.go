@@ -22,10 +22,10 @@ func TestSignedFrames(t *testing.T) {
 		keys = append(keys, &keystore.Key{Address: crypto.PubkeyToAddress(key.PublicKey), PrivateKey: key})
 	}
 	rules := params.Rules{IsPtolemyII: true}
-	for _, kind := range []string{"self", "sponsored", "atomic", "prefix", "blob", "nano", "invalid-proof"} {
+	for _, kind := range []string{"self", "sponsored", "atomic", "prefix", "blob", "nano", "invalid-proof", "slot", "slot-funded", "create", "create-funded"} {
 		t.Run(kind, func(t *testing.T) {
 			n := 1
-			if kind == "sponsored" {
+			if kind == "sponsored" || kind == "create" || kind == "create-funded" {
 				n = 2
 			}
 			tx, err := signedFrames(7, keys[:n], kind)
@@ -38,6 +38,15 @@ func TestSignedFrames(t *testing.T) {
 				}
 			} else if err != nil {
 				t.Fatal(err)
+			}
+			if kind == "create-funded" || kind == "slot-funded" {
+				if _, err := tx.FrameGasQuote(rules, nil); err == nil {
+					t.Fatal("accepted state gas before Amsterdam")
+				}
+				q, err := tx.FrameGasQuote(params.Rules{IsPtolemyII: true, IsAmsterdam: true}, nil)
+				if err != nil || q.State != 300000 {
+					t.Fatalf("wrong state gas %d: %v", q.State, err)
+				}
 			}
 			if kind == "sponsored" && tx.Size() <= 4096 {
 				t.Fatal("expected hash-only gossip")

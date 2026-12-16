@@ -23,12 +23,13 @@ contains disposable local keys and their passwords.
 | baseline | off | off | 31501–31505 | 18545 |
 | a-only | off | genesis | 31601–31605 | 18546 |
 | ptolemy-ii | genesis | off | 31701–31705 | 18547 |
+| ordered | generated +120 s | P +240 s | 31801–31805 | 18548 |
 
 All use chain and network ID 81410 and BSC forks through Ptolemy at genesis.
 The four validators use separate ECDSA and BLS keystores. Each profile has
 its own peer identities, static peers, chain data, vote journals and logs in
 `$root/{v1,v2,v3,v4,rpc}/<profile>/`. The HTTP node has no signing keys.
-Only the separate `sender` account is prefunded for old-format test transfers.
+All profiles fund `sender`. Both frame profiles also fund a separate `payer`.
 
 ## What each step checks
 
@@ -89,3 +90,29 @@ the temporary root for hashes, peer observations, finalized heights, roots
 and receipts. Pending lookup can race inclusion. Acceptance requires a
 remote pending event and inclusion on all five finalized chains. Neither
 the subscriber nor the runner acts as an external builder or sentry.
+
+## Ordered fork run
+
+Use a fresh root. Prepare the binaries before writing genesis. The first
+fork is scheduled 120 seconds after genesis generation, the second 240
+seconds later. Start the driver while the network is still before P.
+
+```sh
+root="$(mktemp -d /tmp/bsc.XXXXXXXX)/frame8141"
+driver="$(dirname "$root")/driver"
+go build -o "$driver" ./tests/frame8141/devnet
+bash tests/frame8141/devnet/setup.sh "$root"
+"$driver" -dir "$root"
+bash tests/frame8141/devnet/run.sh "$root" ordered
+# In another shell with the same root and driver
+"$driver" -dir "$root" -exercise ordered
+```
+
+The non-validator keeps archive state for post-fork replay of P receipts,
+balance differences and traces. The driver checks the same signed bytes
+before and after P, the expiry verifier allocation, BAL and slot header
+fields on both sides of each boundary, at least two 200-block epochs
+between forks, and growth of a storage slot and an empty sender with and
+without state gas. Check the boundary hashes in stdout and the per-sample
+receipts in `ordered-report.json`. Restart from a fresh root if node startup
+misses the first boundary.

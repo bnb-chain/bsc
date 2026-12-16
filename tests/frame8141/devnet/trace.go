@@ -9,15 +9,17 @@ import (
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
+	"github.com/ethereum/go-ethereum/core/tracing"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/ethclient"
 	"github.com/ethereum/go-ethereum/params"
 )
 
 type frameTrace struct {
-	Payer  common.Address
-	Failed bool
-	Frames []struct {
+	GasUsage *tracing.TxGasUsage
+	Payer    common.Address
+	Failed   bool
+	Frames   []struct {
 		FrameIndex                                   int
 		Mode, Status, ExecutionGasUsed, StateGasUsed uint64
 		Caller, Origin, Target                       common.Address
@@ -28,7 +30,7 @@ type frameTrace struct {
 	StructLogs []struct{ FrameIndex *int }
 }
 
-func checkTrace(ctx context.Context, c *ethclient.Client, tx *types.Transaction, r *types.Receipt) error {
+func checkTrace(ctx context.Context, c *ethclient.Client, tx *types.Transaction, r *types.Receipt, amsterdam bool) error {
 	hash := tx.Hash()
 	sender := *tx.FrameSender()
 	var calls frameTrace
@@ -41,7 +43,7 @@ func checkTrace(ctx context.Context, c *ethclient.Client, tx *types.Transaction,
 		if err := c.Client().CallContext(ctx, &t, "debug_traceTransaction", hash, opts); err != nil {
 			return err
 		}
-		if t.Payer != *r.Payer || t.Failed != (r.Status == 0) || len(t.Frames) != len(r.FrameReceipts) {
+		if (t.GasUsage != nil) != amsterdam || t.Payer != *r.Payer || t.Failed != (r.Status == 0) || len(t.Frames) != len(r.FrameReceipts) {
 			return fmt.Errorf("%s trace header mismatch", tracer)
 		}
 		for i, f := range t.Frames {

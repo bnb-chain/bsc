@@ -65,10 +65,24 @@ func signedFrames(nonce uint64, keys []*keystore.Key, kind string) (*types.Trans
 		tx.Frames = append(tx.Frames, approval)
 		approval.Flags = types.ApprovePayment
 		approval.Target = &keys[1].Address
+		if kind == "create" || kind == "create-funded" {
+			approval.GasLimits.Execution = 40000
+		}
+		if kind == "create-funded" {
+			approval.GasLimits.State = 300000
+		}
 	}
 	tx.Frames = append(tx.Frames, approval)
 	transfer := types.Frame{Mode: types.ModeSender, Target: &recipient, Value: uint256.NewInt(101), GasLimits: types.Limits{Execution: 50000}}
 	switch kind {
+	case "slot", "slot-funded":
+		transfer.Target = &slotTarget
+		transfer.Value = new(uint256.Int)
+		if kind == "slot-funded" {
+			transfer.GasLimits.State = 300000
+		}
+	case "create", "create-funded":
+		transfer.Value = new(uint256.Int)
 	case "atomic":
 		for i, addr := range []common.Address{logTarget, revertTarget, logTarget} {
 			f := transfer

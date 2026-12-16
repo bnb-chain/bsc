@@ -2,20 +2,25 @@
 # Foreground runner. Each profile has its own chain databases.
 set -euo pipefail
 umask 077
-if [[ $# != 2 || ( $2 != baseline && $2 != a-only && $2 != ptolemy-ii ) ]]; then
-    echo "usage: bash $0 DIRECTORY baseline|a-only|ptolemy-ii" >&2
+if [[ $# != 2 || ( $2 != baseline && $2 != a-only && $2 != ptolemy-ii && $2 != ordered ) ]]; then
+    echo "usage: bash $0 DIRECTORY baseline|a-only|ptolemy-ii|ordered" >&2
     exit 2
 fi
 root=$(cd "$1" && pwd -P)
 profile=$2
 geth=${GETH:-./build/bin/geth}
 http=18545
+if [[ $profile == ordered ]]; then http=18548; fi
 if [[ $profile == ptolemy-ii ]]; then http=18547; fi
 if [[ $profile == a-only ]]; then http=18546; fi
 nodes=(v1 v2 v3 v4 rpc)
 for name in "${nodes[@]}"; do
     dir="$root/$name/$profile"
-    "$geth" --datadir "$dir" --cache 256 init "$root/$profile.json" > "$dir/init.log" 2>&1 || {
+    initArgs=(--datadir "$dir" --cache 256)
+    if [[ $profile == ordered && $name == rpc ]]; then
+        initArgs+=(--state.scheme hash --gcmode archive)
+    fi
+    "$geth" "${initArgs[@]}" init "$root/$profile.json" > "$dir/init.log" 2>&1 || {
         cat "$dir/init.log" >&2
         exit 1
     }
@@ -33,6 +38,7 @@ for name in "${nodes[@]}"; do
     args=(--datadir "$dir" --config "$dir/config.toml" --networkid 81410 --syncmode full
           --nat none --nodiscover --discovery.dns "" --netrestrict 127.0.0.0/8 --cache 256)
     if [[ $name == rpc ]]; then
+        if [[ $profile == ordered ]]; then args+=(--state.scheme hash --gcmode archive); fi
         args+=(--http --http.addr 127.0.0.1 --http.port "$http" --http.api eth,net,parlia)
     else
         addr=$(cat "$node/address")

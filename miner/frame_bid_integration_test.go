@@ -364,6 +364,27 @@ func TestFrameBidRoundTrip(t *testing.T) {
 		} else if n == 6 {
 			require.Empty(t, candidate.Transactions())
 		}
+		// Check the unsealed header first, so an invalid signature cannot
+		// mask a fork-specific error in the BAL or slot fields.
+		switch n {
+		case 5:
+			h := candidate.Header()
+			require.NoError(t, engine.VerifyUnsealedHeader(chain, h, nil))
+			h.BlockAccessListHash = new(common.Hash)
+			require.ErrorContains(t, engine.VerifyUnsealedHeader(chain, h, nil), "invalid BlockAccessListHash")
+			h.BlockAccessListHash, h.SlotNumber = nil, &n
+			require.ErrorContains(t, engine.VerifyUnsealedHeader(chain, h, nil), "invalid SlotNumber")
+		case 6:
+			h := candidate.Header()
+			require.NoError(t, engine.VerifyUnsealedHeader(chain, h, nil))
+			require.Equal(t, n, *h.SlotNumber)
+			h.BlockAccessListHash = nil
+			require.ErrorContains(t, engine.VerifyUnsealedHeader(chain, h, nil), "nil BlockAccessListHash")
+			h.BlockAccessListHash, h.SlotNumber = candidate.Header().BlockAccessListHash, nil
+			require.ErrorContains(t, engine.VerifyUnsealedHeader(chain, h, nil), "nil SlotNumber")
+			h.SlotNumber = new(uint64)
+			require.ErrorContains(t, engine.VerifyUnsealedHeader(chain, h, nil), "invalid SlotNumber")
+		}
 		result := make(chan *types.Block, 1)
 		require.NoError(t, engine.Seal(chain, candidate, result, t.Context().Done()))
 		var sealed *types.Block

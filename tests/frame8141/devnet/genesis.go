@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/ethereum/go-ethereum/accounts/abi"
 	"github.com/ethereum/go-ethereum/common"
@@ -34,6 +35,7 @@ import (
 )
 
 var (
+	slotTarget   = common.HexToAddress("0x999997")
 	logTarget    = common.HexToAddress("0x999995")
 	revertTarget = common.HexToAddress("0x999996")
 )
@@ -222,12 +224,20 @@ func writeGenesis(dir, template string, m manifest) error {
 	extra = append(extra, make([]byte, crypto.SignatureLength)...)
 	for _, profile := range profiles {
 		g := &core.Genesis{Config: chainConfig(profile == "a-only"), GasLimit: 100_000_000, Difficulty: big.NewInt(1), Alloc: alloc, ExtraData: extra}
-		if profile == "ptolemy-ii" {
+		if profile == "ptolemy-ii" || profile == "ordered" {
 			g.Config.PtolemyIITime = new(uint64)
 			g.Alloc = maps.Clone(alloc)
 			g.Alloc[m.Payer] = types.Account{Balance: new(big.Int).Set(alloc[m.Sender].Balance)}
 			g.Alloc[logTarget] = types.Account{Code: common.FromHex("5f5fa000"), Balance: new(big.Int)}
 			g.Alloc[revertTarget] = types.Account{Code: common.FromHex("5f5ffd"), Balance: new(big.Int)}
+		}
+		if profile == "ordered" {
+			p := uint64(time.Now().Unix()) + 120
+			a := p + 240
+			g.Config.PtolemyIITime = &p
+			g.Config.AmsterdamTime = &a
+			g.Alloc[params.FrameTxExpiryVerifier] = types.Account{Balance: big.NewInt(291)}
+			g.Alloc[slotTarget] = types.Account{Balance: new(big.Int), Code: common.FromHex("60015f5500")}
 		}
 		if err := g.Config.CheckConfigForkOrder(); err != nil {
 			return err
