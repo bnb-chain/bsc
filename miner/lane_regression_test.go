@@ -99,7 +99,7 @@ func TestMakeEnvLeavesNoPrefetcherWhenTheLaneFails(t *testing.T) {
 	const iterations = 20
 	before := runtime.NumGoroutine()
 	for i := 0; i < iterations; i++ {
-		env, err := w.makeEnv(parent, header, common.Address{}, false)
+		env, err := w.makeEnv(parent, header, common.Address{}, nil, false)
 		require.ErrorIs(t, err, paymentlane.ErrCorruptConfig)
 		require.Nil(t, env)
 	}
@@ -112,7 +112,7 @@ func TestMakeEnvLeavesNoPrefetcherWhenTheLaneFails(t *testing.T) {
 func TestBidCommitTransactionBooksNothingForAFailedTransaction(t *testing.T) {
 	w, config, parent, header, key := laneMinerChain(t, false)
 
-	env, err := w.makeEnv(parent, header, common.Address{}, false)
+	env, err := w.makeEnv(parent, header, common.Address{}, nil, false)
 	require.NoError(t, err)
 	require.True(t, env.lane.On(), "the lane must bind, or the assertion below is vacuous")
 

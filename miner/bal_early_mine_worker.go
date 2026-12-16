@@ -257,8 +257,14 @@ func (w *worker) fillEarlyTransactions(e *earlyWork, env *environment) error {
 	env.guard = func() bool {
 		if imported != nil && isClosed(imported) {
 			imported = nil
-			left := w.delay(e.chain, env.header, w.config.DelayLeftOver)
-			if left != nil && *left-earlyHandoffBudget < time.Until(deadline) {
+			if w.chain.CurrentBlock().Hash() != env.header.ParentHash {
+				return false
+			}
+			left := w.delay(env.header, w.config.DelayLeftOver)
+			if left == nil {
+				return false
+			}
+			if *left-earlyHandoffBudget < time.Until(deadline) {
 				deadline = time.Now().Add(*left - earlyHandoffBudget)
 				timer.Reset(time.Until(deadline))
 			}
