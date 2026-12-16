@@ -1681,7 +1681,7 @@ LOOP:
 		}
 	}
 	if early != nil && w.config.NormalMining {
-		earlyCandidate = w.takeEarlyWork(early, initial)
+		earlyCandidate = w.takeEarlyWork(early, initial, workList[0].header)
 		if earlyCandidate != nil {
 			workList = append(workList, earlyCandidate)
 		}

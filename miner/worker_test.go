@@ -424,6 +424,7 @@ func testEarlyWork(t *testing.T, handover bool) {
 	e := &earlyWork{
 		EarlyMiningRequest: &core.EarlyMiningRequest{Parent: block},
 		chain:              p.NewBALEarlyMiningChain(chain, parent, signer),
+		finish:             make(chan struct{}),
 		result:             make(chan earlyResult, 1),
 	}
 	require.NotNil(t, e.chain)
@@ -437,13 +438,28 @@ func testEarlyWork(t *testing.T, handover bool) {
 	_, err = p.NextInTurnValidator(chain, parent)
 	require.Error(t, err, "candidate snapshot leaked into the canonical cache")
 	input := early.input()
-	tx := types.MustSignNewTx(key, early.signer, &types.LegacyTx{Nonce: 1, Gas: 30000, GasPrice: big.NewInt(1_000_000_000), To: &common.Address{1}, Value: common.Big1})
-	execute := func(env *environment) {
-		env.state.SetTxContext(tx.Hash(), 0, 1)
-		_, err := w.commitTransaction(env, tx)
-		require.NoError(t, err)
+	tx := func(nonce uint64) *types.Transaction {
+		return types.MustSignNewTx(key, early.signer, &types.LegacyTx{Nonce: nonce, Gas: 30000, GasPrice: big.NewInt(1_000_000_000), To: &common.Address{1}, Value: common.Big1})
 	}
-	execute(early)
+	firstTx, nextTx := tx(1), tx(2)
+	pool, err := txpool.New(testTxPoolConfig.PriceLimit, chain, []txpool.SubPool{legacypool.New(testTxPoolConfig, chain)})
+	require.NoError(t, err)
+	defer pool.Close()
+	w.eth = &testWorkerBackend{chain: chain, txPool: pool}
+	w.tip = uint256.NewInt(1)
+	w.config.DelayLeftOver = new(time.Duration)
+	require.Equal(t, []error{nil, nil}, pool.Add(types.Transactions{tx(0), firstTx}, true))
+	// Queue the next nonce after the first pool snapshot, then request handoff during the refill.
+	early.evm.Config.Tracer = &tracing.Hooks{OnTxEnd: func(receipt *types.Receipt, err error) {
+		require.NoError(t, err)
+		if receipt.TxHash == firstTx.Hash() {
+			require.NoError(t, pool.Add(types.Transactions{nextTx}, true)[0])
+		} else {
+			close(e.finish)
+		}
+	}}
+	require.NoError(t, w.fillEarlyTransactions(e, early))
+	require.Len(t, early.txs, 2)
 	status, err := chain.WriteBlockAndSetHead(block, nil, nil, s, nil)
 	require.NoError(t, err)
 	require.Equal(t, core.CanonStatTy, status)
@@ -452,8 +468,12 @@ func testEarlyWork(t *testing.T, handover bool) {
 	require.NoError(t, err)
 	defer normal.discard()
 	e.result <- earlyResult{env: early, input: input}
-	require.Same(t, early, w.takeEarlyWork(e, normal.input()))
-	execute(normal)
+	require.Same(t, early, w.takeEarlyWork(e, normal.input(), normal.header))
+	for i, tx := range []*types.Transaction{firstTx, nextTx} {
+		normal.state.SetTxContext(tx.Hash(), i, uint32(i+1))
+		_, err := w.commitTransaction(normal, tx)
+		require.NoError(t, err)
+	}
 	require.Equal(t, normal.header.GasUsed, early.header.GasUsed)
 	require.Equal(t, normal.receipts, early.receipts)
 	require.Equal(t, normal.bal.ToEncodingObj(), early.bal.ToEncodingObj())

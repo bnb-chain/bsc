@@ -27,6 +27,7 @@ type earlyWork struct {
 	*core.EarlyMiningRequest
 	chain      *parlia.BALEarlyMiningChain
 	generation uint64
+	finish     chan struct{} // Stop filling and hand off the candidate.
 	result     chan earlyResult
 }
 
@@ -132,7 +133,13 @@ func (w *worker) buildEarlyWork(p *parlia.Parlia, req *core.EarlyMiningRequest) 
 	}
 	timeout := time.AfterFunc(remaining, req.Cancel)
 	defer timeout.Stop()
-	e := &earlyWork{EarlyMiningRequest: req, chain: chain, generation: generation, result: make(chan earlyResult)}
+	e := &earlyWork{
+		EarlyMiningRequest: req,
+		chain:              chain,
+		generation:         generation,
+		finish:             make(chan struct{}),
+		result:             make(chan earlyResult),
+	}
 	defer close(e.result)
 	w.earlyWork.Store(e)
 	defer w.earlyWork.Store(nil)
@@ -149,36 +156,12 @@ func (w *worker) buildEarlyWork(p *parlia.Parlia, req *core.EarlyMiningRequest) 
 			env.discard()
 		}
 	}()
-	delay := chain.Engine().Delay(chain, env.header, w.config.DelayLeftOver)
-	const handoffBudget = time.Millisecond
-	if delay == nil || *delay <= handoffBudget || env.state.Error() != nil {
-		return
-	}
-	timer := time.NewTimer(*delay - handoffBudget)
-	defer timer.Stop()
-
-	// The turn-end budget starts after import, just as it does for normal mining.
-	imported := req.ParentImported()
-	env.guard = func() bool {
-		if imported != nil && isClosed(imported) {
-			imported = nil
-			if left := w.delay(chain, env.header, w.config.DelayLeftOver); left != nil {
-				timer.Reset(*left - handoffBudget)
-			}
-		}
-		return !isClosed(req.Canceled())
-	}
 	input := env.input()
-	if isClosed(req.ParentImported()) || isClosed(req.Canceled()) {
-		return
-	}
-	env.parentBAL = req.Parent.AccessList()
-	err = w.fillTransactions(nil, env, timer, nil)
-	env.parentBAL = nil
+	err = w.fillEarlyTransactions(e, env)
 	if err != nil && !errors.Is(err, errBlockInterruptedByTimeout) && !errors.Is(err, errBlockInterruptedByOutOfGas) {
 		return
 	}
-	if len(env.txs) == 0 || chain.MissingAncestor() || env.state.Error() != nil {
+	if isClosed(req.Canceled()) || len(env.txs) == 0 || chain.MissingAncestor() || env.state.Error() != nil {
 		return
 	}
 
@@ -290,14 +273,27 @@ func (w *worker) makeEarlyEnv(early *earlyWork, coinbase common.Address) (*envir
 	return w.newEnvironment(early.chain, parent, header, coinbase, state, lane), nil
 }
 
-func (w *worker) takeEarlyWork(e *earlyWork, input workInput) *environment {
+func (w *worker) takeEarlyWork(e *earlyWork, input workInput, header *types.Header) *environment {
 	select {
 	case result := <-e.result:
 		return w.checkEarlyWork(e, result, input)
-	default:
-		e.Cancel()
+	case <-e.Canceled():
 		return nil
+	default:
 	}
+	close(e.finish)
+	// Never spend the time reserved for finalization waiting for early work.
+	left := time.Until(time.UnixMilli(int64(header.MilliTimestamp()))) - *w.config.DelayLeftOver
+	if left > 0 {
+		select {
+		case result := <-e.result:
+			return w.checkEarlyWork(e, result, input)
+		case <-e.Canceled():
+		case <-time.After(min(left, earlyHandoffBudget)):
+		}
+	}
+	e.Cancel()
+	return nil
 }
 
 func (w *worker) checkEarlyWork(e *earlyWork, result earlyResult, input workInput) *environment {
