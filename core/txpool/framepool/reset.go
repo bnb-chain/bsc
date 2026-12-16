@@ -125,10 +125,10 @@ func (p *FramePool) Reset(_, newHead *types.Header) {
 				// emptiness and APPROVE. As in full simulation, drop any
 				// individually insolvent entry before sorting the group.
 				accounted++
-				balance := statedb.GetBalance(entry.payer)
+				balance := payerBudget(statedb, entry.payer, entry.canonicalPaymaster)
 				if balance.Cmp(&entry.maxCost) >= 0 {
 					result := *entry.simResult
-					result.payerBalance = new(uint256.Int).Set(balance)
+					result.payerBalance = balance
 					results[i] = &result
 				}
 				continue

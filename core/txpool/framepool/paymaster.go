@@ -24,14 +24,18 @@ import (
 	"github.com/ethereum/go-ethereum/core/state"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/params"
+	"github.com/holiman/uint256"
 )
 
 // Hash the runtime templates with each 32-byte immutable reset to zero.
 // tests/frame8141/SOURCES.md pins the two sources and the compiler profile.
 var (
-	paymasterTemplate = common.HexToHash("0xfdb1c79b1caea2808efb4a8e684de09e6000cd3014e0b41a289920b2ac84c6e7")
-	payHelperTemplate = common.HexToHash("0x0dca254fd68acfcfb5b7b6ad080be422e1f90647c9ec5be09ba4680de7b14ee1")
-	ownerSlot         = common.Hash{}
+	paymasterTemplate    = common.HexToHash("0xfdb1c79b1caea2808efb4a8e684de09e6000cd3014e0b41a289920b2ac84c6e7")
+	payHelperTemplate    = common.HexToHash("0x0dca254fd68acfcfb5b7b6ad080be422e1f90647c9ec5be09ba4680de7b14ee1")
+	ownerSlot            = common.Hash{}
+	withdrawalToSlot     = common.Hash{31: 1}
+	withdrawalAmountSlot = common.Hash{31: 2}
+	withdrawalReadySlot  = common.Hash{31: 3}
 )
 
 // paymasterHelper matches both deployed runtimes. Check every occurrence
@@ -93,4 +97,20 @@ func canonicalPayment(db *state.StateDB, prefix Prefix, sender common.Address, f
 		}
 	}
 	return common.Address{}, false
+}
+
+// payerBudget is the balance available to all pending transactions. The
+// constructor and withdrawal functions keep the pending amount at zero when
+// there is no request. A mature request still encumbers funds until execution
+// clears all three slots. Never subtract from the StateDB's balance in place.
+func payerBudget(db *state.StateDB, payer common.Address, canonical bool) *uint256.Int {
+	balance := new(uint256.Int).Set(db.GetBalance(payer))
+	if canonical {
+		amount := db.GetState(payer, withdrawalAmountSlot)
+		pending := new(uint256.Int).SetBytes32(amount[:])
+		if _, underflow := balance.SubOverflow(balance, pending); underflow {
+			balance.Clear()
+		}
+	}
+	return balance
 }

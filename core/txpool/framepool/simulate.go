@@ -84,8 +84,8 @@ func (s codeReads) GetCode(addr common.Address) []byte {
 
 type simResult struct {
 	payer              common.Address
-	payerBalance       *uint256.Int // Head balance, before APPROVE's maximum-cost debit.
-	codedPaymaster     bool
+	payerBalance       *uint256.Int // Head balance net of any canonical withdrawal.
+	codedPaymaster     bool         // Only non-canonical paymasters count towards the cap.
 	canonicalPaymaster bool
 	dependencies       dependencies
 	expiryDeadline     *uint64
@@ -113,7 +113,6 @@ func simulate(config *params.ChainConfig, head *types.Header, statedb *state.Sta
 	rules := config.Rules(head.Number, head.Difficulty == nil || head.Difficulty.Sign() == 0, head.Time)
 	expectedPayer := prefix.Payer
 	result := &simResult{dependencies: dependencies{accounts: make(map[common.Address]accountFields), slots: make(map[common.Address]map[common.Hash]struct{})}}
-	result.payerBalance = new(uint256.Int).Set(statedb.GetBalance(expectedPayer))
 	deps := &result.dependencies
 	deps.add(sender, dependencyNonce|dependencyBalance|dependencyCode)
 	senderHadCode := len(statedb.GetCode(sender)) != 0
@@ -132,12 +131,20 @@ func simulate(config *params.ChainConfig, head *types.Header, statedb *state.Sta
 	}
 	if prefix.PayFrame >= 0 {
 		target := msg.Frames[prefix.PayFrame].ResolvedTarget(sender)
-		result.codedPaymaster = len(statedb.GetCode(target)) != 0
 		if helper, ok := canonicalPayment(statedb, prefix, sender, msg.Frames, msg.FrameSigHash); ok {
 			result.canonicalPaymaster = true
 			deps.add(helper, dependencyCode)
 			deps.addSlot(target, ownerSlot)
+			deps.addSlot(target, withdrawalToSlot)
+			deps.addSlot(target, withdrawalAmountSlot)
+			deps.addSlot(target, withdrawalReadySlot)
+		} else {
+			result.codedPaymaster = len(statedb.GetCode(target)) != 0
 		}
+	}
+	result.payerBalance = payerBudget(statedb, expectedPayer, result.canonicalPaymaster)
+	if result.canonicalPaymaster && result.payerBalance.Lt(msg.FrameMaxFee) {
+		return nil, core.ErrInsufficientFunds
 	}
 	for i := 0; i <= prefix.End; i++ {
 		target := msg.Frames[i].ResolvedTarget(sender)

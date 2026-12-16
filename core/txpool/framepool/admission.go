@@ -251,11 +251,19 @@ func (p *FramePool) precheckState(entry *frameTx) error {
 	}
 	payer := entry.prefix.Payer
 	coded := entry.prefix.PayFrame >= 0 && p.state.GetCodeSize(payer) != 0
-	balance := p.state.GetBalance(payer)
+	// The cheap state check and the final locked admission use the same
+	// withdrawal-adjusted budget. Only simulation can grant the exception.
+	var canonical bool
+	if coded && len(entry.tx.Frames()[entry.prefix.PayFrame].Data) == 0 {
+		// Match only bounded code here. Check owner and hash the signed
+		// payload during simulation outside the global pool lock.
+		_, canonical = paymasterHelper(p.state, payer)
+	}
+	balance := payerBudget(p.state, payer, canonical)
 	if p.state.Error() != nil {
 		return txpool.ErrStateUnavailable
 	}
-	return p.checkPayer(entry, p.txs[entry.sender], payer, balance, coded)
+	return p.checkPayer(entry, p.txs[entry.sender], payer, balance, coded && !canonical)
 }
 
 // checkPayer checks aggregate payer exposure and the non-canonical paymaster
