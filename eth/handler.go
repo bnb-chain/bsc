@@ -424,6 +424,12 @@ func newHandler(config *handlerConfig) (*handler, error) {
 		if h.txpool.Has(tx) || blobBuffer.HasTx(tx) {
 			return txpool.ErrAlreadyKnown
 		}
+		if kind == types.FrameTxType {
+			head := h.chain.CurrentBlock()
+			if !h.chain.Config().IsPtolemyII(head.Number, head.Time) {
+				return types.ErrTxTypeNotSupported
+			}
+		}
 		if !h.txpool.FilterType(kind) {
 			return types.ErrTxTypeNotSupported
 		}

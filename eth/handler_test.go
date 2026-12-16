@@ -35,6 +35,7 @@ import (
 	"github.com/ethereum/go-ethereum/core/tracing"
 	"github.com/ethereum/go-ethereum/core/txpool"
 	"github.com/ethereum/go-ethereum/core/txpool/blobpool"
+	"github.com/ethereum/go-ethereum/core/txpool/framepool"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/core/types/bal"
 	"github.com/ethereum/go-ethereum/core/vm"
@@ -640,5 +641,99 @@ func createTestPeers(rand *rand.Rand, n int) []*ethPeer {
 func closePeers(peers []*ethPeer) {
 	for _, p := range peers {
 		p.Close()
+	}
+}
+
+func TestFrameTransactionDelivery(t *testing.T) {
+	cfg := *params.ParliaTestChainConfig
+	cfg.HaberTime, cfg.HaberFixTime, cfg.BohrTime = new(uint64), new(uint64), new(uint64)
+	cfg.PascalTime, cfg.PragueTime, cfg.LorentzTime = new(uint64), new(uint64), new(uint64)
+	cfg.MaxwellTime, cfg.FermiTime, cfg.OsakaTime = new(uint64), new(uint64), new(uint64)
+	cfg.MendelTime, cfg.PasteurTime, cfg.JennerTime, cfg.PtolemyTime = new(uint64), new(uint64), new(uint64), new(uint64)
+	cfg.PtolemyIITime = new(uint64)
+	cfg.BlobScheduleConfig = &params.BlobScheduleConfig{Cancun: params.DefaultCancunBlobConfig, Prague: params.DefaultPragueBlobConfigBSC}
+	db := rawdb.NewMemoryDatabase()
+	defer db.Close()
+	genesis := &core.Genesis{Config: &cfg, Alloc: types.GenesisAlloc{testAddr: {Balance: big.NewInt(1e18)}}, GasLimit: 30_000_000, Difficulty: big.NewInt(1)}
+	chain, err := core.NewBlockChain(db, genesis, ethash.NewFaker(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer chain.Stop()
+	frames := framepool.New(framepool.DefaultConfig, chain, nil)
+	pool, err := txpool.New(1, chain, []txpool.SubPool{frames})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	blobs := newTestTxPool()
+	h, err := newHandler(&handlerConfig{Database: db, Chain: chain, TxPool: pool, BlobPool: blobs, Network: 2, Sync: ethconfig.FullSync, BloomCache: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.Start(2, 2)
+	defer h.Stop()
+	rw, remote := p2p.MsgPipe()
+	defer remote.Close()
+	peer := eth.NewPeer(eth.ETH71, p2p.NewPeer(enode.ID{1}, "test", nil), rw, pool, blobs, &cfg)
+	defer peer.Close()
+	handle := func(packet eth.Packet) {
+		t.Helper()
+		if err := (*ethHandler)(h).Handle(peer, packet); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The same public admission path must see both full broadcasts and
+	// responses to announcements. Hash-only messages cannot check Nano.
+	makeTx := func(blocked, blob bool) *types.Transaction {
+		addr := params.Secp256k1VerifierAddress
+		data := make([]byte, 129)
+		copy(data[12:32], testAddr[:])
+		body := &types.FrameTx{ChainID: uint256.MustFromBig(cfg.ChainID), Sender: testAddr,
+			Frames: []types.Frame{
+				{Mode: types.ModeProof, Target: &addr, Value: new(uint256.Int), GasLimits: types.Limits{Execution: 4000}, Data: data},
+				{Mode: types.ModeVerify, Flags: types.ApproveExecutionAndPayment, Value: new(uint256.Int), GasLimits: types.Limits{Execution: 2000}},
+			},
+			Fees: types.Fees{MaxFee: uint256.NewInt(1e15), MaxPriorityFeePerGas: uint256.NewInt(2e9)},
+		}
+		if blocked {
+			body.Frames = append(body.Frames, types.Frame{Mode: types.ModeSender, Target: &types.NanoBlackList[0], Value: new(uint256.Int), GasLimits: types.Limits{Execution: 5000}})
+		}
+		if blob {
+			body.BlobVersionedHashes = []common.Hash{{1}}
+		}
+		hash := types.LatestSigner(&cfg).Hash(types.NewTx(body))
+		sig, err := crypto.Sign(hash[:], testKey)
+		if err != nil {
+			t.Fatal(err)
+		}
+		data[64] = sig[64]
+		copy(data[65:], sig[:64])
+		return types.NewTx(body)
+	}
+	blocked, blob, valid := makeTx(true, false), makeTx(false, true), makeTx(false, false)
+	start := accountBlacklistPeerCounter.Snapshot().Count()
+	announce := &eth.NewPooledTransactionHashesPacket71{Types: []byte{types.FrameTxType}, Sizes: []uint32{uint32(blocked.Size())}, Hashes: []common.Hash{blocked.Hash()}}
+	handle(announce)
+	handle(announce)
+	if accountBlacklistPeerCounter.Snapshot().Count() != start {
+		t.Fatal("announcement treated as a full transaction")
+	}
+	var list rlp.RawList[*types.Transaction]
+	for _, tx := range []*types.Transaction{blocked, blob, valid} {
+		if err := list.Append(tx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	handle(&eth.PooledTransactionsPacket{List: list})
+	handle(&eth.TransactionsPacket{RawList: list})
+	if n := accountBlacklistPeerCounter.Snapshot().Count() - start; n != 2 {
+		t.Fatalf("blacklist count %d", n)
+	}
+	if pool.Has(blocked.Hash()) || pool.Has(blob.Hash()) || !pool.Has(valid.Hash()) {
+		t.Fatalf("unexpected admission blocked=%v blob=%v valid=%v", pool.Has(blocked.Hash()), pool.Has(blob.Hash()), pool.Has(valid.Hash()))
+	}
+	if pending, queued := pool.Stats(); pending != 1 || queued != 0 {
+		t.Fatalf("pending %d queued %d", pending, queued)
 	}
 }
