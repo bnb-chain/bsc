@@ -401,3 +401,45 @@ func TestTimeBasedForkInGenesis(t *testing.T) {
 		}
 	}
 }
+
+func TestPtolemyIIForkID(t *testing.T) {
+	// Pin the checksums of the unmodified Parlia presets through Jenner.
+	for _, tc := range []struct {
+		cfg     *params.ChainConfig
+		genesis common.Hash
+		want    uint32
+	}{
+		{params.BSCChainConfig, params.BSCGenesisHash, 0x23d35e07},
+		{params.ChapelChainConfig, params.ChapelGenesisHash, 0x283fedb7},
+		{params.RialtoChainConfig, params.RialtoGenesisHash, 0xb337247f},
+	} {
+		if got := NextForkHash(tc.cfg, tc.genesis, 0, 100_000_000, 1_800_000_000); got != checksumToBytes(tc.want) {
+			t.Errorf("chain %d: fork hash = %x, want %x", tc.cfg.ChainID, got, tc.want)
+		}
+	}
+
+	genesis := core.DefaultBSCGenesisBlock().ToBlock()
+	cfg := *params.BSCChainConfig
+	p, a := uint64(1_800_000_000), uint64(1_800_000_100)
+	cfg.PtolemyIITime, cfg.AmsterdamTime = &p, &a
+	for _, tc := range []struct {
+		time     uint64
+		want     ID
+		nextHash uint32
+	}{
+		{p - 1, ID{Hash: checksumToBytes(0x23d35e07), Next: p}, 0x2ea41e1f},
+		{p, ID{Hash: checksumToBytes(0x2ea41e1f), Next: a}, 0x61991d71},
+		{a, ID{Hash: checksumToBytes(0x61991d71)}, 0x61991d71},
+	} {
+		if got := NewID(&cfg, genesis, 100_000_000, tc.time); got != tc.want {
+			t.Errorf("time %d: ID = %x, want %x", tc.time, got, tc.want)
+		}
+		if got := NextForkHash(&cfg, genesis.Hash(), genesis.Time(), 100_000_000, tc.time); got != checksumToBytes(tc.nextHash) {
+			t.Errorf("time %d: Parlia next fork hash = %x, want %x", tc.time, got, tc.nextHash)
+		}
+	}
+	cfg.PtolemyTime = &p
+	if got := NewID(&cfg, genesis, 100_000_000, p); got.Hash != checksumToBytes(0x2ea41e1f) || got.Next != a {
+		t.Fatalf("same-second Ptolemy and PtolemyII must be counted once: %x", got)
+	}
+}

@@ -31,3 +31,15 @@ func TestPayloadVersionJenner(t *testing.T) {
 		t.Fatalf("Jenner payloadVersion = %v, want V3", v)
 	}
 }
+
+func TestPayloadVersionPtolemyII(t *testing.T) {
+	cfg := *params.BSCChainConfig
+	ptolemyII, amsterdam := *cfg.JennerTime+1, *cfg.JennerTime+2
+	cfg.PtolemyIITime, cfg.AmsterdamTime = &ptolemyII, &amsterdam
+	if v := payloadVersion(&cfg, ptolemyII); v != engine.PayloadV3 {
+		t.Fatalf("PtolemyII payload version = %v, want V3", v)
+	}
+	if v := payloadVersion(&cfg, amsterdam); v != engine.PayloadV4 {
+		t.Fatalf("Amsterdam payload version = %v, want V4", v)
+	}
+}

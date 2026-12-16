@@ -101,3 +101,124 @@ func TestPtolemyFork(t *testing.T) {
 		t.Fatal("Ethereum must not activate or schedule Ptolemy")
 	}
 }
+
+func TestPtolemyIIFork(t *testing.T) {
+	for _, tc := range bscConfigs {
+		if tc.cfg.PtolemyIITime != nil {
+			t.Errorf("%s: PtolemyII must remain unscheduled", tc.name)
+		}
+	}
+	num := big.NewInt(100_000_000)
+	p, a := *BSCChainConfig.JennerTime+10, *BSCChainConfig.JennerTime+20
+	for _, tc := range []struct {
+		name                 string
+		ptolemyII, amsterdam *uint64
+		time                 uint64
+		wantP, wantA         bool
+		fork                 forks.Fork
+	}{
+		{"neither", nil, nil, a, false, false, forks.Jenner},
+		{"Amsterdam only", nil, &a, a, false, true, forks.Amsterdam},
+		{"PtolemyII only", &p, nil, a, true, false, forks.PtolemyII},
+		{"before PtolemyII", &p, &a, p - 1, false, false, forks.Jenner},
+		{"at PtolemyII", &p, &a, p, true, false, forks.PtolemyII},
+		{"after PtolemyII", &p, &a, p + 1, true, false, forks.PtolemyII},
+		{"before Amsterdam", &p, &a, a - 1, true, false, forks.PtolemyII},
+		{"at Amsterdam", &p, &a, a, true, true, forks.Amsterdam},
+		{"after Amsterdam", &p, &a, a + 1, true, true, forks.Amsterdam},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := *BSCChainConfig
+			cfg.PtolemyIITime, cfg.AmsterdamTime = tc.ptolemyII, tc.amsterdam
+			if err := cfg.CheckConfigForkOrder(); err != nil {
+				t.Fatal(err)
+			}
+			r := cfg.Rules(num, false, tc.time)
+			if r.IsPtolemy || r.IsPtolemyII != tc.wantP || r.IsAmsterdam != tc.wantA {
+				t.Fatalf("Ptolemy=%t, PtolemyII=%t, Amsterdam=%t", r.IsPtolemy, r.IsPtolemyII, r.IsAmsterdam)
+			}
+			if got := cfg.LatestFork(tc.time); got != tc.fork {
+				t.Fatalf("latest fork = %v, want %v", got, tc.fork)
+			}
+			if cfg.Timestamp(forks.PtolemyII) != tc.ptolemyII || cfg.BlobConfig(tc.fork) != cfg.BlobScheduleConfig.Prague {
+				t.Fatal("unexpected PtolemyII timestamp or blob schedule")
+			}
+		})
+	}
+}
+
+func TestPtolemyIIForkOrder(t *testing.T) {
+	if forks.PtolemyII != forks.Ptolemy+1 || forks.PtolemyII >= forks.BPO1 || forks.PtolemyII.String() != "PtolemyII" {
+		t.Fatal("unexpected PtolemyII fork identifier")
+	}
+	p := *BSCChainConfig.JennerTime + 10
+	cfg := *BSCChainConfig
+	cfg.PtolemyIITime = &p
+	cfg.PtolemyTime = newUint64(p + 1)
+	if err := cfg.CheckConfigForkOrder(); err == nil {
+		t.Fatal("PtolemyII must not precede Ptolemy")
+	}
+	cfg.PtolemyTime = &p
+	if err := cfg.CheckConfigForkOrder(); err != nil {
+		t.Fatalf("Ptolemy and PtolemyII may activate together: %v", err)
+	}
+	cfg.PtolemyTime = nil
+	for _, a := range []uint64{p - 1, p} {
+		cfg.AmsterdamTime = &a
+		if err := cfg.CheckConfigForkOrder(); err == nil {
+			t.Fatalf("accepted Amsterdam at %d with PtolemyII at %d", a, p)
+		}
+	}
+	eth := *MainnetChainConfig
+	eth.PtolemyIITime = &p
+	if eth.CheckConfigForkOrder() == nil || eth.Rules(big.NewInt(100_000_000), true, p).IsPtolemyII {
+		t.Fatal("PtolemyII must require Parlia")
+	}
+}
+
+func TestPtolemyIITransition(t *testing.T) {
+	cfg := *ParliaTestChainConfig
+	cfg.HaberTime, cfg.HaberFixTime, cfg.BohrTime, cfg.PascalTime = new(uint64), new(uint64), new(uint64), new(uint64)
+	cfg.PragueTime, cfg.LorentzTime, cfg.MaxwellTime, cfg.FermiTime = new(uint64), new(uint64), new(uint64), new(uint64)
+	cfg.OsakaTime, cfg.MendelTime, cfg.PasteurTime, cfg.JennerTime = new(uint64), new(uint64), new(uint64), new(uint64)
+	cfg.BlobScheduleConfig = BSCChainConfig.BlobScheduleConfig
+	cfg.PtolemyIITime = newUint64(0)
+	if err := cfg.CheckConfigForkOrder(); err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.Rules(big.NewInt(0), false, 0).IsPtolemyII || cfg.IsOnPtolemyII(big.NewInt(0), 0, 0) || cfg.IsOnPtolemyII(big.NewInt(1), 0, 1) {
+		t.Fatal("genesis activation must not trigger another transition")
+	}
+	num := big.NewInt(10)
+	cfg.PtolemyIITime = newUint64(100)
+	for _, tc := range []struct {
+		parent, current uint64
+		want            bool
+	}{
+		{98, 99, false},
+		{99, 100, true},
+		{100, 100, false},
+		{100, 101, false},
+		{99, 101, true}, // A different branch crosses the same fork after a skipped second.
+	} {
+		if got := cfg.IsOnPtolemyII(num, tc.parent, tc.current); got != tc.want {
+			t.Errorf("transition %d -> %d: got %t, want %t", tc.parent, tc.current, got, tc.want)
+		}
+	}
+}
+
+func TestPtolemyIICompatibility(t *testing.T) {
+	stored := *BSCChainConfig
+	p := *stored.JennerTime + 10
+	stored.PtolemyIITime = &p
+	for _, next := range []*uint64{nil, newUint64(p + 1)} {
+		cfg := stored
+		cfg.PtolemyIITime = next
+		if err := stored.CheckCompatible(&cfg, 100_000_000, p-1); err != nil {
+			t.Fatalf("future change: %v", err)
+		}
+		if err := stored.CheckCompatible(&cfg, 100_000_000, p); err == nil || err.What != "PtolemyII fork timestamp" || err.RewindToTime != p-1 {
+			t.Fatalf("conflict at activation: got %v, want rewind to %d", err, p-1)
+		}
+	}
+}
