@@ -285,7 +285,8 @@ type worker struct {
 	exitCh             chan struct{}
 	resubmitIntervalCh chan time.Duration
 
-	wg              sync.WaitGroup
+	wg sync.WaitGroup
+
 	earlyWork       atomic.Pointer[earlyWork]
 	earlyGeneration atomic.Uint64
 
@@ -364,10 +365,7 @@ func newWorker(config *minerconfig.Config, engine consensus.Engine, eth Backend,
 	go worker.newWorkLoop(recommit)
 	go worker.resultLoop()
 	go worker.taskLoop()
-	if p, ok := engine.(*parlia.Parlia); ok && config.BALEarlyMine && chainConfig.PtolemyTime != nil {
-		worker.wg.Add(1)
-		go worker.balEarlyMineLoop(p, worker.chain.EnableBALEarlyMine())
-	}
+	worker.startBALEarlyMine()
 
 	// Subscribed unconditionally: BidBlock acceptance depends on the Pasteur fork
 	// being active, which it need not be when the worker is built.
@@ -805,7 +803,7 @@ func (w *worker) newEnvironment(chain chainView, parent, header *types.Header, c
 	// then matches the reservation-free gas pool used on block import
 	// (core.StateProcessor) instead of being inflated by the reservation.
 	var gasReserved uint64
-	if p, ok := chain.Engine().(*parlia.Parlia); ok {
+	if p, ok := w.engineFor(chain).(*parlia.Parlia); ok {
 		gasReserved = p.EstimateGasReservedForSystemTxs(chain, header)
 		if gasReserved > header.GasLimit {
 			gasReserved = header.GasLimit
@@ -1144,7 +1142,6 @@ func (w *worker) prepareWork(genParams *generateParams, witness bool) (*environm
 	}
 	header, err := w.prepareHeader(w.chain, parent, genParams)
 	if err != nil {
-		log.Error("Failed to prepare header for sealing", "err", err)
 		return nil, err
 	}
 	env, err := w.makeEnv(parent, header, genParams.coinbase, witness)
@@ -1204,7 +1201,10 @@ func (w *worker) prepareHeader(chain chainView, parent *types.Header, genParams 
 	}
 	// Run the consensus preparation with the default or customized consensus engine.
 	// Note that the `header.Time` may be changed.
-	if err := chain.Engine().Prepare(chain, header); err != nil {
+	if err := w.engineFor(chain).Prepare(chain, header); err != nil {
+		if chain == w.chain {
+			log.Error("Failed to prepare header for sealing", "err", err)
+		}
 		return nil, err
 	}
 	// Apply EIP-4844, EIP-4788.
@@ -1444,11 +1444,12 @@ func (w *worker) generateWork(genParam *generateParams, witness bool) *newPayloa
 // giving the next validator enough lead time to avoid producing an empty block.
 // (post-Fermi: 450ms interval, ~120ms one-way p2p delay)
 func (w *worker) delay(chain chainView, header *types.Header, leftOver *time.Duration) *time.Duration {
-	d := chain.Engine().Delay(chain, header, leftOver)
+	engine := w.engineFor(chain)
+	d := engine.Delay(chain, header, leftOver)
 	if d == nil {
 		return nil
 	}
-	if p, ok := chain.Engine().(*parlia.Parlia); ok && p.IsLastBlockInTurn(chain, header) {
+	if p, ok := engine.(*parlia.Parlia); ok && p.IsLastBlockInTurn(chain, header) {
 		blockInterval, err := p.BlockInterval(chain, header)
 		if err == nil {
 			if cap := time.Duration(blockInterval) * time.Millisecond / 4; *d > cap {
@@ -1457,26 +1458,6 @@ func (w *worker) delay(chain chainView, header *types.Header, leftOver *time.Dur
 		}
 	}
 	return d
-}
-
-// Prefer normal work on ties and keep it available if early assembly fails.
-func pickBestLocalWork(workList []*environment, early *environment) (best, fallback *environment, reward *uint256.Int) {
-	for _, work := range workList {
-		if work == early {
-			continue
-		}
-		balance := work.state.GetBalance(consensus.SystemAddress)
-		if best == nil || balance.Cmp(reward) > 0 {
-			best, reward = work, balance
-		}
-	}
-	if early != nil {
-		balance := early.state.GetBalance(consensus.SystemAddress)
-		if best == nil || balance.Cmp(reward) > 0 {
-			return early, best, balance
-		}
-	}
-	return best, nil, reward
 }
 
 // commitWork generates several new sealing tasks based on the parent block
@@ -1543,20 +1524,15 @@ LOOP:
 		workList = append(workList, work)
 
 		if early != nil && !w.config.NormalMine {
-			// Keep the canonical inputs for validation, but skip a second fill.
-			select {
-			case candidate := <-early.result:
-				earlyCandidate = w.checkEarlyWork(early, candidate, initial)
-				if earlyCandidate != nil {
-					work.discard()
-					workList[0] = earlyCandidate
-					break LOOP
-				}
-			case <-early.Canceled():
-			case <-interruptCh:
+			var interrupted bool
+			earlyCandidate, interrupted = w.waitEarlyWork(early, initial, interruptCh)
+			if interrupted {
 				return
-			case <-w.exitCh:
-				return
+			}
+			if earlyCandidate != nil {
+				work.discard()
+				workList[0] = earlyCandidate
+				break LOOP
 			}
 			early = nil
 		}
@@ -1791,21 +1767,13 @@ LOOP:
 		}
 	}
 
-	if err := w.commit(bestWork, w.fullTaskHook, start); err != nil && bestWork == earlyCandidate {
-		if fallback == nil || errors.Is(err, errBlockInterruptedByNewHead) || !bestWork.guard() ||
-			time.Now().UnixMilli() >= int64(fallback.header.MilliTimestamp()) {
+	if bestWork == earlyCandidate {
+		bestWork = w.commitEarlyWork(bestWork, fallback, interruptCh, start)
+		if bestWork == nil {
 			return
 		}
-		select {
-		case <-interruptCh:
-			return
-		default:
-		}
-		log.Warn("Early block assembly failed, using normal work", "err", err)
-		bestWork = fallback
-		if err := w.commit(bestWork, nil, start); err != nil {
-			return
-		}
+	} else {
+		w.commit(bestWork, w.fullTaskHook, start)
 	}
 
 	// Swap out the old work with the new one, terminating any leftover

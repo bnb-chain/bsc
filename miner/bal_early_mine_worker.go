@@ -6,6 +6,7 @@ import (
 	"time"
 
 	mapset "github.com/deckarep/golang-set/v2"
+	"github.com/holiman/uint256"
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/consensus"
@@ -27,6 +28,14 @@ const (
 type chainView interface {
 	consensus.ChainReader
 	Engine() consensus.Engine
+}
+
+// Use the worker's configured engine on the canonical chain.
+func (w *worker) engineFor(chain chainView) consensus.Engine {
+	if chain == w.chain {
+		return w.engine
+	}
+	return chain.Engine()
 }
 
 // Each import can produce one early candidate.
@@ -58,6 +67,17 @@ func (env *environment) input() workInput {
 		gas:         env.gasPool.Available(false),
 		quota:       env.lane.Budget.PaymentLaneQuota,
 		laneEnabled: env.lane.On(),
+	}
+}
+
+func (w *worker) startBALEarlyMine() {
+	p, ok := w.engine.(*parlia.Parlia)
+	if !ok || !w.config.BALEarlyMine || w.chainConfig.PtolemyTime == nil {
+		return
+	}
+	if requests := w.chain.EnableBALEarlyMine(); requests != nil {
+		w.wg.Add(1)
+		go w.balEarlyMineLoop(p, requests)
 	}
 }
 
@@ -345,6 +365,21 @@ func (w *worker) earlyWorkForHead(head *types.Header) *earlyWork {
 	return e
 }
 
+// With normal mining disabled, only an interruption aborts the whole round.
+func (w *worker) waitEarlyWork(e *earlyWork, input workInput, interruptCh <-chan int32) (candidate *environment, interrupted bool) {
+	select {
+	case result := <-e.result:
+		return w.checkEarlyWork(e, result, input), false
+	case <-e.Canceled():
+		return nil, false
+	case <-interruptCh:
+		return nil, true
+	case <-w.exitCh:
+		return nil, true
+	}
+}
+
+// Stop filling and collect the early candidate within the handoff budget.
 func (w *worker) takeEarlyWork(e *earlyWork, input workInput, header *types.Header) *environment {
 	select {
 	case result := <-e.result:
@@ -388,6 +423,49 @@ func (w *worker) checkEarlyWork(e *earlyWork, result earlyResult, input workInpu
 		return nil
 	}
 	return env
+}
+
+// Prefer normal work on ties and keep it available if early assembly fails.
+func pickBestLocalWork(workList []*environment, early *environment) (best, fallback *environment, reward *uint256.Int) {
+	reward = new(uint256.Int)
+	for i, work := range workList {
+		if work == early {
+			continue
+		}
+		balance := work.state.GetBalance(consensus.SystemAddress)
+		log.Debug("Get the most profitable work", "index", i, "balance", balance, "bestReward", reward)
+		if best == nil || balance.Cmp(reward) > 0 {
+			best, reward = work, balance
+		}
+	}
+	if early != nil {
+		balance := early.state.GetBalance(consensus.SystemAddress)
+		if best == nil || balance.Cmp(reward) > 0 {
+			return early, best, balance
+		}
+	}
+	return best, nil, reward
+}
+
+func (w *worker) commitEarlyWork(early, fallback *environment, interruptCh <-chan int32, start time.Time) *environment {
+	err := w.commit(early, w.fullTaskHook, start)
+	if err == nil {
+		return early
+	}
+	if fallback == nil || errors.Is(err, errBlockInterruptedByNewHead) || !early.guard() ||
+		time.Now().UnixMilli() >= int64(fallback.header.MilliTimestamp()) {
+		return nil
+	}
+	select {
+	case <-interruptCh:
+		return nil
+	default:
+	}
+	log.Warn("Early block assembly failed, using normal work", "err", err)
+	if err := w.commit(fallback, nil, start); err != nil {
+		return nil
+	}
+	return fallback
 }
 
 // A miner restart or signer change also invalidates work already handed to the sealer.
