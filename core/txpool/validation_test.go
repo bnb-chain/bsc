@@ -29,6 +29,8 @@ import (
 	gokzg4844 "github.com/crate-crypto/go-eth-kzg"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core"
+	"github.com/ethereum/go-ethereum/core/state"
+	"github.com/ethereum/go-ethereum/core/tracing"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/crypto/kzg4844"
@@ -235,5 +237,40 @@ func TestFrameTxAdmissionDisabled(t *testing.T) {
 	head := &types.Header{Number: big.NewInt(1), Difficulty: big.NewInt(1), GasLimit: 5000000}
 	if err := ValidateTransaction(tx, head, signer, opts); !errors.Is(err, core.ErrTxTypeNotSupported) {
 		t.Fatalf("unexpected admission: %v", err)
+	}
+}
+
+// Eligibility must be checked before returning the error used to buffer
+// future blob transactions, and must not be inferred from missing state.
+func TestPtolemyIISenderEligibility(t *testing.T) {
+	key, _ := crypto.GenerateKey()
+	signer := types.LatestSigner(params.MergedTestChainConfig)
+	tx := types.MustSignNewTx(key, signer, &types.DynamicFeeTx{Nonce: 2})
+	addr := crypto.PubkeyToAddress(key.PublicKey)
+	opts := &ValidationOptionsWithState{
+		CheckEOA:      true,
+		FirstNonceGap: func(common.Address) uint64 { return 0 },
+	}
+	if err := ValidateTransactionWithState(tx, signer, opts); !errors.Is(err, ErrStateUnavailable) || IsEOA(nil, addr) {
+		t.Fatalf("nil state: %v", err)
+	}
+	opts.State, _ = state.New(types.EmptyRootHash, state.NewDatabaseForTesting())
+	for _, tc := range []struct {
+		code []byte
+		want error
+	}{
+		{nil, core.ErrNonceTooHigh},
+		{types.AddressToDelegation(addr), core.ErrNonceTooHigh},
+		{[]byte{0xef, 0x01, 0x00}, core.ErrSenderNoEOA},
+		{types.AddressToEIP7851Delegation(addr), core.ErrSenderNoEOA},
+	} {
+		opts.State.SetCode(addr, tc.code, tracing.CodeChangeUnspecified)
+		if err := ValidateTransactionWithState(tx, signer, opts); !errors.Is(err, tc.want) {
+			t.Fatalf("code %x: got %v, want %v", tc.code, err, tc.want)
+		}
+	}
+	opts.CheckEOA = false
+	if err := ValidateTransactionWithState(tx, signer, opts); !errors.Is(err, core.ErrNonceTooHigh) {
+		t.Fatalf("pre-PtolemyII nonce policy changed: %v", err)
 	}
 }

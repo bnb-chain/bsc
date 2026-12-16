@@ -18,10 +18,13 @@ package core
 
 import (
 	"bytes"
+	"errors"
 	"testing"
 
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/core/tracing"
 	"github.com/ethereum/go-ethereum/core/types"
+	"github.com/ethereum/go-ethereum/core/vm"
 	"github.com/ethereum/go-ethereum/params"
 	"github.com/holiman/uint256"
 )
@@ -358,5 +361,47 @@ func TestIntrinsicGas(t *testing.T) {
 				t.Fatalf("gas mismatch: got %+v, want %+v", got, tt.want)
 			}
 		})
+	}
+}
+
+// EIP-7851 disables ordinary transaction signing and further 7702 changes.
+// A third party's authorization list must still process its other entries.
+func TestPtolemyIIDisabledAuthority(t *testing.T) {
+	cfg := *params.MergedTestChainConfig
+	cfg.Parlia, cfg.PtolemyIITime = new(params.ParliaConfig), new(uint64)
+	disabled := types.AddressToEIP7851Delegation(common.Address{0xaa})
+	revocation, migrated := signAuth(t, authKeyA, common.Address{}, 0)
+	update, active := signAuth(t, "0303030303030303030303030303030303030303030303030303030303030303", delegate8037, 0)
+	tx := setCodeTx(0, common.Address{0xbb}, []types.SetCodeAuthorization{revocation, update})
+	for _, disabledSender := range []bool{true, false} {
+		sdb := mkState(types.GenesisAlloc{
+			migrated: {Code: disabled},
+			active:   {Code: types.AddressToDelegation(common.Address{0xcc})},
+		})
+		if disabledSender {
+			sdb.SetCode(senderAddr, disabled, tracing.CodeChangeUnspecified)
+		}
+		ctx := amsterdamCoreEVM(sdb).Context
+		evm := vm.NewEVM(ctx, sdb, &cfg, vm.Config{NoBaseFee: true})
+		msg, err := TransactionToMessage(tx, types.LatestSigner(&cfg), ctx.BaseFee)
+		if err != nil {
+			t.Fatal(err)
+		}
+		result, err := ApplyMessage(evm, msg, nil)
+		if disabledSender {
+			if !errors.Is(err, ErrSenderNoEOA) || sdb.GetNonce(senderAddr) != 0 {
+				t.Fatalf("disabled sender: nonce %d, err %v", sdb.GetNonce(senderAddr), err)
+			}
+			continue
+		}
+		if err != nil || result.Failed() {
+			t.Fatalf("set code failed: result %v, err %v", result, err)
+		}
+		if sdb.GetNonce(migrated) != 0 || !bytes.Equal(sdb.GetCode(migrated), disabled) {
+			t.Fatal("EIP-7702 changed an EIP-7851 account")
+		}
+		if sdb.GetNonce(active) != 1 || !bytes.Equal(sdb.GetCode(active), types.AddressToDelegation(update.Address)) {
+			t.Fatal("valid EIP-7702 authorization not applied")
+		}
 	}
 }

@@ -2604,3 +2604,89 @@ func TestGetRLPCache(t *testing.T) {
 		t.Fatalf("expected nil after the tx left the pool, got %d bytes", len(got))
 	}
 }
+
+// A PtolemyII block can disable a blob sender even if it does not include a
+// transaction from that sender. Only included blobs should move to limbo.
+func TestPtolemyIIDisabledBlobSender(t *testing.T) {
+	cfg := *params.MainnetChainConfig
+	cfg.Parlia, cfg.PtolemyIITime = new(params.ParliaConfig), cfg.PragueTime
+	sdb, _ := state.New(types.EmptyRootHash, state.NewDatabaseForTesting())
+	chain := &testBlockChain{config: &cfg, basefee: uint256.NewInt(1), blobfee: uint256.NewInt(1), statedb: sdb, blockTime: cfg.PragueTime}
+	key, _ := crypto.GenerateKey()
+	otherKey, _ := crypto.GenerateKey()
+	addr := crypto.PubkeyToAddress(key.PublicKey)
+	other := crypto.PubkeyToAddress(otherKey.PublicKey)
+	for _, a := range []common.Address{addr, other} {
+		sdb.AddBalance(a, uint256.NewInt(params.Ether), tracing.BalanceChangeUnspecified)
+	}
+	sdb.SetNonce(other, 100, tracing.NonceChangeUnspecified) // permit a future blob in the gap buffer
+	head := chain.CurrentBlock()
+	pool := New(Config{Datadir: t.TempDir()}, chain, nil)
+	tracker := txpool.NewReservationTracker()
+	observer := tracker.NewHandle(1)
+	if err := pool.Init(1, head, tracker.NewHandle(0)); err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+
+	// BSC accepts only version-0 proofs.
+	proof, err := kzg4844.ComputeBlobProof(testBlobs[0], testBlobCommits[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	blob := func(key *ecdsa.PrivateKey, nonce uint64) *types.Transaction {
+		tx := makeUnsignedTxWithTestBlob(nonce, 1, 1, 1, 0)
+		tx.Sidecar.Version = types.BlobSidecarVersion0
+		tx.Sidecar.Proofs = []kzg4844.Proof{proof}
+		return types.MustSignNewTx(key, types.LatestSigner(&cfg), tx)
+	}
+	txs := []*types.Transaction{blob(key, 0), blob(key, 1), blob(otherKey, 100), blob(otherKey, 102)}
+	for i, err := range pool.Add(txs, true) {
+		if err != nil {
+			t.Fatalf("tx %d: %v", i, err)
+		}
+	}
+	if p, q := pool.Stats(); p != 3 || q != 1 {
+		t.Fatalf("pending/queued %d/%d", p, q)
+	}
+	code := types.AddressToEIP7851Delegation(common.Address{0xaa})
+	chain.statedb = sdb.Copy()
+	chain.statedb.SetCode(addr, code, tracing.CodeChangeUnspecified)
+	chain.statedb.SetCode(other, code, tracing.CodeChangeUnspecified)
+	chain.statedb.SetNonce(addr, 1, tracing.NonceChangeUnspecified)
+	next := types.CopyHeader(head)
+	next.Number.Add(next.Number, common.Big1)
+	next.ParentHash = head.Hash()
+	body := types.Body{Transactions: []*types.Transaction{txs[0].WithoutBlobTxSidecar()}}
+	chain.blocks = map[uint64]*types.Block{next.Number.Uint64(): types.NewBlockWithHeader(next).WithBody(body)}
+	pool.Reset(head, next)
+	verifyPoolInternals(t, pool)
+	if len(pool.index) != 0 || len(pool.spent) != 0 || len(pool.gapped) != 0 || len(pool.gappedSource) != 0 || observer.Has(addr) || observer.Has(other) {
+		t.Fatal("disabled blob senders still have transactions, costs or reservations")
+	}
+	if _, ok := pool.limbo.index[txs[0].Hash()]; !ok || len(pool.limbo.index) != 1 {
+		t.Fatal("expected only the included transaction in limbo")
+	}
+	for i, err := range pool.Add(txs[1:], true) {
+		if !errors.Is(err, core.ErrSenderNoEOA) {
+			t.Fatalf("disabled blob tx %d: %v", i+1, err)
+		}
+	}
+	// A reorg that removes the inclusion must not revive the transaction
+	// while the account remains disabled.
+	chain.statedb.SetNonce(addr, 0, tracing.NonceChangeUnspecified)
+	events := make(chan core.NewTxsEvent, 1)
+	sub := pool.SubscribeTransactions(events, true)
+	defer sub.Unsubscribe()
+	pool.Reset(next, head)
+	if pool.Has(txs[0].Hash()) || len(events) != 0 || observer.Has(addr) {
+		t.Fatal("disabled blob transaction reinjected or announced")
+	}
+	// If the new branch also undoes the migration, reinjection is legal again.
+	chain.statedb = sdb
+	pool.Reset(next, head)
+	if !pool.Has(txs[0].Hash()) || len(events) != 1 || !observer.Has(addr) {
+		t.Fatal("eligible blob transaction not reinjected")
+	}
+	verifyPoolInternals(t, pool)
+}

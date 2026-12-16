@@ -605,10 +605,9 @@ func (st *stateTransition) preCheck(rules params.Rules) error {
 		}
 	}
 	if !msg.skipEOACheck {
-		// Make sure the sender is an EOA
+		// Only EIP-7702 delegations retain the right to send signed transactions.
 		code := st.state.GetCode(msg.From)
-		_, delegated := types.ParseDelegation(code)
-		if len(code) > 0 && !delegated {
+		if len(code) > 0 && !types.IsEIP7702Delegation(code) {
 			return fmt.Errorf("%w: address %v, len(code): %d", ErrSenderNoEOA, msg.From.Hex(), len(code))
 		}
 	}
@@ -1156,13 +1155,13 @@ func (st *stateTransition) validateAuthorization(auth *types.SetCodeAuthorizatio
 		return authority, errors.New("block blacklist account")
 	}
 	// Check the authority account
-	//  1) doesn't have code or has existing delegation
+	//  1) doesn't have code or has an EIP-7702 delegation
 	//  2) matches the auth's nonce
 	//
 	// Note it is added to the access list even if the authorization is invalid.
 	st.state.AddAddressToAccessList(authority)
 	code := st.state.GetCode(authority)
-	if _, ok := types.ParseDelegation(code); len(code) != 0 && !ok {
+	if len(code) != 0 && !types.IsEIP7702Delegation(code) {
 		return authority, ErrAuthorizationDestinationHasCode
 	}
 	if have := st.state.GetNonce(authority); have != auth.Nonce {

@@ -30,6 +30,9 @@ var (
 	// that sent it.
 	ErrOutOfCapacity = errors.New("out of capacity")
 
+	// ErrStateUnavailable is returned when sender eligibility cannot be checked.
+	ErrStateUnavailable = errors.New("transaction pool head state unavailable")
+
 	// ErrInvalidSender is returned if the transaction contains an invalid signature.
 	ErrInvalidSender = errors.New("invalid sender")
 

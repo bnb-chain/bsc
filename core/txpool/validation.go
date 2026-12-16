@@ -263,10 +263,21 @@ func validateCellsOsaka(sidecar *types.BlobTxCellSidecar) error {
 	return nil
 }
 
+// IsEOA reports whether an account can originate ECDSA transactions. An
+// EIP-7851 delegation disables the key, unlike an EIP-7702 delegation.
+func IsEOA(statedb *state.StateDB, addr common.Address) bool {
+	if statedb == nil {
+		return false
+	}
+	code := statedb.GetCode(addr)
+	return statedb.Error() == nil && (len(code) == 0 || types.IsEIP7702Delegation(code))
+}
+
 // ValidationOptionsWithState define certain differences between stateful transaction
 // validation across the different pools without having to duplicate those checks.
 type ValidationOptionsWithState struct {
-	State *state.StateDB // State database to check nonces and balances against
+	State    *state.StateDB // State database to check nonces, balances and sender code against
+	CheckEOA bool           // Check sender eligibility before buffering nonce gaps (PtolemyII)
 
 	// FirstNonceGap is an optional callback to retrieve the first nonce gap in
 	// the list of pooled transactions of a specific account. If this method is
@@ -300,9 +311,18 @@ func ValidateTransactionWithState(tx *types.Transaction, signer types.Signer, op
 		log.Error("Transaction sender recovery failed", "err", err)
 		return err
 	}
+	if opts.State == nil {
+		return ErrStateUnavailable
+	}
 	next := opts.State.GetNonce(from)
 	if next > tx.Nonce() {
 		return fmt.Errorf("%w: next nonce %v, tx nonce %v", core.ErrNonceTooLow, next, tx.Nonce())
+	}
+	if opts.CheckEOA && !IsEOA(opts.State, from) {
+		if opts.State.Error() != nil {
+			return ErrStateUnavailable
+		}
+		return fmt.Errorf("%w: address %v", core.ErrSenderNoEOA, from)
 	}
 	// Ensure the transaction doesn't produce a nonce gap in pools that do not
 	// support arbitrary orderings

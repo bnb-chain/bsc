@@ -2770,3 +2770,101 @@ func BenchmarkMultiAccountBatchInsert(b *testing.B) {
 		pool.addRemotesSync([]*types.Transaction{tx})
 	}
 }
+
+// A code change can invalidate a sender without advancing its nonce. Dropping
+// the sender must release both its pool reservation and pending authorities.
+func TestPtolemyIIDisabledSender(t *testing.T) {
+	cfg := *params.MergedTestChainConfig
+	cfg.Parlia, cfg.PtolemyIITime = new(params.ParliaConfig), new(uint64)
+	statedb, _ := state.New(types.EmptyRootHash, state.NewDatabaseForTesting())
+	chain := newTestBlockChain(&cfg, 10000000, statedb, new(event.Feed))
+	pool := New(testTxPoolConfig, chain)
+	tracker := txpool.NewReservationTracker()
+	other := tracker.NewHandle(1)
+	if err := pool.Init(testTxPoolConfig.PriceLimit, chain.CurrentBlock(), tracker.NewHandle(0)); err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	<-pool.initDoneCh
+
+	key, _ := crypto.GenerateKey()
+	authKey, _ := crypto.GenerateKey()
+	addr := crypto.PubkeyToAddress(key.PublicKey)
+	authority := crypto.PubkeyToAddress(authKey.PublicKey)
+	testAddBalance(pool, addr, big.NewInt(params.Ether))
+	pending := setCodeTx(0, key, []unsignedAuth{{key: authKey}})
+	queued := dynamicFeeTx(2, 100000, big.NewInt(10), big.NewInt(3), key)
+	for _, tx := range []*types.Transaction{pending, queued} {
+		if err := pool.addRemoteSync(tx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if p, q := pool.Stats(); p != 1 || q != 1 || !other.Has(addr) || !pool.HasPendingAuth(authority) {
+		t.Fatalf("missing pending or queued transaction or reservation: %d/%d", p, q)
+	}
+	chain.statedb = statedb.Copy()
+	chain.statedb.SetCode(addr, types.AddressToEIP7851Delegation(authority), tracing.CodeChangeUnspecified)
+	pool.Reset(nil, nil)
+	if pool.Has(pending.Hash()) || pool.Has(queued.Hash()) || pool.Nonce(addr) != 0 || pool.HasPendingAuth(authority) || other.Has(addr) {
+		t.Fatal("disabled sender still owns transactions, nonces or reservations")
+	}
+	for _, tx := range []*types.Transaction{pending, queued} {
+		if err := pool.addRemoteSync(tx); !errors.Is(err, core.ErrSenderNoEOA) {
+			t.Fatalf("type %d: got %v, want %v", tx.Type(), err, core.ErrSenderNoEOA)
+		}
+	}
+	// A rollback to the previous state permits the sender again.
+	chain.statedb = statedb
+	pool.Reset(nil, nil)
+	if err := pool.addRemoteSync(pending); err != nil {
+		t.Fatalf("restored sender: %v", err)
+	}
+	if err := validatePoolInternals(pool); err != nil {
+		t.Fatal(err)
+	}
+}
+
+type syncingLegacyChain struct {
+	*testBlockChain
+}
+
+func (c *syncingLegacyChain) StateAt(root common.Hash, number *big.Int, time uint64) (*state.StateDB, error) {
+	if root == types.EmptyRootHash {
+		return state.New(root, state.NewDatabaseForTesting())
+	}
+	if c.statedb == nil {
+		return nil, errors.New("head not synced")
+	}
+	return c.statedb, nil
+}
+
+func TestPtolemyIIMissingHeadState(t *testing.T) {
+	cfg := *params.MergedTestChainConfig
+	cfg.Parlia, cfg.PtolemyIITime = new(params.ParliaConfig), new(uint64)
+	chain := &syncingLegacyChain{newTestBlockChain(&cfg, 10000000, nil, new(event.Feed))}
+	pool := New(testTxPoolConfig, chain)
+	if err := pool.Init(testTxPoolConfig.PriceLimit, chain.CurrentBlock(), newReserver()); err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	<-pool.initDoneCh
+	key, _ := crypto.GenerateKey()
+	tx := transaction(0, 100000, key)
+	if err := pool.addRemoteSync(tx); !errors.Is(err, txpool.ErrStateUnavailable) {
+		t.Fatalf("sync placeholder used for admission: %v", err)
+	}
+	chain.statedb, _ = state.New(types.EmptyRootHash, state.NewDatabaseForTesting())
+	chain.statedb.AddBalance(crypto.PubkeyToAddress(key.PublicKey), uint256.NewInt(params.Ether), tracing.BalanceChangeUnspecified)
+	pool.Reset(nil, nil)
+	if err := pool.addRemoteSync(tx); err != nil {
+		t.Fatal(err)
+	}
+	chain.statedb = nil
+	pool.Reset(nil, nil)
+	if _, n := pool.Pending(txpool.PendingFilter{}); n != 0 {
+		t.Fatal("returned stale pending transactions")
+	}
+	if err := pool.addRemoteSync(transaction(1, 100000, key)); !errors.Is(err, txpool.ErrStateUnavailable) {
+		t.Fatalf("stale head used for admission: %v", err)
+	}
+}
