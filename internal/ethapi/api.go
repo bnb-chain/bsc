@@ -23,6 +23,7 @@ import (
 	"fmt"
 	gomath "math"
 	"math/big"
+	"strconv"
 	"strings"
 	"time"
 
@@ -42,6 +43,7 @@ import (
 	"github.com/ethereum/go-ethereum/core/state"
 	"github.com/ethereum/go-ethereum/core/systemcontracts"
 	"github.com/ethereum/go-ethereum/core/tracing"
+	"github.com/ethereum/go-ethereum/core/txpool"
 	"github.com/ethereum/go-ethereum/core/types"
 	buildertypes "github.com/ethereum/go-ethereum/core/types/builder"
 	"github.com/ethereum/go-ethereum/core/vm"
@@ -275,6 +277,9 @@ func (api *TxPoolAPI) Inspect() map[string]map[string]map[string]string {
 
 	// Define a formatter to flatten a transaction into a string
 	format := func(tx *types.Transaction) string {
+		if tx.Type() == types.FrameTxType {
+			return fmt.Sprintf("%d frames, max fee %v wei", len(tx.Frames()), tx.FrameMaxFee())
+		}
 		if to := tx.To(); to != nil {
 			return fmt.Sprintf("%s: %v wei + %v gas × %v wei", tx.To().Hex(), tx.Value(), tx.Gas(), tx.GasPrice())
 		}
@@ -1316,6 +1321,12 @@ func (api *BlockChainAPI) needToReplay(ctx context.Context, block *types.Block, 
 
 	signer := types.MakeSigner(api.b.ChainConfig(), block.Number(), block.Time())
 	for index, tx := range block.Transactions() {
+		// A frame may transfer value independently even if a later frame
+		// fails. The payer may differ from the sender, and the envelope
+		// has no top-level recipient or transfer value.
+		if tx.Type() == types.FrameTxType {
+			return true, nil
+		}
 		receipt := receipts[index]
 		from, err := types.Sender(signer, tx)
 		if err != nil {
@@ -1407,14 +1418,14 @@ func (api *BlockChainAPI) replay(ctx context.Context, block *types.Block, accoun
 	// Recompute transactions.
 	signer := types.MakeSigner(config, block.Number(), block.Time())
 	beforeSystemTx := true
-	for _, tx := range block.Transactions() {
-		// Skip data empty tx and to is one of the interested accounts tx.
+	for i, tx := range block.Transactions() {
+		// Only legacy envelopes can be skipped based on top-level data.
 		skip := false
-		if len(tx.Data()) == 0 {
-			skip = true
-		} else if to := tx.To(); to != nil {
-			if _, exists := accountSet[*to]; exists {
+		if tx.Type() != types.FrameTxType {
+			if len(tx.Data()) == 0 {
 				skip = true
+			} else if to := tx.To(); to != nil {
+				_, skip = accountSet[*to]
 			}
 		}
 
@@ -1431,9 +1442,13 @@ func (api *BlockChainAPI) replay(ctx context.Context, block *types.Block, accoun
 		}
 
 		// Apply transaction
-		msg, _ := core.TransactionToMessage(tx, signer, block.BaseFee())
+		msg, err := core.TransactionToMessage(tx, signer, block.BaseFee())
+		if err != nil {
+			return nil, nil, fmt.Errorf("transaction %#x: %w", tx.Hash(), err)
+		}
+		statedb.SetTxContext(tx.Hash(), i, uint32(i+1))
 
-		if posa, ok := api.b.Engine().(consensus.PoSA); ok {
+		if posa, ok := api.b.Engine().(consensus.PoSA); ok && !msg.IsFrameTx() {
 			if isSystem, _ := posa.IsSystemTransaction(tx, block.Header()); isSystem {
 				msg.SkipNonceCheck().SkipEOACheck().SkipGasLimitCapCheck().SkipExecutionGasCapCheck()
 				balance := statedb.GetBalance(consensus.SystemAddress)
@@ -1449,7 +1464,9 @@ func (api *BlockChainAPI) replay(ctx context.Context, block *types.Block, accoun
 			}
 		}
 
-		if _, err := core.ApplyMessage(evm, msg, core.NewGasPool(tx.Gas())); err != nil {
+		// A nil pool lets ApplyMessage create a transaction-local pool from
+		// the block's gas schedule, including the pre-Amsterdam frame quote.
+		if _, err := core.ApplyMessage(evm, msg, nil); err != nil {
 			return nil, nil, fmt.Errorf("transaction %#x failed: %v", tx.Hash(), err)
 		}
 		statedb.Finalise(evm.GetRules())
@@ -1632,10 +1649,33 @@ type RPCTransaction struct {
 	ChainID             *hexutil.Big                 `json:"chainId,omitempty"`
 	BlobVersionedHashes []common.Hash                `json:"blobVersionedHashes,omitempty"`
 	AuthorizationList   []types.SetCodeAuthorization `json:"authorizationList,omitempty"`
+	MaxFee              *hexutil.Big                 `json:"maxFee,omitempty"`
+	Frames              []rpcFrame                   `json:"frames,omitempty"`
 	V                   *hexutil.Big                 `json:"v"`
 	R                   *hexutil.Big                 `json:"r"`
 	S                   *hexutil.Big                 `json:"s"`
 	YParity             *hexutil.Uint64              `json:"yParity,omitempty"`
+}
+
+// rpcFrame is the JSON-RPC representation of an EIP-8141 frame.
+type rpcFrame struct {
+	Mode         hexutil.Uint64  `json:"mode"`
+	Flags        hexutil.Uint64  `json:"flags"`
+	Target       *common.Address `json:"target,omitempty"`
+	ExecutionGas hexutil.Uint64  `json:"executionGas"`
+	StateGas     hexutil.Uint64  `json:"stateGas"`
+	Value        *hexutil.Big    `json:"value"`
+	Data         hexutil.Bytes   `json:"data"`
+}
+
+// rpcFrameReceipt is the JSON-RPC representation of an EIP-8141 frame
+// receipt, where gasUsed is the sum of both gas dimensions.
+type rpcFrameReceipt struct {
+	Status           hexutil.Uint64 `json:"status"`
+	GasUsed          hexutil.Uint64 `json:"gasUsed"`
+	ExecutionGasUsed hexutil.Uint64 `json:"executionGasUsed"`
+	StateGasUsed     hexutil.Uint64 `json:"stateGasUsed"`
+	Logs             []*types.Log   `json:"logs"`
 }
 
 // newRPCTransaction returns a transaction that will serialize to the RPC
@@ -1645,18 +1685,20 @@ func newRPCTransaction(tx *types.Transaction, blockHash common.Hash, blockNumber
 	from, _ := types.Sender(signer, tx)
 	v, r, s := tx.RawSignatureValues()
 	result := &RPCTransaction{
-		Type:     hexutil.Uint64(tx.Type()),
-		From:     from,
-		Gas:      hexutil.Uint64(tx.Gas()),
-		GasPrice: (*hexutil.Big)(tx.GasPrice()),
-		Hash:     tx.Hash(),
-		Input:    hexutil.Bytes(tx.Data()),
-		Nonce:    hexutil.Uint64(tx.Nonce()),
-		To:       tx.To(),
-		Value:    (*hexutil.Big)(tx.Value()),
-		V:        (*hexutil.Big)(v),
-		R:        (*hexutil.Big)(r),
-		S:        (*hexutil.Big)(s),
+		Type:  hexutil.Uint64(tx.Type()),
+		From:  from,
+		Hash:  tx.Hash(),
+		Input: hexutil.Bytes(tx.Data()),
+		Nonce: hexutil.Uint64(tx.Nonce()),
+		To:    tx.To(),
+		Value: (*hexutil.Big)(tx.Value()),
+		V:     (*hexutil.Big)(v),
+		R:     (*hexutil.Big)(r),
+		S:     (*hexutil.Big)(s),
+	}
+	if tx.Type() != types.FrameTxType {
+		result.Gas = hexutil.Uint64(tx.Gas())
+		result.GasPrice = (*hexutil.Big)(tx.GasPrice())
 	}
 	if blockHash != (common.Hash{}) {
 		result.BlockHash = &blockHash
@@ -1727,6 +1769,42 @@ func newRPCTransaction(tx *types.Transaction, blockHash common.Hash, blockNumber
 			result.GasPrice = (*hexutil.Big)(tx.GasFeeCap())
 		}
 		result.AuthorizationList = tx.SetCodeAuthorizations()
+
+	case types.FrameTxType:
+		result.ChainID = (*hexutil.Big)(tx.ChainId())
+		for _, f := range tx.Frames() {
+			result.Frames = append(result.Frames, rpcFrame{
+				Mode:         hexutil.Uint64(f.Mode),
+				Flags:        hexutil.Uint64(f.Flags),
+				Target:       f.Target,
+				ExecutionGas: hexutil.Uint64(f.GasLimits.Execution),
+				StateGas:     hexutil.Uint64(f.GasLimits.State),
+				Value:        (*hexutil.Big)(f.Value.ToBig()),
+				Data:         f.Data,
+			})
+		}
+		result.MaxFee = (*hexutil.Big)(tx.FrameMaxFee().ToBig())
+		result.GasTipCap = (*hexutil.Big)(tx.GasTipCap())
+		// Pending transactions expose the cap per gas. Historical transactions
+		// must use their own fork's intrinsic, floor and escrow rounding.
+		rules := config.Rules(new(big.Int).SetUint64(blockNumber), false, blockTime)
+		var base *uint256.Int
+		if result.BlockHash != nil {
+			var overflow bool
+			if base, overflow = uint256.FromBig(baseFee); overflow {
+				return nil
+			}
+		}
+		quote, err := tx.FrameGasQuote(rules, base)
+		if err != nil {
+			return nil
+		}
+		result.Gas = hexutil.Uint64(quote.MaxGas)
+		if result.BlockHash == nil {
+			result.GasPrice = (*hexutil.Big)(new(big.Int).Div(tx.FrameMaxFee().ToBig(), new(big.Int).SetUint64(quote.MaxGas)))
+		} else {
+			result.GasPrice = (*hexutil.Big)(quote.GasPrice.ToBig())
+		}
 	}
 	return result
 }
@@ -2172,6 +2250,10 @@ func (api *TransactionAPI) GetTransactionReceiptsByBlockNumber(ctx context.Conte
 	for idx, receipt := range receipts {
 		tx := txs[idx]
 		signer := types.MakeSigner(api.b.ChainConfig(), block.Number(), block.Time())
+		if tx.Type() == types.FrameTxType {
+			txReceipts = append(txReceipts, MarshalReceipt(receipt, blockHash, blockNumber, signer, tx, idx))
+			continue
+		}
 		from, _ := types.Sender(signer, tx)
 
 		fields := map[string]interface{}{
@@ -2232,6 +2314,16 @@ func (api *TransactionAPI) GetTransactionDataAndReceipt(ctx context.Context, has
 	}
 	signer := types.MakeSigner(api.b.ChainConfig(), header.Number, header.Time)
 	fields := MarshalReceipt(receipt, blockHash, blockNumber, signer, tx, int(index))
+
+	if tx.Type() == types.FrameTxType {
+		// There is no envelope signature. The full RPC transaction preserves
+		// the proof data and the original fee budget for the Go client.
+		data := newRPCTransaction(tx, blockHash, blockNumber, header.Time, index, header.BaseFee, api.b.ChainConfig())
+		if data == nil {
+			return nil, errors.New("invalid frame transaction in canonical block")
+		}
+		return map[string]interface{}{"txData": data, "receipt": fields}, nil
+	}
 
 	// TODO use nil basefee before landon fork is enabled
 	rpcTransaction := newRPCTransaction(tx, blockHash, blockNumber, header.Time, index, nil, api.b.ChainConfig())
@@ -2313,6 +2405,25 @@ func MarshalReceipt(receipt *types.Receipt, blockHash common.Hash, blockNumber u
 		fields["blobGasPrice"] = (*hexutil.Big)(receipt.BlobGasPrice)
 	}
 
+	if tx.Type() == types.FrameTxType {
+		frameReceipts := make([]rpcFrameReceipt, len(receipt.FrameReceipts))
+		for i, fr := range receipt.FrameReceipts {
+			frameReceipts[i] = rpcFrameReceipt{
+				Status:           hexutil.Uint64(fr.Status),
+				GasUsed:          hexutil.Uint64(fr.GasUsed + fr.StateGasUsed),
+				ExecutionGasUsed: hexutil.Uint64(fr.GasUsed),
+				StateGasUsed:     hexutil.Uint64(fr.StateGasUsed),
+				Logs:             fr.Logs,
+			}
+			if fr.Logs == nil {
+				frameReceipts[i].Logs = []*types.Log{}
+			}
+		}
+		fields["payer"] = receipt.Payer
+		fields["frameReceipts"] = frameReceipts
+		return fields
+	}
+
 	// If the ContractAddress is 20 0x0 bytes, assume it is not a contract creation
 	if receipt.ContractAddress != (common.Address{}) {
 		fields["contractAddress"] = receipt.ContractAddress
@@ -2362,8 +2473,41 @@ func (api *TransactionAPI) sign(addr common.Address, tx *types.Transaction) (*ty
 	return wallet.SignTx(account, tx, api.b.ChainConfig().ChainID)
 }
 
+// submitFrameTransaction checks the exact signed max_fee in wei. Dividing
+// it into a per-gas price first loses the remainder. Compare against the
+// configured decimal ether amount without rounding wei through float64.
+func submitFrameTransaction(ctx context.Context, b Backend, tx *types.Transaction) (common.Hash, error) {
+	head, config := b.CurrentBlock(), b.ChainConfig()
+	rules := config.Rules(head.Number, head.Difficulty == nil || head.Difficulty.Sign() == 0, head.Time)
+	if err := tx.FrameTxValidateStaticBSC(rules); err != nil {
+		return common.Hash{}, err
+	}
+	if err := core.CheckFrameTxBlacklist(rules, *tx.FrameSender(), tx.Frames()); err != nil {
+		return common.Hash{}, txpool.ErrInBlackList
+	}
+	if cap := b.RPCTxFeeCap(); cap != 0 {
+		limit, ok := new(big.Rat).SetString(strconv.FormatFloat(cap, 'g', -1, 64))
+		fee := new(big.Rat).SetFrac(tx.FrameMaxFee().ToBig(), big.NewInt(params.Ether))
+		if !ok || fee.Cmp(limit) > 0 {
+			return common.Hash{}, fmt.Errorf("tx fee (%s wei) exceeds the configured cap (%g ether)", tx.FrameMaxFee(), cap)
+		}
+	}
+	sender, err := types.Sender(types.MakeSigner(config, head.Number, head.Time), tx)
+	if err != nil {
+		return common.Hash{}, err
+	}
+	if err := b.SendTx(ctx, tx); err != nil {
+		return common.Hash{}, err
+	}
+	log.Info("Submitted frame transaction", "hash", tx.Hash(), "from", sender, "nonce", tx.Nonce(), "frames", len(tx.Frames()), "maxFee", tx.FrameMaxFee(), "x-forward-ip", ctx.Value("X-Forwarded-For"))
+	return tx.Hash(), nil
+}
+
 // SubmitTransaction is a helper function that submits tx to txPool and logs a message.
 func SubmitTransaction(ctx context.Context, b Backend, tx *types.Transaction) (common.Hash, error) {
+	if tx.Type() == types.FrameTxType {
+		return submitFrameTransaction(ctx, b, tx)
+	}
 	// If the transaction fee cap is already specified, ensure the
 	// fee of the given transaction is _reasonable_.
 	if err := checkTxFee(tx.GasPrice(), tx.Gas(), b.RPCTxFeeCap()); err != nil {
