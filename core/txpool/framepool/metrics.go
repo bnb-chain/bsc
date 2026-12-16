@@ -23,6 +23,16 @@ var (
 	slotusedGauge = metrics.NewRegisteredGauge("framepool/slotused", nil)
 	pooltipGauge  = metrics.NewRegisteredGauge("framepool/pooltip", nil)
 
+	acceptedMeter = metrics.NewRegisteredMeter("framepool/add/accepted", nil)
+	rejectedMeter = metrics.NewRegisteredMeter("framepool/add/rejected", nil)
+	replacedMeter = metrics.NewRegisteredMeter("framepool/add/replaced", nil)
+	evictedMeter  = metrics.NewRegisteredMeter("framepool/evicted", nil)
+
+	resetfullMeter        = metrics.NewRegisteredMeter("framepool/reset/full", nil)
+	resetresimulatedMeter = metrics.NewRegisteredMeter("framepool/reset/resimulated", nil)
+	resetreinjectedMeter  = metrics.NewRegisteredMeter("framepool/reset/reinjected", nil)
+	resettimeHist         = metrics.NewRegisteredHistogram("framepool/reset/time", nil, metrics.NewExpDecaySample(1028, 0.015))
+
 	announceQueueGauge   = metrics.NewRegisteredGauge("framepool/announce/queued", nil)
 	announceDroppedMeter = metrics.NewRegisteredMeter("framepool/announce/dropped", nil)
 )
