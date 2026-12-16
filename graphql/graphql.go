@@ -37,6 +37,7 @@ import (
 	"github.com/ethereum/go-ethereum/internal/ethapi"
 	"github.com/ethereum/go-ethereum/rlp"
 	"github.com/ethereum/go-ethereum/rpc"
+	"github.com/holiman/uint256"
 )
 
 var (
@@ -218,6 +219,7 @@ type Transaction struct {
 	tx    *types.Transaction
 	block *Block
 	index uint64
+	quote *types.FrameGasQuote
 }
 
 // resolve returns the internal transaction object, fetching it if needed.
@@ -258,34 +260,86 @@ func (t *Transaction) InputData(ctx context.Context) hexutil.Bytes {
 	return tx.Data()
 }
 
-func (t *Transaction) Gas(ctx context.Context) hexutil.Uint64 {
-	tx, _ := t.resolve(ctx)
-	if tx == nil {
-		return 0
+// A frame signs a total fee budget. Its per-gas values depend on the
+// containing block's gas schedule, or the pool head while pending.
+func (t *Transaction) frameQuote(ctx context.Context, tx *types.Transaction, block *Block) (types.FrameGasQuote, error) {
+	// Reuse one quote across all fields of this query, even if the head changes.
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.quote != nil {
+		return *t.quote, nil
 	}
-	return hexutil.Uint64(tx.Gas())
+	var header *types.Header
+	var base *uint256.Int
+	if block == nil {
+		header = t.r.backend.CurrentHeader()
+	} else {
+		var err error
+		header, err = block.resolveHeader(ctx)
+		if err != nil {
+			return types.FrameGasQuote{}, err
+		}
+	}
+	if header == nil {
+		return types.FrameGasQuote{}, ethereum.NotFound
+	}
+	if block != nil {
+		var overflow bool
+		base, overflow = uint256.FromBig(header.BaseFee)
+		if overflow {
+			return types.FrameGasQuote{}, types.ErrUint256Overflow
+		}
+	}
+	rules := t.r.backend.ChainConfig().Rules(header.Number, false, header.Time)
+	q, err := tx.FrameGasQuote(rules, base)
+	if err == nil {
+		t.quote = &q
+	}
+	return q, err
 }
 
-func (t *Transaction) GasPrice(ctx context.Context) hexutil.Big {
+func (t *Transaction) Gas(ctx context.Context) (hexutil.Uint64, error) {
 	tx, block := t.resolve(ctx)
 	if tx == nil {
-		return hexutil.Big{}
+		return 0, nil
+	}
+	if tx.Type() == types.FrameTxType {
+		q, err := t.frameQuote(ctx, tx, block)
+		return hexutil.Uint64(q.MaxGas), err
+	}
+	return hexutil.Uint64(tx.Gas()), nil
+}
+
+func (t *Transaction) GasPrice(ctx context.Context) (hexutil.Big, error) {
+	tx, block := t.resolve(ctx)
+	if tx == nil {
+		return hexutil.Big{}, nil
 	}
 	switch tx.Type() {
+	case types.FrameTxType:
+		q, err := t.frameQuote(ctx, tx, block)
+		if err != nil {
+			return hexutil.Big{}, err
+		}
+		if block == nil {
+			// Pending transactions expose the cap per gas, like eth_getTransactionByHash.
+			return hexutil.Big(*new(big.Int).Div(tx.FrameMaxFee().ToBig(), new(big.Int).SetUint64(q.MaxGas))), nil
+		}
+		return hexutil.Big(*q.GasPrice.ToBig()), nil
 	case types.DynamicFeeTxType, types.BlobTxType, types.SetCodeTxType:
 		if block != nil {
 			if baseFee, _ := block.BaseFeePerGas(ctx); baseFee != nil {
 				// price = min(gasTipCap + baseFee, gasFeeCap)
 				gasFeeCap, effectivePrice := tx.GasFeeCap(), new(big.Int).Add(tx.GasTipCap(), baseFee.ToInt())
 				if effectivePrice.Cmp(gasFeeCap) < 0 {
-					return (hexutil.Big)(*effectivePrice)
+					return (hexutil.Big)(*effectivePrice), nil
 				}
-				return (hexutil.Big)(*gasFeeCap)
+				return (hexutil.Big)(*gasFeeCap), nil
 			}
 		}
-		return hexutil.Big(*tx.GasPrice())
+		return hexutil.Big(*tx.GasPrice()), nil
 	default:
-		return hexutil.Big(*tx.GasPrice())
+		return hexutil.Big(*tx.GasPrice()), nil
 	}
 }
 
@@ -297,6 +351,13 @@ func (t *Transaction) EffectiveGasPrice(ctx context.Context) (*hexutil.Big, erro
 	// Pending tx
 	if block == nil {
 		return nil, nil
+	}
+	if tx.Type() == types.FrameTxType {
+		q, err := t.frameQuote(ctx, tx, block)
+		if err != nil {
+			return nil, err
+		}
+		return (*hexutil.Big)(q.GasPrice.ToBig()), nil
 	}
 	header, err := block.resolveHeader(ctx)
 	if err != nil || header == nil {
@@ -331,7 +392,7 @@ func (t *Transaction) MaxPriorityFeePerGas(ctx context.Context) *hexutil.Big {
 		return nil
 	}
 	switch tx.Type() {
-	case types.DynamicFeeTxType, types.BlobTxType, types.SetCodeTxType:
+	case types.DynamicFeeTxType, types.BlobTxType, types.SetCodeTxType, types.FrameTxType:
 		return (*hexutil.Big)(tx.GasTipCap())
 	default:
 		return nil
@@ -366,6 +427,13 @@ func (t *Transaction) EffectiveTip(ctx context.Context) (*hexutil.Big, error) {
 	// Pending tx
 	if block == nil {
 		return nil, nil
+	}
+	if tx.Type() == types.FrameTxType {
+		q, err := t.frameQuote(ctx, tx, block)
+		if err != nil {
+			return nil, err
+		}
+		return (*hexutil.Big)(new(big.Int).Div(q.MaxPriorityFee.ToBig(), new(big.Int).SetUint64(q.MaxGas))), nil
 	}
 	header, err := block.resolveHeader(ctx)
 	if err != nil || header == nil {
