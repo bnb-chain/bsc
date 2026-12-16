@@ -56,7 +56,7 @@ func TestProfiles(t *testing.T) {
 	if err := prepareNetwork(dir, m); err != nil {
 		t.Fatal(err)
 	}
-	if err := writeGenesis(dir, "", m); err != nil {
+	if err := writeGenesis(dir, "", m, false); err != nil {
 		t.Fatal(err)
 	}
 	if params.ParliaTestChainConfig.AmsterdamTime != nil || params.ParliaTestChainConfig.JennerTime != nil {
@@ -137,5 +137,29 @@ func TestDuplicateVoteKey(t *testing.T) {
 	}
 	if _, err := identities(dir, false); err == nil {
 		t.Fatal("accepted duplicate vote key")
+	}
+}
+
+func TestFutureP(t *testing.T) {
+	dir := seedIdentities(t)
+	m, err := identities(dir, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := writeGenesis(dir, "", m, true); err != nil {
+		t.Fatal(err)
+	}
+	g, err := readGenesis(dir, "ptolemy-ii")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if g.Config.PtolemyIITime == nil || *g.Config.PtolemyIITime == 0 || g.Config.AmsterdamTime != nil {
+		t.Fatal("expected future P only")
+	}
+	for _, sponsored := range []bool{false, true} {
+		factory, wallet, code := deployment(m.Sender, sponsored)
+		if !bytes.Equal(g.Alloc[factory].Code, code) || len(g.Alloc[wallet].Code) != 0 || g.Alloc[wallet].Balance.Sign() <= 0 {
+			t.Fatal("invalid CREATE2 fixtures")
+		}
 	}
 }

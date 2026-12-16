@@ -144,3 +144,15 @@ For deterministic short forks and optional revalidation counts run
 go test -race -count=1 ./core/txpool/framepool
 go test -run '^TestFramePoolForkRecovery$' -bench '^BenchmarkFramePoolRevalidation$' -benchtime=1x ./core/txpool/framepool
 ```
+
+## P alone at a future timestamp
+
+After setup, use `"$driver" -dir "$root" -future-p` on a fresh directory
+instead of the normal genesis command. Start `ptolemy-ii` immediately and
+run `"$driver" -dir "$root" -exercise ptolemy-ii` in the other shell before
+the 120-second deadline. Amsterdam stays disabled. This profile additionally
+funds the four validator accounts and two counterfactual wallet addresses.
+The driver submits the original pre-fork sample again after P and tests both
+payment arrangements with and without a DEFAULT factory deployment. The
+wallet uses TXPARAM and HASCLAIM to require the owner signature before
+APPROVE. Use these minimal fixtures only on the isolated devnet.

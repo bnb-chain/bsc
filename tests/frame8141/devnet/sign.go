@@ -56,6 +56,11 @@ func signedFrames(nonce uint64, keys []*keystore.Key, kind string) (*types.Trans
 		tx.Frames = append(tx.Frames, types.Frame{Mode: types.ModeProof, Target: &params.Secp256k1VerifierAddress, GasLimits: types.Limits{Execution: 4000}, Data: proof})
 	}
 	tx.Frames = append(tx.Frames, types.Frame{Mode: types.ModeVerify, Target: &params.FrameTxExpiryVerifier, GasLimits: types.Limits{Execution: 9000}, Data: binary.BigEndian.AppendUint64(nil, 4102444799)})
+	if kind == "deploy" || kind == "deploy-sponsored" {
+		factory, wallet, _ := deployment(keys[0].Address, kind == "deploy-sponsored")
+		tx.Sender = wallet
+		tx.Frames = append(tx.Frames, types.Frame{Mode: types.ModeDefault, Target: &factory, GasLimits: types.Limits{Execution: 60000}})
+	}
 	approval := types.Frame{Mode: types.ModeVerify, Flags: types.ApproveExecutionAndPayment, GasLimits: types.Limits{Execution: 9000}}
 	if kind == "prefix" {
 		approval.GasLimits.Execution = 100000
@@ -106,7 +111,7 @@ func signedFrames(nonce uint64, keys []*keystore.Key, kind string) (*types.Trans
 		transfer.Target = &types.NanoBlackList[0]
 	case "blob":
 		tx.BlobVersionedHashes = []common.Hash{{1}}
-	case "self", "invalid-proof", "prefix":
+	case "self", "invalid-proof", "prefix", "deploy", "deploy-sponsored":
 	default:
 		return nil, fmt.Errorf("unknown scenario %q", kind)
 	}

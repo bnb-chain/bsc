@@ -49,8 +49,9 @@ func main() {
 	template := flag.String("template", "", "optional dev genesis supplying the system contract allocation")
 	profile := flag.String("exercise", "", "exercise a running ptolemy-ii or ordered network")
 	post := flag.Bool("postfork", false, "exercise observer recovery and migrate the disposable sender after the regular run")
+	future := flag.Bool("future-p", false, "schedule P alone and fund the deployment fixtures in the ptolemy-ii profile")
 	flag.Parse()
-	if flag.NArg() != 0 || (*post && *profile == "") || *dir == "" || (*prepare && *template != "") || (*profile != "" && ((*profile != "ptolemy-ii" && *profile != "ordered") || *prepare || *template != "")) {
+	if flag.NArg() != 0 || (*future && (*profile != "" || *prepare)) || (*post && *profile == "") || *dir == "" || (*prepare && *template != "") || (*profile != "" && ((*profile != "ptolemy-ii" && *profile != "ordered") || *prepare || *template != "")) {
 		flag.Usage()
 		os.Exit(2)
 	}
@@ -63,7 +64,7 @@ func main() {
 	} else if *prepare {
 		err = prepareNetwork(*dir, m)
 	} else {
-		err = writeGenesis(*dir, *template, m)
+		err = writeGenesis(*dir, *template, m, *future)
 	}
 	if err != nil {
 		log.Fatal(err)

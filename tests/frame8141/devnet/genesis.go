@@ -210,7 +210,7 @@ func verify(g *core.Genesis, m manifest) error {
 	return nil
 }
 
-func writeGenesis(dir, template string, m manifest) error {
+func writeGenesis(dir, template string, m manifest, future bool) error {
 	alloc, err := allocation(template, m)
 	if err != nil {
 		return err
@@ -230,6 +230,19 @@ func writeGenesis(dir, template string, m manifest) error {
 			g.Alloc[m.Payer] = types.Account{Balance: new(big.Int).Set(alloc[m.Sender].Balance)}
 			g.Alloc[logTarget] = types.Account{Code: common.FromHex("5f5fa000"), Balance: new(big.Int)}
 			g.Alloc[revertTarget] = types.Account{Code: common.FromHex("5f5ffd"), Balance: new(big.Int)}
+		}
+		if profile == "ptolemy-ii" && future {
+			p := uint64(time.Now().Unix()) + 120
+			g.Config.PtolemyIITime = &p
+			g.Alloc[params.FrameTxExpiryVerifier] = types.Account{Balance: big.NewInt(291)}
+			for _, v := range m.Validators {
+				g.Alloc[v.Address] = types.Account{Balance: new(big.Int).Mul(big.NewInt(100), big.NewInt(params.Ether))}
+			}
+			for _, sponsored := range []bool{false, true} {
+				factory, wallet, code := deployment(m.Sender, sponsored)
+				g.Alloc[factory] = types.Account{Balance: new(big.Int), Code: code}
+				g.Alloc[wallet] = types.Account{Balance: new(big.Int).Set(alloc[m.Sender].Balance)}
+			}
 		}
 		if profile == "ordered" {
 			p := uint64(time.Now().Unix()) + 120

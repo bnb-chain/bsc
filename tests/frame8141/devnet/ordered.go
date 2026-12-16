@@ -95,11 +95,7 @@ func boundary(ctx context.Context, nodes []*ethclient.Client, fork uint64, amste
 	return hi, nil
 }
 
-func ordered(ctx context.Context, dir string, nodes []*ethclient.Client, sender, payer *keystore.Key) error {
-	g, err := readGenesis(dir, "ordered")
-	if err != nil {
-		return err
-	}
+func ordered(ctx context.Context, dir, profile string, nodes []*ethclient.Client, sender, payer *keystore.Key, cfg *params.ChainConfig) error {
 	c := nodes[0]
 	first, err := signedFrames(0, []*keystore.Key{sender}, "self")
 	if err != nil {
@@ -109,17 +105,20 @@ func ordered(ctx context.Context, dir string, nodes []*ethclient.Client, sender,
 		return fmt.Errorf("pre-P rejection: %v", err)
 	}
 	fmt.Println("pre-P rejection", first.Hash())
-	p, err := boundary(ctx, nodes, *g.Config.PtolemyIITime, false)
+	p, err := boundary(ctx, nodes, *cfg.PtolemyIITime, false)
 	if err != nil {
 		return err
 	}
 	var history []observation
-	record := func(o observation) error { return appendReport(dir, "ordered", &history, o) }
+	record := func(o observation) error { return appendReport(dir, profile, &history, o) }
 	if err := runSamples(ctx, nodes, sender, payer, false, record); err != nil {
 		return err
 	}
 	if !slices.ContainsFunc(history, func(o observation) bool { return o.Scenario == "self" && o.Hash == first.Hash() }) {
 		return errors.New("pre-P sample changed")
+	}
+	if cfg.AmsterdamTime == nil {
+		return deploySamples(ctx, nodes, sender, payer, record)
 	}
 	// Sign these in the P window. Hold their original bytes across the fork.
 	nonce, err := c.NonceAt(ctx, sender.Address, nil)
@@ -147,7 +146,7 @@ func ordered(ctx context.Context, dir string, nodes []*ethclient.Client, sender,
 	if err := c.SendTransaction(ctx, budget); err == nil || !strings.Contains(err.Error(), "state gas before Amsterdam") {
 		return fmt.Errorf("early state budget: %v", err)
 	}
-	a, err := boundary(ctx, nodes, *g.Config.AmsterdamTime, true)
+	a, err := boundary(ctx, nodes, *cfg.AmsterdamTime, true)
 	if err != nil {
 		return err
 	}

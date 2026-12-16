@@ -110,8 +110,12 @@ func exercise(dir, profile string, m manifest, post bool) error {
 		return migration(ctx, dir, profile, nodes, sender)
 	}
 	var results []observation
-	if profile == "ordered" {
-		return ordered(ctx, dir, nodes, sender, payer)
+	g, err := readGenesis(dir, profile)
+	if err != nil {
+		return err
+	}
+	if g.Config.PtolemyIITime != nil && *g.Config.PtolemyIITime > 0 {
+		return ordered(ctx, dir, profile, nodes, sender, payer, g.Config)
 	}
 	return runSamples(ctx, nodes, sender, payer, false, func(o observation) error {
 		return appendReport(dir, profile, &results, o)
