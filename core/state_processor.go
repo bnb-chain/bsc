@@ -450,7 +450,12 @@ func makeReceipt(evm *vm.EVM, result *ExecutionResult, statedb *state.StateDB, b
 	// The cumulative gas used equals the sum of gasUsed across all preceding
 	// txs with refunded gas deducted.
 	receipt := &types.Receipt{Type: tx.Type(), PostState: root, CumulativeGasUsed: cumulativeGas}
-	if result.Failed() {
+	if tx.Type() == types.FrameTxType {
+		receipt.Payer = result.FramePayer
+		receipt.FrameReceipts = result.FrameReceipts
+		receipt.Status = types.FrameTxStatus(receipt.FrameReceipts)
+		receipt.EffectiveGasPrice = evm.GasPrice.ToBig()
+	} else if result.Failed() {
 		receipt.Status = types.ReceiptStatusFailed
 	} else {
 		receipt.Status = types.ReceiptStatusSuccessful
@@ -467,12 +472,15 @@ func makeReceipt(evm *vm.EVM, result *ExecutionResult, statedb *state.StateDB, b
 	}
 
 	// If the transaction created a contract, store the creation address in the receipt.
-	if tx.To() == nil {
+	if tx.To() == nil && tx.Type() != types.FrameTxType {
 		receipt.ContractAddress = crypto.CreateAddress(evm.TxContext.Origin, tx.Nonce())
 	}
 
 	// Set the receipt logs.
 	receipt.Logs = statedb.GetLogs(tx.Hash(), blockNumber.Uint64(), blockHash, blockTime)
+	if tx.Type() == types.FrameTxType && receipt.Logs == nil {
+		receipt.Logs = []*types.Log{}
+	}
 	receipt.BlockHash = blockHash
 	receipt.BlockNumber = blockNumber
 	receipt.TransactionIndex = uint(statedb.TxIndex())
