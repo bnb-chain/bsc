@@ -28,6 +28,8 @@ var (
 	replacedMeter = metrics.NewRegisteredMeter("framepool/add/replaced", nil)
 	evictedMeter  = metrics.NewRegisteredMeter("framepool/evicted", nil)
 
+	resetselectiveMeter   = metrics.NewRegisteredMeter("framepool/reset/selective", nil)
+	resetaccountedMeter   = metrics.NewRegisteredMeter("framepool/reset/accounted", nil)
 	resetfullMeter        = metrics.NewRegisteredMeter("framepool/reset/full", nil)
 	resetresimulatedMeter = metrics.NewRegisteredMeter("framepool/reset/resimulated", nil)
 	resetreinjectedMeter  = metrics.NewRegisteredMeter("framepool/reset/reinjected", nil)

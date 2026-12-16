@@ -75,7 +75,7 @@ type payerUsage struct {
 // canonical-paymaster exception. Blob-carrying frames are not supported.
 //
 // Capacity eviction prefers the nearest expiry, then the lowest next-block
-// effective tip. Deadline equality remains valid. Reset revalidates all
+// effective tip. Deadline equality remains valid. Reset revalidates affected
 // prefixes and recovers displaced transactions on bounded reorgs.
 type FramePool struct {
 	config         Config
