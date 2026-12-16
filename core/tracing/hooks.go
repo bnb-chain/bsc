@@ -569,6 +569,18 @@ type Gas struct {
 	State     uint64 // State is the budget dedicated to state-access gas (zero pre-Amsterdam).
 }
 
+// TxGasUsage is the EIP-8037 gas settlement of a transaction.
+type TxGasUsage struct {
+	// Block is the transaction's contribution to the block's execution- and
+	// state-gas counters. The execution part includes the calldata floor and,
+	// per EIP-7778, is not reduced by the refund.
+	Block Gas
+
+	// Refund is the EIP-3529 refund, capped at a fifth of the gas used before
+	// refunds, as applied before the calldata floor.
+	Refund uint64
+}
+
 // GasChangeReason is used to indicate the reason for a gas change, useful
 // for tracing and reporting.
 //

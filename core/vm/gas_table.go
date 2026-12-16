@@ -711,6 +711,10 @@ func gasSStoreCostAmsterdam(evm *EVM, budget *GasBudget, addr common.Address, sl
 	}
 	if original == current { // first change of the slot (2.1)
 		if original == (common.Hash{}) { // create slot (2.1.1)
+			// A failed charge rolls this entry back with the call snapshot.
+			if fc := evm.TxContext.FrameContext; fc != nil {
+				fc.SetChargeOwner(FrameChargeKey{Address: addr, Slot: slot})
+			}
 			return GasCosts{
 				ExecutionGas: access + params.StorageWriteAmsterdam,
 				StateGas:     stateSet,
@@ -730,7 +734,13 @@ func gasSStoreCostAmsterdam(evm *EVM, budget *GasBudget, addr common.Address, sl
 	}
 	if original == value { // reset to original value (2.2.2)
 		if original == (common.Hash{}) { // reset to original inexistent slot (2.2.2.1)
-			budget.RefundState(stateSet)
+			// Access was checked above and is the entire remaining cost.
+			// Only a refund owned by this frame may refill its reservoir.
+			refill := stateSet
+			if fc := evm.TxContext.FrameContext; fc != nil {
+				refill = fc.CreditStateRefund(FrameChargeKey{Address: addr, Slot: slot}, stateSet)
+			}
+			budget.RefundState(refill)
 		}
 		evm.StateDB.AddRefund(params.StorageWriteAmsterdam)
 	}
