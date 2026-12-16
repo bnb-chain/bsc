@@ -263,6 +263,9 @@ func (p *FramePool) precheckState(entry *frameTx) error {
 	if p.state.Error() != nil {
 		return txpool.ErrStateUnavailable
 	}
+	if balance == nil {
+		return core.ErrInsufficientFunds
+	}
 	return p.checkPayer(entry, p.txs[entry.sender], payer, balance, coded && !canonical)
 }
 

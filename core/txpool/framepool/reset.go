@@ -126,7 +126,7 @@ func (p *FramePool) Reset(_, newHead *types.Header) {
 				// individually insolvent entry before sorting the group.
 				accounted++
 				balance := payerBudget(statedb, entry.payer, entry.canonicalPaymaster)
-				if balance.Cmp(&entry.maxCost) >= 0 {
+				if balance != nil && balance.Cmp(&entry.maxCost) >= 0 {
 					result := *entry.simResult
 					result.payerBalance = balance
 					results[i] = &result

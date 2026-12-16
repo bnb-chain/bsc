@@ -143,7 +143,7 @@ func simulate(config *params.ChainConfig, head *types.Header, statedb *state.Sta
 		}
 	}
 	result.payerBalance = payerBudget(statedb, expectedPayer, result.canonicalPaymaster)
-	if result.canonicalPaymaster && result.payerBalance.Lt(msg.FrameMaxFee) {
+	if result.canonicalPaymaster && (result.payerBalance == nil || result.payerBalance.Lt(msg.FrameMaxFee)) {
 		return nil, core.ErrInsufficientFunds
 	}
 	for i := 0; i <= prefix.End; i++ {

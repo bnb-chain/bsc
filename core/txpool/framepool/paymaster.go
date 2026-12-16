@@ -102,14 +102,15 @@ func canonicalPayment(db *state.StateDB, prefix Prefix, sender common.Address, f
 // payerBudget is the balance available to all pending transactions. The
 // constructor and withdrawal functions keep the pending amount at zero when
 // there is no request. A mature request still encumbers funds until execution
-// clears all three slots. Never subtract from the StateDB's balance in place.
+// clears all three slots. A nil budget means the withdrawal already exceeds
+// the balance. A zero budget can still cover a zero max_fee.
 func payerBudget(db *state.StateDB, payer common.Address, canonical bool) *uint256.Int {
 	balance := new(uint256.Int).Set(db.GetBalance(payer))
 	if canonical {
 		amount := db.GetState(payer, withdrawalAmountSlot)
 		pending := new(uint256.Int).SetBytes32(amount[:])
 		if _, underflow := balance.SubOverflow(balance, pending); underflow {
-			balance.Clear()
+			return nil
 		}
 	}
 	return balance

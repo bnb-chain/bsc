@@ -101,6 +101,35 @@ func TestCanonicalPaymasterWithdrawal(t *testing.T) {
 	assertFramePoolConsistent(t, pool)
 }
 
+// Zero cost is admissible with an exactly covered pending withdrawal. A
+// negative remaining balance cannot cover any additional sponsorship.
+func TestCanonicalPaymasterZeroFee(t *testing.T) {
+	var payer common.Address
+	pool, chain, other := setupSelectivePool(t, 10, func(db *state.StateDB) {
+		payer, _ = deployPaymaster(t, db, poolAddress(t, 20))
+		db.SetBalance(payer, uint256.NewInt(100), tracing.BalanceChangeUnspecified)
+		db.SetState(payer, withdrawalAmountSlot, common.Hash{31: 100})
+	})
+	tx := sponsoredPayment(t, 1, 20, payer, 0, 1, nil)
+	addPoolTx(t, pool, tx, nil)
+	prefix := pool.all[tx.Hash()].prefix
+	assertSimulations(t, pool, 1)
+	old := chain.CurrentBlock()
+	accesses := bal.NewConstructionBlockAccessList()
+	accesses.BalanceChange(1, payer, uint256.NewInt(99))
+	next := chain.extend(old, 101, nil, accesses, func(db *state.StateDB) {
+		db.SetBalance(payer, uint256.NewInt(99), tracing.BalanceChangeUnspecified)
+	})
+	pool.Reset(old, next)
+	assertSimulations(t, pool, 0)
+	assertReleased(t, other, *tx.FrameSender())
+	require.Empty(t, pool.payers)
+	addPoolTx(t, pool, tx, core.ErrInsufficientFunds)
+	_, err := simulate(chain.Config(), next, chain.states[next.Root], tx, prefix)
+	require.ErrorIs(t, err, core.ErrInsufficientFunds)
+	assertFramePoolConsistent(t, pool)
+}
+
 func TestCanonicalPaymasterConcurrentReplacement(t *testing.T) {
 	var a, b common.Address
 	pool, chain, _ := setupSelectivePool(t, 10, func(db *state.StateDB) {
