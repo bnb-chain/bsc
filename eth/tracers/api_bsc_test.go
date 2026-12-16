@@ -45,3 +45,17 @@ func TestTraceCallBSCBlockOverride(t *testing.T) {
 		t.Fatalf("unexpected block override error: %v", err)
 	}
 }
+
+func TestPtolemyIITraceOverride(t *testing.T) {
+	cfg := *params.BSCChainConfig
+	p, a := *cfg.JennerTime+10, *cfg.JennerTime+20
+	cfg.AmsterdamTime = &a
+	replay, canonical := overrideConfig(&cfg, &params.ChainConfig{PtolemyIITime: &p})
+	if canonical || cfg.PtolemyIITime != nil {
+		t.Fatal("trace override changed the canonical fork schedule")
+	}
+	num := big.NewInt(100_000_000)
+	if replay.IsPtolemyII(num, p-1) || !replay.IsPtolemyII(num, p) || replay.IsAmsterdam(num, p) || !replay.IsAmsterdam(num, a) {
+		t.Fatal("trace replay did not respect the overridden PtolemyII boundary")
+	}
+}

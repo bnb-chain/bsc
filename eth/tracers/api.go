@@ -825,7 +825,6 @@ func (api *API) standardTraceBlockToFile(ctx context.Context, block *types.Block
 	// Execute transaction, either tracing all or just the requested one
 	var (
 		dumps          []string
-		signer         = types.MakeSigner(api.backend.ChainConfig(), block.Number(), block.Time())
 		chainConfig    = api.backend.ChainConfig()
 		vmctx          = core.NewEVMBlockContext(block.Header(), api.chainContext(ctx), nil)
 		canon          = true
@@ -840,6 +839,7 @@ func (api *API) standardTraceBlockToFile(ctx context.Context, block *types.Block
 		// Note: This copies the config, to not screw up the main config
 		chainConfig, canon = overrideConfig(chainConfig, config.Overrides)
 	}
+	signer := types.MakeSigner(chainConfig, block.Number(), block.Time())
 	evm := vm.NewEVM(vmctx, statedb, chainConfig, vm.Config{})
 	defer evm.Release()
 
@@ -857,14 +857,17 @@ func (api *API) standardTraceBlockToFile(ctx context.Context, block *types.Block
 						statedb.AddBalance(vmctx.Coinbase, balance, tracing.BalanceChangeUnspecified)
 					}
 
-					systemcontracts.TryUpdateBuildInSystemContract(api.backend.ChainConfig(), block.Number(), parent.Time(), block.Time(), statedb, false)
+					systemcontracts.TryUpdateBuildInSystemContract(chainConfig, block.Number(), parent.Time(), block.Time(), statedb, false)
 					beforeSystemTx = false
 				}
 			}
 		}
 
 		// Prepare the transaction for un-traced execution
-		msg, _ := core.TransactionToMessage(tx, signer, block.BaseFee())
+		msg, err := core.TransactionToMessage(tx, signer, block.BaseFee())
+		if err != nil {
+			return dumps, err
+		}
 		if !beforeSystemTx {
 			msg.SkipNonceCheck().SkipEOACheck().SkipGasLimitCapCheck().SkipExecutionGasCapCheck()
 		}
@@ -884,7 +887,6 @@ func (api *API) standardTraceBlockToFile(ctx context.Context, block *types.Block
 		if !canon {
 			prefix = fmt.Sprintf("%valt-", prefix)
 		}
-		var dump *os.File
 		dump, err := os.CreateTemp(os.TempDir(), prefix)
 		if err != nil {
 			return nil, err
@@ -1276,6 +1278,10 @@ func overrideConfig(original *params.ChainConfig, override *params.ChainConfig) 
 	}
 	if timestamp := override.PtolemyTime; timestamp != nil {
 		copy.PtolemyTime = timestamp
+		canon = false
+	}
+	if timestamp := override.PtolemyIITime; timestamp != nil {
+		copy.PtolemyIITime = timestamp
 		canon = false
 	}
 	if timestamp := override.BPO1Time; timestamp != nil {
