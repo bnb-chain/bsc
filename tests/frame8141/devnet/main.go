@@ -25,7 +25,7 @@ import (
 
 const validatorCount = 4
 
-var profiles = []string{"baseline", "a-only"}
+var profiles = []string{"baseline", "a-only", "ptolemy-ii"}
 
 type validator struct {
 	Address common.Address `json:"consensusAddr"`
@@ -40,14 +40,16 @@ type manifest struct {
 	Keys       []hexutil.Bytes `json:"blsPublicKeys"`
 	Set        hexutil.Bytes   `json:"validatorSetBytes"`
 	Sender     common.Address  `json:"sender"`
+	Payer      common.Address  `json:"payer"`
 }
 
 func main() {
 	dir := flag.String("dir", "", "directory created by setup.sh")
 	prepare := flag.Bool("prepare", false, "write the validator manifest and private network settings")
 	template := flag.String("template", "", "optional dev genesis supplying the system contract allocation")
+	profile := flag.String("exercise", "", "exercise a running ptolemy-ii network")
 	flag.Parse()
-	if flag.NArg() != 0 || *dir == "" || (*prepare && *template != "") {
+	if flag.NArg() != 0 || *dir == "" || (*prepare && *template != "") || (*profile != "" && (*profile != "ptolemy-ii" || *prepare || *template != "")) {
 		flag.Usage()
 		os.Exit(2)
 	}
@@ -55,7 +57,9 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	if *prepare {
+	if *profile != "" {
+		err = exercise(*dir, *profile, m)
+	} else if *prepare {
 		err = prepareNetwork(*dir, m)
 	} else {
 		err = writeGenesis(*dir, *template, m)
@@ -89,11 +93,7 @@ func readKey(pattern string, field string) (string, error) {
 func identities(dir string, prepare bool) (manifest, error) {
 	var m manifest
 	used := make(map[common.Address]bool)
-	for i := 0; i <= validatorCount; i++ {
-		name := fmt.Sprintf("v%d", i)
-		if i == 0 {
-			name = "sender"
-		}
+	for _, name := range []string{"sender", "payer", "v1", "v2", "v3", "v4"} {
 		node := filepath.Join(dir, name)
 		raw, err := readKey(filepath.Join(node, "keystore", "UTC--*"), "address")
 		if err != nil {
@@ -109,7 +109,11 @@ func identities(dir string, prepare bool) (manifest, error) {
 				return m, err
 			}
 		}
-		if i == 0 {
+		switch name {
+		case "payer":
+			m.Payer = addr
+			continue
+		case "sender":
 			m.Sender = addr
 			continue
 		}

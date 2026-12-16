@@ -2,14 +2,15 @@
 # Foreground runner. Each profile has its own chain databases.
 set -euo pipefail
 umask 077
-if [[ $# != 2 || ( $2 != baseline && $2 != a-only ) ]]; then
-    echo "usage: bash $0 DIRECTORY baseline|a-only" >&2
+if [[ $# != 2 || ( $2 != baseline && $2 != a-only && $2 != ptolemy-ii ) ]]; then
+    echo "usage: bash $0 DIRECTORY baseline|a-only|ptolemy-ii" >&2
     exit 2
 fi
 root=$(cd "$1" && pwd -P)
 profile=$2
 geth=${GETH:-./build/bin/geth}
 http=18545
+if [[ $profile == ptolemy-ii ]]; then http=18547; fi
 if [[ $profile == a-only ]]; then http=18546; fi
 nodes=(v1 v2 v3 v4 rpc)
 for name in "${nodes[@]}"; do

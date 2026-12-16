@@ -22,7 +22,7 @@ import (
 func seedIdentities(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
-	for i, name := range []string{"sender", "v1", "v2", "v3", "v4"} {
+	for i, name := range []string{"sender", "payer", "v1", "v2", "v3", "v4"} {
 		root := filepath.Join(dir, name)
 		if err := os.MkdirAll(filepath.Join(root, "keystore"), 0700); err != nil {
 			t.Fatal(err)
@@ -30,7 +30,7 @@ func seedIdentities(t *testing.T) string {
 		if err := writeJSON(filepath.Join(root, "keystore", "UTC--test"), map[string]string{"address": fmt.Sprintf("%040x", 65545-i)}); err != nil {
 			t.Fatal(err)
 		}
-		if i == 0 {
+		if i < 2 {
 			continue
 		}
 		if err := os.MkdirAll(filepath.Join(root, "bls", "keystore"), 0700); err != nil {
@@ -72,6 +72,9 @@ func TestProfiles(t *testing.T) {
 			var g core.Genesis
 			if err := json.Unmarshal(data, &g); err != nil {
 				t.Fatal(err)
+			}
+			if g.Config.IsPtolemyII(common.Big0, 0) != (profile == "ptolemy-ii") {
+				t.Fatal("wrong PtolemyII schedule")
 			}
 			if g.Config.ChainID.Uint64() != 81410 || !g.Config.IsPtolemy(common.Big0, 0) || g.Config.IsAmsterdam(common.Big0, 0) != (profile == "a-only") {
 				t.Fatal("wrong fork schedule")

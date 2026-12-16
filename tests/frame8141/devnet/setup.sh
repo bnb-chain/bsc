@@ -14,12 +14,12 @@ fi
 geth=${GETH:-./build/bin/geth}
 [[ -x "$geth" ]] || { echo "build geth first or set GETH" >&2; exit 1; }
 mkdir "$root"
-for name in v1 v2 v3 v4 sender; do
+for name in v1 v2 v3 v4 sender payer; do
     node="$root/$name"
     mkdir "$node"
     openssl rand -hex 32 > "$node/password"
     "$geth" account new --datadir "$node" --password "$node/password"
-    if [[ $name != sender ]]; then
+    if [[ $name != sender && $name != payer ]]; then
         "$geth" bls account new --datadir "$node" --blspassword "$node/password"
     fi
 done

@@ -22,8 +22,9 @@ contains disposable local keys and their passwords.
 | --- | --- | --- | --- | --- |
 | baseline | off | off | 31501–31505 | 18545 |
 | a-only | off | genesis | 31601–31605 | 18546 |
+| ptolemy-ii | genesis | off | 31701–31705 | 18547 |
 
-Both use chain and network ID 81410 and BSC forks through Ptolemy at genesis.
+All use chain and network ID 81410 and BSC forks through Ptolemy at genesis.
 The four validators use separate ECDSA and BLS keystores. Each profile has
 its own peer identities, static peers, chain data, vote journals and logs in
 `$root/{v1,v2,v3,v4,rpc}/<profile>/`. The HTTP node has no signing keys.
@@ -35,14 +36,14 @@ Only the separate `sender` account is prefunded for old-format test transfers.
    addresses are sorted, and the BLS array follows the same order. For the
    genesis-contract scripts, use `validators`, `blsPublicKeys` and the matching
    `validatorSetBytes` (RLP of the operation and four entries).
-2. The Go command builds both genesis files and checks fork order, PaymentLane
+2. The Go command builds the genesis files and checks fork order, PaymentLane
    getters, the seven block-one `init()` calls and the resulting validator
    addresses, BLS keys and turn length in memory. The default uses the
    repository's system contracts. It substitutes the initial validator list
    in a checksum-pinned Lorentz ValidatorSet and seeds its BLS storage.
    For an independently built dev genesis, pass `-template path/to/genesis.json`
    instead. Only its allocation is used. The tool sets the local schedule,
-   history and CAS20 markers, sender funding and Parlia header. It rejects
+   history and CAS20 markers, test funding and Parlia header. It rejects
    contracts that initialize a different validator set.
 3. The shell runner initializes and launches the nodes. Watch each
    `init.log` and `geth.log`. Initial peer synchronization can take tens of
@@ -64,3 +65,27 @@ twice, comparing the roots, system transaction suffix and balances. The
 default fixture targets short control runs. It does not populate historical
 staking or governance state for daily elections. Keep any existing Amsterdam
 producer or BAL failure separate from baseline results.
+
+## Public transaction path
+
+Start the third profile with `bash tests/frame8141/devnet/run.sh "$root" ptolemy-ii`.
+In a separate shell run this command from the same revision.
+
+```sh
+go run ./tests/frame8141/devnet -dir "$root" -exercise ptolemy-ii
+```
+
+The driver uses eth_sendRawTransaction on the non-mining node over IPC.
+It subscribes to pool events on validators before sending. An 8 KiB data
+payload makes the sponsored sample exceed the direct broadcast threshold.
+It checks rejection reasons for signed Blob, Nano and over-budget samples
+and for a broken proof. Valid samples reuse the unchanged nonce after
+these rejections. The ordinary transfer to an EOA uses the payment lane.
+Frame transfers use the general lane. The final batch reverts a log and
+transfer, skips a frame and executes an independent transfer.
+
+The command exits nonzero on a mismatch. Read `ptolemy-ii-report.json` under
+the temporary root for hashes, peer observations, finalized heights, roots
+and receipts. Pending lookup can race inclusion. Acceptance requires a
+remote pending event and inclusion on all five finalized chains. Neither
+the subscriber nor the runner acts as an external builder or sentry.
