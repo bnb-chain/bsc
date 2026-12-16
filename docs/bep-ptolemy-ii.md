@@ -4,6 +4,8 @@ This is a development specification for Parlia. No public network activation
 is proposed here. The [pinned EIP-8141 and client revisions](../tests/frame8141/SOURCES.md)
 define the frame format, opcodes, default code, receipts and proof algorithms.
 The rules below specify the BSC differences and their activation boundaries.
+See the [acceptance matrix](../tests/frame8141/ACCEPTANCE.md) for evidence,
+open integration checks and validator migration guidance.
 
 ## Activation and chain state
 
