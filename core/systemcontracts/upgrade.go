@@ -1161,6 +1161,11 @@ func TryUpdateBuildInSystemContract(config *params.ChainConfig, blockNumber *big
 			vm.SeedCAS20Activation(statedb)
 			log.Info("Planted CAS20 registry sentinels", "blockNumber", blockNumber.Int64(), "blockTime", blockTime)
 		}
+		// The first transaction on every Parlia network must see the verifier.
+		if config.IsOnPtolemyII(blockNumber, lastBlockTime, blockTime) {
+			statedb.SetCode(params.FrameTxExpiryVerifier, params.FrameTxExpiryVerifierCode, tracing.CodeChangeSystemContractUpgrade)
+			statedb.SetNonce(params.FrameTxExpiryVerifier, 1, tracing.NonceChangeNewContract)
+		}
 	} else {
 		if config.IsFeynman(blockNumber, lastBlockTime) {
 			upgradeBuildInSystemContract(config, blockNumber, lastBlockTime, blockTime, statedb)

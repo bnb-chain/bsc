@@ -9,9 +9,11 @@ import (
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/state"
+	"github.com/ethereum/go-ethereum/core/tracing"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/core/vm"
 	"github.com/ethereum/go-ethereum/params"
+	"github.com/holiman/uint256"
 	"github.com/stretchr/testify/require"
 )
 
@@ -170,5 +172,63 @@ func TestCAS20SentinelsPlantedAtFork(t *testing.T) {
 		if got := planted(statedb); got != tc.want {
 			t.Errorf("%s: sentinels planted = %v, want %v", tc.name, got, tc.want)
 		}
+	}
+}
+
+func TestPtolemyIIExpiryVerifier(t *testing.T) {
+	const timestamp = uint64(2_000_000_000)
+	addr := common.HexToAddress("0x81413f0cF12e9b6a49B1D0439E081c577D57FfFf")
+	code := common.FromHex("0x60083614600a575f5ffd5b5f3560c01c4211601657005b5f5ffd")
+	original := GenesisHash
+	t.Cleanup(func() { GenesisHash = original })
+	for _, tc := range []struct {
+		name   string
+		config *params.ChainConfig
+		hash   common.Hash
+	}{
+		{"mainnet", params.BSCChainConfig, params.BSCGenesisHash},
+		{"chapel", params.ChapelChainConfig, params.ChapelGenesisHash},
+		{"rialto", params.RialtoChainConfig, params.RialtoGenesisHash},
+		{"custom", params.ParliaTestChainConfig, common.Hash{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			GenesisHash = tc.hash
+			cfg := *tc.config
+			p := timestamp
+			cfg.PtolemyIITime = &p
+			db, err := state.New(types.EmptyRootHash, state.NewDatabaseForTesting())
+			require.NoError(t, err)
+			db.SetBalance(addr, uint256.NewInt(42), tracing.BalanceChangeUnspecified)
+			var writes int
+			hooked := state.NewHookedState(db, &tracing.Hooks{
+				OnNonceChangeV2: func(a common.Address, _, _ uint64, reason tracing.NonceChangeReason) {
+					if a == addr {
+						require.Equal(t, tracing.NonceChangeNewContract, reason)
+						writes++
+					}
+				},
+			})
+			num := big.NewInt(100_000_000)
+			TryUpdateBuildInSystemContract(&cfg, num, p-2, p-1, hooked, true)
+			TryUpdateBuildInSystemContract(&cfg, num, p-1, p, hooked, false)
+			require.Empty(t, db.GetCode(addr))
+			require.Zero(t, writes)
+			snap := db.Snapshot()
+			TryUpdateBuildInSystemContract(&cfg, num, p-1, p, hooked, true)
+			require.Equal(t, code, db.GetCode(addr))
+			require.Equal(t, uint64(1), db.GetNonce(addr))
+			require.Equal(t, uint256.NewInt(42), db.GetBalance(addr))
+			root := db.Copy().IntermediateRoot(cfg.Rules(num, false, p))
+			next := new(big.Int).Add(num, common.Big1)
+			TryUpdateBuildInSystemContract(&cfg, next, p, p, hooked, true)
+			TryUpdateBuildInSystemContract(&cfg, next, p, p+1, hooked, true)
+			require.Equal(t, 1, writes)
+			db.RevertToSnapshot(snap)
+			require.Empty(t, db.GetCode(addr))
+			require.Zero(t, db.GetNonce(addr))
+			TryUpdateBuildInSystemContract(&cfg, num, p-1, p+1, hooked, true)
+			require.Equal(t, 2, writes)
+			require.Equal(t, root, db.IntermediateRoot(cfg.Rules(num, false, p+1)))
+		})
 	}
 }

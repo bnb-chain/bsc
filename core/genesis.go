@@ -558,9 +558,28 @@ func (g *Genesis) IsUBT() bool {
 	return g.Config.IsUBTGenesis()
 }
 
+// effectiveAlloc includes the expiry verifier for chains born at or after
+// PtolemyII. Do not mutate the input, which may be reused with other overrides.
+func (g *Genesis) effectiveAlloc() types.GenesisAlloc {
+	if !g.Config.IsPtolemyII(common.Big0, g.Timestamp) {
+		return g.Alloc
+	}
+	alloc := make(types.GenesisAlloc, len(g.Alloc)+1)
+	maps.Copy(alloc, g.Alloc)
+	account := alloc[params.FrameTxExpiryVerifier]
+	if account.Balance == nil {
+		account.Balance = new(big.Int)
+	}
+	account.Code = params.FrameTxExpiryVerifierCode
+	account.Nonce = 1
+	alloc[params.FrameTxExpiryVerifier] = account
+	return alloc
+}
+
 // ToBlock returns the genesis block according to genesis specification.
 func (g *Genesis) ToBlock() *types.Block {
-	root, err := hashAlloc(&g.Alloc, g.IsUBT())
+	alloc := g.effectiveAlloc()
+	root, err := hashAlloc(&alloc, g.IsUBT())
 	if err != nil {
 		panic(err)
 	}
@@ -672,14 +691,15 @@ func (g *Genesis) Commit(db ethdb.Database, triedb *triedb.Database, tracer *tra
 		return nil, errors.New("can't start clique chain without signers")
 	}
 	// flush the data to disk and compute the state root
-	root, err := flushAlloc(&g.Alloc, triedb, tracer)
+	alloc := g.effectiveAlloc()
+	root, err := flushAlloc(&alloc, triedb, tracer)
 	if err != nil {
 		return nil, err
 	}
 	block := g.toBlockWithRoot(root)
 
 	// Marshal the genesis state specification and persist.
-	blob, err := json.Marshal(g.Alloc)
+	blob, err := json.Marshal(alloc)
 	if err != nil {
 		return nil, err
 	}

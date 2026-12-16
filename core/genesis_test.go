@@ -27,11 +27,13 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/consensus/ethash"
 	"github.com/ethereum/go-ethereum/core/rawdb"
+	"github.com/ethereum/go-ethereum/core/state"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/ethdb"
 	"github.com/ethereum/go-ethereum/params"
 	"github.com/ethereum/go-ethereum/triedb"
 	"github.com/ethereum/go-ethereum/triedb/pathdb"
+	"github.com/stretchr/testify/require"
 )
 
 func TestSetupGenesis(t *testing.T) {
@@ -421,5 +423,58 @@ func TestPtolemyIIOverridePreset(t *testing.T) {
 		if params.BSCChainConfig.PtolemyIITime != nil {
 			t.Fatal("override modified the BSC preset")
 		}
+	}
+}
+
+func TestPtolemyIIExpiryGenesis(t *testing.T) {
+	addr := params.FrameTxExpiryVerifier
+	for _, tc := range []struct {
+		name       string
+		activation uint64
+		balance    int64
+	}{
+		{"from zero", 0, 0},
+		{"at genesis time", 20, 42},
+		{"future", 21, 42},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := &Genesis{Config: jennerTestChainConfig(0), Timestamp: 20}
+			g.Config.PtolemyIITime = &tc.activation
+			if tc.balance > 0 {
+				g.Alloc = types.GenesisAlloc{addr: {Balance: big.NewInt(tc.balance)}}
+			}
+			db := rawdb.NewMemoryDatabase()
+			defer db.Close()
+			tdb := triedb.NewDatabase(db, triedb.HashDefaults)
+			defer tdb.Close()
+			want := g.ToBlock()
+			block, err := g.Commit(db, tdb, nil)
+			require.NoError(t, err)
+			require.Equal(t, want.Hash(), block.Hash())
+			require.Empty(t, g.Alloc[addr].Code)
+			require.Zero(t, g.Alloc[addr].Nonce)
+			stored, err := ReadGenesis(db)
+			require.NoError(t, err)
+			require.Equal(t, want.Hash(), stored.ToBlock().Hash())
+			statedb, err := state.New(block.Root(), state.NewDatabase(tdb, nil))
+			require.NoError(t, err)
+			var code []byte
+			var nonce uint64
+			if tc.activation <= g.Timestamp {
+				code = params.FrameTxExpiryVerifierCode
+				nonce = 1
+			}
+			account := stored.Alloc[addr]
+			require.Equal(t, code, account.Code)
+			require.Equal(t, nonce, account.Nonce)
+			require.Equal(t, tc.balance, account.Balance.Int64())
+			require.Equal(t, code, statedb.GetCode(addr))
+			require.Equal(t, nonce, statedb.GetNonce(addr))
+			require.Equal(t, tc.balance, statedb.GetBalance(addr).ToBig().Int64())
+			_, hash, compat, err := SetupGenesisBlock(db, tdb, g)
+			require.NoError(t, err)
+			require.Nil(t, compat)
+			require.Equal(t, want.Hash(), hash)
+		})
 	}
 }
