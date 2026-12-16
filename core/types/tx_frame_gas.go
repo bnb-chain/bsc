@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"math/big"
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/params"
@@ -36,6 +37,12 @@ type FrameGasQuote struct {
 	Execution, State                  uint64
 	MaxGas                            uint64
 	MaxCost, MaxPriorityFee, GasPrice uint256.Int
+}
+
+// EffectiveGasTip returns the rounded per-gas tip used by fee queries
+// and tracers. Settlement retains the full precision of the escrow.
+func (q *FrameGasQuote) EffectiveGasTip() *big.Int {
+	return new(uint256.Int).Div(&q.MaxPriorityFee, uint256.NewInt(q.MaxGas)).ToBig()
 }
 
 // FrameGasQuote checks the static BSC rules and derives the gas reservation

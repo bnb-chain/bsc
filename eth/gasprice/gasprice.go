@@ -260,7 +260,7 @@ func blockTip(tx *types.Transaction, rules params.Rules, baseFee *big.Int) (*big
 	if err != nil {
 		return nil, err
 	}
-	return new(big.Int).Div(q.MaxPriorityFee.ToBig(), new(big.Int).SetUint64(q.MaxGas)), nil
+	return q.EffectiveGasTip(), nil
 }
 
 // getBlockValues calculates the lowest transaction gas price in a given block

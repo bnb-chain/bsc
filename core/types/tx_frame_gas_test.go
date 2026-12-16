@@ -171,6 +171,9 @@ func TestFrameFeeBudget(t *testing.T) {
 		if err != nil || q.MaxGas != 100000 || !q.MaxCost.Eq(uint256.NewInt(tc.cost)) || !q.MaxPriorityFee.Eq(uint256.NewInt(tc.priority)) || !q.GasPrice.Eq(uint256.NewInt(tc.gasPrice)) {
 			t.Fatalf("case %+v: %+v, %v", tc, q, err)
 		}
+		if tip := q.EffectiveGasTip().Uint64(); tip != tc.gasPrice-tc.base {
+			t.Fatalf("case %+v: effective gas tip %d", tc, tip)
+		}
 	}
 	payload.Fees.MaxFee.SetUint64(199999)
 	if _, err := NewTx(payload).FrameGasQuote(rules, uint256.NewInt(2)); !errors.Is(err, ErrGasFeeCapTooLow) {

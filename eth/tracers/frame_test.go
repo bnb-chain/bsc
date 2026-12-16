@@ -37,6 +37,7 @@ import (
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/eth/tracers"
 	"github.com/ethereum/go-ethereum/eth/tracers/internal"
+	_ "github.com/ethereum/go-ethereum/eth/tracers/js"
 	_ "github.com/ethereum/go-ethereum/eth/tracers/native"
 	"github.com/ethereum/go-ethereum/internal/ethapi"
 	"github.com/ethereum/go-ethereum/params"
@@ -165,6 +166,10 @@ func testFrameTrace(t *testing.T, amsterdam bool, scenario string) {
 		frames[i].Value = new(uint256.Int)
 	}
 	body := &types.FrameTx{ChainID: uint256.MustFromBig(cfg.ChainID), Sender: sender, Frames: frames, Fees: types.Fees{MaxFee: uint256.NewInt(5000000), MaxPriorityFeePerGas: uint256.NewInt(1)}}
+	if scenario == "self" {
+		// Force the total fee budget to cap the tip differently on either fork.
+		body.Fees.MaxPriorityFeePerGas = uint256.NewInt(1000)
+	}
 	digest := signer.Hash(types.NewTx(body))
 	sig, err := crypto.Sign(digest[:], user)
 	require.NoError(t, err)
@@ -197,11 +202,13 @@ func testFrameTrace(t *testing.T, amsterdam bool, scenario string) {
 	tail := types.MustSignNewTx(validator, signer, &types.LegacyTx{Gas: systemGas, GasPrice: common.Big0, To: &deposit, Value: reward.ToBig()})
 	b.block = types.NewBlockWithHeader(header).WithBody(types.Body{Transactions: types.Transactions{tx, tail}})
 	api := tracers.NewAPI(b)
-	for _, name := range []string{"callTracer", "prestateTracer", "structLogger", "prestateFull", "flatCallTracer", "muxTracer"} {
+	for _, name := range []string{"callTracer", "prestateTracer", "structLogger", "prestateFull", "flatCallTracer", "muxTracer", "jsTracer"} {
 		t.Run(name, func(t *testing.T) {
 			tracer := name
 			config := &tracers.TraceConfig{Tracer: &tracer, TracerConfig: json.RawMessage("{}")}
 			switch name {
+			case "jsTracer":
+				tracer = `{fault:function(){}, result:function(ctx){return [ctx.gas,ctx.gasPrice.toString(),ctx.gasUsed]}}`
 			case "structLogger":
 				config.Tracer = nil
 			case "callTracer":
@@ -228,6 +235,13 @@ func testFrameTrace(t *testing.T, amsterdam bool, scenario string) {
 			}
 			data := byNum[0].Result.(json.RawMessage)
 			switch name {
+			case "jsTracer":
+				quote, err := tx.FrameGasQuote(rules, nil)
+				require.NoError(t, err)
+				expected, err := json.Marshal([]any{quote.MaxGas, quote.GasPrice.String(), receipt.GasUsed})
+				require.NoError(t, err)
+				require.JSONEq(t, string(expected), string(data))
+				return
 			case "prestateTracer":
 				var diff struct {
 					Post map[common.Address]map[string]any

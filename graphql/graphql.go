@@ -433,7 +433,7 @@ func (t *Transaction) EffectiveTip(ctx context.Context) (*hexutil.Big, error) {
 		if err != nil {
 			return nil, err
 		}
-		return (*hexutil.Big)(new(big.Int).Div(q.MaxPriorityFee.ToBig(), new(big.Int).SetUint64(q.MaxGas))), nil
+		return (*hexutil.Big)(q.EffectiveGasTip()), nil
 	}
 	header, err := block.resolveHeader(ctx)
 	if err != nil || header == nil {
