@@ -116,6 +116,10 @@ func TestFrameBidRoundTrip(t *testing.T) {
 	cfg.OsakaTime, cfg.MendelTime, cfg.PasteurTime = new(uint64), new(uint64), new(uint64)
 	cfg.JennerTime, cfg.PtolemyTime = new(uint64), new(uint64)
 	cfg.BlobScheduleConfig = &params.BlobScheduleConfig{Cancun: params.DefaultCancunBlobConfig, Prague: params.DefaultPragueBlobConfigBSC}
+	// Prepare KZG commitments outside the 450 ms auction window.
+	blobKey := key()
+	blobSender := crypto.PubkeyToAddress(blobKey.PublicKey)
+	full, extraBlob := validBlobSidecar(params.BlobTxMaxBlobs), validBlobSidecar(1)
 	// Slot 1 at T+150ms, 2 at +600, 3 at +1050, then 450ms per block.
 	// Keep the auction clear of an unrelated daily validator rotation.
 	first := uint64(time.Now().Unix() + 2)
@@ -129,6 +133,7 @@ func TestFrameBidRoundTrip(t *testing.T) {
 	conf.Mev.Enabled, conf.Mev.GreedyMergeTx = &on, &off
 	conf.Mev.Builders = []minerconfig.BuilderConfig{{Address: producer}}
 	genesis := &core.Genesis{Config: &cfg, GasLimit: conf.GasCeil, ExtraData: extra, Timestamp: first - 3, Mixhash: common.BigToHash(big.NewInt(150)), Difficulty: common.Big2, BaseFee: common.Big0, Alloc: types.GenesisAlloc{
+		blobSender:                   {Balance: big.NewInt(params.Ether)},
 		sender:                       {Balance: big.NewInt(params.Ether)},
 		payer:                        {Balance: big.NewInt(params.Ether)},
 		params.FrameTxExpiryVerifier: {Balance: big.NewInt(9)},
@@ -207,7 +212,7 @@ func TestFrameBidRoundTrip(t *testing.T) {
 		w.setEtherbase(val)
 		require.True(t, m.InTurn())
 		var reference *types.Block
-		var prohibited *types.Transaction
+		var prohibited, blob *types.Transaction
 		var reward *big.Int
 		var expected buildertypes.BlockMevInfoVersion
 		if n >= 2 {
@@ -251,9 +256,39 @@ func TestFrameBidRoundTrip(t *testing.T) {
 				tx = signFrame(inner, user)
 			}
 			pay := types.MustSignNewTx(sentry, env.signer, &types.LegacyTx{To: &producer, Nonce: payNonce, Gas: params.PayBidTxGasLimit, GasPrice: common.Big0, Value: common.Big1})
+			items := types.Transactions{tx, pay}
+			if n == 5 || n == 10 {
+				signBlob := func(nonce uint64, sc *types.BlobTxSidecar) *types.Transaction {
+					return types.MustSignNewTx(blobKey, env.signer, &types.BlobTx{
+						ChainID: uint256.MustFromBig(cfg.ChainID), Nonce: nonce, Gas: 50000, To: payer,
+						GasTipCap: uint256.NewInt(params.GWei), GasFeeCap: uint256.NewInt(params.GWei),
+						BlobFeeCap: uint256.NewInt(100), BlobHashes: sc.BlobHashes(), Sidecar: sc,
+					})
+				}
+				nonce := env.state.GetNonce(blobSender)
+				blob = signBlob(nonce, full)
+				over := signBlob(nonce+1, extraBlob)
+				items = types.Transactions{tx, blob, pay}
+				// Simulate in reverse order. A full blob quota still permits the
+				// frame, but both bid paths must reject the seventh blob.
+				rt := &BidRuntime{env: build(), bid: new(buildertypes.Bid)}
+				require.NoError(t, rt.commitTransaction(chain, &cfg, blob, true))
+				require.NoError(t, rt.commitTransaction(chain, &cfg, tx, true))
+				require.ErrorContains(t, rt.commitTransaction(chain, &cfg, over, false), "max data blobs reached")
+				require.Equal(t, eip4844.MaxBlobGasPerBlock(&cfg, header.Time), *rt.env.header.BlobGasUsed)
+				bid := &buildertypes.DecodedBidBlock{Header: header, Txs: rt.env.txs, Sidecars: rt.env.sidecars, SystemTxStart: 2}
+				require.NoError(t, sim.validateBidBlockBlobSidecars(bid))
+				sc := types.NewBlobSidecarFromTx(over)
+				sc.TxIndex = 2
+				bid.Txs = append(bid.Txs, over.WithoutBlobTxSidecar())
+				bid.Sidecars = append(bid.Sidecars, sc)
+				bid.SystemTxStart++
+				require.ErrorContains(t, sim.validateBidBlockBlobSidecars(bid), "too many blobs in block")
+				rt.env.discard()
+			}
 			local := build()
 			for _, e := range []*environment{env, local} {
-				for _, item := range []*types.Transaction{tx, pay} {
+				for _, item := range items {
 					e.state.SetTxContext(item.Hash(), e.tcount, uint32(e.tcount+1))
 					_, err = w.commitTransaction(e, item)
 					require.NoError(t, err)
@@ -272,8 +307,11 @@ func TestFrameBidRoundTrip(t *testing.T) {
 			local.discard()
 			require.Equal(t, reference.Root(), unsigned.Root())
 			require.Equal(t, reference.ReceiptHash(), unsigned.ReceiptHash())
+			for _, sc := range env.sidecars {
+				sc.BlockNumber = header.Number
+			}
 			submit := func(txs types.Transactions) (*buildertypes.BidBlock, error) {
-				bb := &buildertypes.BidBlock{Header: unsigned.Header()}
+				bb := &buildertypes.BidBlock{Header: unsigned.Header(), Sidecars: env.sidecars}
 				bb.Header.TxHash = types.DeriveSha(txs, trie.NewStackTrie(nil))
 				for _, item := range txs {
 					raw, err := item.MarshalBinary()
@@ -337,7 +375,7 @@ func TestFrameBidRoundTrip(t *testing.T) {
 						raw := &buildertypes.RawBid{BlockNumber: n, ParentHash: parent.Hash(), Txs: []hexutil.Bytes{firstBytes}, GasUsed: env.receipts[0].GasUsed, GasFee: reward, BuilderFee: common.Big1}
 						sig, err := crypto.Sign(raw.Hash().Bytes(), otherBuilder)
 						require.NoError(t, err)
-						args := &buildertypes.BidArgs{RawBid: raw, Signature: sig, PayBidTx: lastBytes, PayBidTxGasUsed: env.receipts[1].GasUsed}
+						args := &buildertypes.BidArgs{RawBid: raw, Signature: sig, PayBidTx: lastBytes, PayBidTxGasUsed: env.receipts[len(items)-1].GasUsed}
 						var got common.Hash
 						require.NoError(t, client.CallContext(t.Context(), &got, "mev_sendBid", args))
 						require.Equal(t, raw.Hash(), got)
@@ -429,13 +467,21 @@ func TestFrameBidRoundTrip(t *testing.T) {
 			require.Equal(t, reference.TxHash(), candidate.TxHash())
 			require.Equal(t, reference.GasUsed(), candidate.GasUsed())
 			require.Equal(t, reference.Header().BlockAccessListHash, candidate.Header().BlockAccessListHash)
-			require.Len(t, candidate.Transactions(), 3)
-			tail := candidate.Transactions()[2]
+			tailIndex := 2
+			if blob != nil {
+				tailIndex++
+				require.Len(t, candidate.Sidecars(), 1)
+				require.Equal(t, uint64(1), candidate.Sidecars()[0].TxIndex)
+				require.Equal(t, blob.Hash(), candidate.Sidecars()[0].TxHash)
+				require.Equal(t, eip4844.MaxBlobGasPerBlock(&cfg, candidate.Time()), *candidate.BlobGasUsed())
+			}
+			require.Len(t, candidate.Transactions(), tailIndex+1)
+			tail := candidate.Transactions()[tailIndex]
 			system, err := engine.IsSystemTransaction(tail, candidate.Header())
 			require.NoError(t, err)
 			require.True(t, system)
 			require.Equal(t, reward, tail.Value())
-			require.Equal(t, reference.Transactions()[1].Hash(), candidate.Transactions()[1].Hash())
+			require.Equal(t, reference.Transactions()[tailIndex-1].Hash(), candidate.Transactions()[tailIndex-1].Hash())
 			userNonce++
 			payNonce++
 		} else if n == 6 {
@@ -481,7 +527,10 @@ func TestFrameBidRoundTrip(t *testing.T) {
 			signature, err := crypto.Sign(crypto.Keccak256(parlia.ParliaRLP(h, cfg.ChainID)), vk)
 			require.NoError(t, err)
 			copy(h.Extra[len(h.Extra)-crypto.SignatureLength:], signature)
-			_, err = chain.InsertChain(types.Blocks{sealed.WithBody(*body).WithSeal(h)})
+			// WithSeal writes the block identity into each sidecar.
+			sc := *sealed.Sidecars()[0]
+			sibling := sealed.WithBody(*body).WithSidecars(types.BlobSidecars{&sc}).WithSeal(h)
+			_, err = chain.InsertChain(types.Blocks{sibling})
 			require.ErrorIs(t, err, types.ErrFrameTxBlobsNotSupported)
 			require.Equal(t, parent.Hash(), chain.CurrentBlock().Hash())
 		}
@@ -504,7 +553,12 @@ func TestFrameBidRoundTrip(t *testing.T) {
 		}
 		if expected != 0 && n >= 3 {
 			receipts := chain.GetReceiptsByHash(sealed.Hash())
-			require.Len(t, receipts, 3)
+			require.Len(t, receipts, len(reference.Transactions()))
+			if blob != nil {
+				require.Zero(t, receipts[0].BlobGasUsed)
+				require.Equal(t, *sealed.BlobGasUsed(), receipts[1].BlobGasUsed)
+				t.Logf("slot #%d frame followed by %d blobs, seventh blob rejected by both bid paths", n, len(blob.BlobHashes()))
+			}
 			require.Len(t, receipts[0].FrameReceipts, 4)
 			require.Equal(t, types.ReceiptStatusSuccessful, receipts[0].FrameReceipts[1].Status)
 		}
