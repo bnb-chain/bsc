@@ -1,0 +1,66 @@
+# Local Parlia control chains
+
+Run from the BSC repository root, using the same geth build on every node.
+Choose a short path outside a Git checkout so the IPC socket paths fit.
+
+```sh
+make geth
+root="$(mktemp -d /tmp/bsc.XXXXXXXX)/frame8141"
+bash tests/frame8141/devnet/setup.sh "$root"
+go run ./tests/frame8141/devnet -dir "$root"
+bash tests/frame8141/devnet/run.sh "$root" baseline
+```
+
+Set `GETH` to an absolute path before setup and launch to select a different
+build. The runner stays in the foreground. Ctrl+C stops its five children.
+Start the other control with `bash tests/frame8141/devnet/run.sh "$root" a-only`.
+Reusing the same directory resumes the existing databases. Use a fresh
+directory for a new run. Do not commit or distribute this directory. It
+contains disposable local keys and their passwords.
+
+| Profile | Ptolemy II | Amsterdam | Loopback TCP peers | Loopback HTTP |
+| --- | --- | --- | --- | --- |
+| baseline | off | off | 31501–31505 | 18545 |
+| a-only | off | genesis | 31601–31605 | 18546 |
+
+Both use chain and network ID 81410 and BSC forks through Ptolemy at genesis.
+The four validators use separate ECDSA and BLS keystores. Each profile has
+its own peer identities, static peers, chain data, vote journals and logs in
+`$root/{v1,v2,v3,v4,rpc}/<profile>/`. The HTTP node has no signing keys.
+Only the separate `sender` account is prefunded for old-format test transfers.
+
+## What each step checks
+
+1. Setup writes `validators.json` and `validatorSetBytes.hex`. The public
+   addresses are sorted, and the BLS array follows the same order. For the
+   genesis-contract scripts, use `validators`, `blsPublicKeys` and the matching
+   `validatorSetBytes` (RLP of the operation and four entries).
+2. The Go command builds both genesis files and checks fork order, PaymentLane
+   getters, the seven block-one `init()` calls and the resulting validator
+   addresses, BLS keys and turn length in memory. The default uses the
+   repository's system contracts. It substitutes the initial validator list
+   in a checksum-pinned Lorentz ValidatorSet and seeds its BLS storage.
+   For an independently built dev genesis, pass `-template path/to/genesis.json`
+   instead. Only its allocation is used. The tool sets the local schedule,
+   history and CAS20 markers, sender funding and Parlia header. It rejects
+   contracts that initialize a different validator set.
+3. The shell runner initializes and launches the nodes. Watch each
+   `init.log` and `geth.log`. Initial peer synchronization can take tens of
+   seconds. In another shell check the RPC node for four peers, the four
+   expected addresses and increasing finalized heights.
+
+```sh
+curl --noproxy '*' -sS http://127.0.0.1:18545 -H 'Content-Type: application/json' -d '[
+  {"jsonrpc":"2.0","id":1,"method":"net_peerCount","params":[]},
+  {"jsonrpc":"2.0","id":2,"method":"parlia_getValidators","params":["latest"]},
+  {"jsonrpc":"2.0","id":3,"method":"eth_getBlockByNumber","params":["finalized",false]}
+]'
+```
+
+Use port 18546 for the Amsterdam control. Generation and startup alone do
+not establish D01. Check the same finalized block on all five IPC sockets,
+cross the first epoch (block 200), and replay the mixed transaction block
+twice, comparing the roots, system transaction suffix and balances. The
+default fixture targets short control runs. It does not populate historical
+staking or governance state for daily elections. Keep any existing Amsterdam
+producer or BAL failure separate from baseline results.
