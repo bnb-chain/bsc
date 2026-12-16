@@ -417,13 +417,13 @@ func testEarlyWork(t *testing.T, handover bool) {
 	copy(parent.Extra[len(parent.Extra)-len(sig):], sig)
 	block := types.NewBlockWithHeader(parent).WithAccessList(list)
 	if handover {
-		require.Nil(t, p.NewBALEarlyMiningChain(chain, parent, proposer))
-		require.Nil(t, p.NewBALEarlyMiningChain(chain, parent, signer))
+		require.Nil(t, p.NewBALEarlyMiningView(chain, parent, proposer))
+		require.Nil(t, p.NewBALEarlyMiningView(chain, parent, signer))
 	}
 	p.Authorize(signer, nil, nil)
 	e := &earlyWork{
 		EarlyMiningRequest: &core.EarlyMiningRequest{Parent: block},
-		chain:              p.NewBALEarlyMiningChain(chain, parent, signer),
+		chain:              p.NewBALEarlyMiningView(chain, parent, signer),
 		finish:             make(chan struct{}),
 		result:             make(chan earlyResult, 1),
 	}

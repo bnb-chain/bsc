@@ -11,9 +11,9 @@ import (
 	"github.com/ethereum/go-ethereum/core/types"
 )
 
-// BALEarlyMiningChain extends the executed chain by one header without publishing
+// BALEarlyMiningView extends the executed chain by one header without publishing
 // its snapshot. Only the miner building the child uses this view.
-type BALEarlyMiningChain struct {
+type BALEarlyMiningView struct {
 	consensus.ChainReader
 	engine  *Parlia
 	parent  *types.Header
@@ -21,7 +21,7 @@ type BALEarlyMiningChain struct {
 	missing bool
 }
 
-func (p *Parlia) NewBALEarlyMiningChain(chain consensus.ChainReader, parent *types.Header, signer common.Address) *BALEarlyMiningChain {
+func (p *Parlia) NewBALEarlyMiningView(chain consensus.ChainReader, parent *types.Header, signer common.Address) *BALEarlyMiningView {
 	base, ok := p.recentSnaps.Peek(parent.ParentHash)
 	if !ok || base.EpochLength == 0 || parent.Number.Uint64()%base.EpochLength == 0 || !p.IsMiningSigner(signer) {
 		return nil
@@ -44,22 +44,22 @@ func (p *Parlia) NewBALEarlyMiningChain(chain consensus.ChainReader, parent *typ
 		recentSnaps: lru.NewCache[common.Hash, *Snapshot](1),
 	}
 	engine.recentSnaps.Add(snap.Hash, snap)
-	return &BALEarlyMiningChain{ChainReader: chain, engine: engine, parent: parent, snap: snap}
+	return &BALEarlyMiningView{ChainReader: chain, engine: engine, parent: parent, snap: snap}
 }
 
-func (c *BALEarlyMiningChain) IsBreatheBlock(timestamp uint64) bool {
+func (c *BALEarlyMiningView) IsBreatheBlock(timestamp uint64) bool {
 	return isBreatheBlock(c.parent.Time, timestamp)
 }
 
-func (c *BALEarlyMiningChain) BlockInterval() time.Duration {
+func (c *BALEarlyMiningView) BlockInterval() time.Duration {
 	return time.Duration(c.snap.BlockInterval) * time.Millisecond
 }
 
-func (c *BALEarlyMiningChain) Engine() consensus.Engine     { return c.engine }
-func (c *BALEarlyMiningChain) CurrentHeader() *types.Header { return c.parent }
-func (c *BALEarlyMiningChain) MissingAncestor() bool        { return c.missing }
+func (c *BALEarlyMiningView) Engine() consensus.Engine     { return c.engine }
+func (c *BALEarlyMiningView) CurrentHeader() *types.Header { return c.parent }
+func (c *BALEarlyMiningView) MissingAncestor() bool        { return c.missing }
 
-func (c *BALEarlyMiningChain) GetHeader(hash common.Hash, number uint64) *types.Header {
+func (c *BALEarlyMiningView) GetHeader(hash common.Hash, number uint64) *types.Header {
 	if number == c.snap.Number && hash == c.snap.Hash {
 		return c.parent
 	}
@@ -70,14 +70,14 @@ func (c *BALEarlyMiningChain) GetHeader(hash common.Hash, number uint64) *types.
 	return h
 }
 
-func (c *BALEarlyMiningChain) GetHeaderByHash(hash common.Hash) *types.Header {
+func (c *BALEarlyMiningView) GetHeaderByHash(hash common.Hash) *types.Header {
 	if hash == c.snap.Hash {
 		return c.parent
 	}
 	return c.ChainReader.GetHeaderByHash(hash)
 }
 
-func (c *BALEarlyMiningChain) GetHeaderByNumber(number uint64) *types.Header {
+func (c *BALEarlyMiningView) GetHeaderByNumber(number uint64) *types.Header {
 	if number == c.snap.Number {
 		return c.parent
 	}

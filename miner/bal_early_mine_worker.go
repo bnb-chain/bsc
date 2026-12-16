@@ -32,7 +32,7 @@ type miningChain interface {
 // Each import can produce one early candidate.
 type earlyWork struct {
 	*core.EarlyMiningRequest
-	chain      *parlia.BALEarlyMiningChain
+	chain      *parlia.BALEarlyMiningView
 	generation uint64
 	finish     chan struct{} // Stop filling and hand off the candidate.
 	result     chan earlyResult
@@ -89,7 +89,7 @@ func (w *worker) buildEarlyWork(p *parlia.Parlia, req *core.EarlyMiningRequest) 
 		return
 	}
 	parent := req.Parent.Header()
-	chain := p.NewBALEarlyMiningChain(w.chain, parent, signer)
+	chain := p.NewBALEarlyMiningView(w.chain, parent, signer)
 	if chain == nil {
 		return
 	}
