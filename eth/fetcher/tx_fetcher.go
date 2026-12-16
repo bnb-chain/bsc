@@ -541,7 +541,7 @@ func (f *TxFetcher) Enqueue(peer string, version uint, txs []*types.Transaction,
 		// other invalid transactions, so charge the peer proportionally.
 		if executed > 0 {
 			log.Debug("Peer delivering transactions failing validation", "rejected", executed)
-			f.chargeFrameDebt(peer, time.Duration(executed)*frameRejectThrottle)
+			f.chargeFrameDebt(peer, executed)
 		}
 		// If we encountered a protocol violation, disconnect this peer.
 		if violation != nil {
@@ -571,18 +571,18 @@ func (f *TxFetcher) Enqueue(peer string, version uint, txs []*types.Transaction,
 }
 
 // chargeFrameDebt decays the peer's and the node's validation debt by the
-// time elapsed since their last update, adds charge to the peer's and the
-// node's share of it to the node's, and returns the larger outstanding debt.
+// time since their last update, charges each rejection at the corresponding
+// rate and returns the larger outstanding debt.
 // Time spent sleeping for the peer pays its debt like any other elapsed time.
 // Fully decayed entries are forgotten.
-func (f *TxFetcher) chargeFrameDebt(peer string, charge time.Duration) time.Duration {
+func (f *TxFetcher) chargeFrameDebt(peer string, rejected int64) time.Duration {
 	f.debtLock.Lock()
 	defer f.debtLock.Unlock()
 
 	now := f.clock.Now()
-	f.nodeDebt.owed = f.nodeDebt.remaining(now) + charge*frameNodeRejectThrottle/frameRejectThrottle
+	f.nodeDebt.owed = f.nodeDebt.remaining(now) + time.Duration(rejected)*frameNodeRejectThrottle
 	f.nodeDebt.updated = now
-	return max(f.chargePeerFrameDebt(peer, charge, now), f.nodeDebt.owed)
+	return max(f.chargePeerFrameDebt(peer, time.Duration(rejected)*frameRejectThrottle, now), f.nodeDebt.owed)
 }
 
 // chargePeerFrameDebt is chargeFrameDebt for the peer's debt alone.
