@@ -64,6 +64,15 @@ func (p *StateProcessor) chainConfig() *params.ChainConfig {
 	return p.chain.Config()
 }
 
+// An EIP-8141 envelope is always a user transaction, including frames
+// signed by the coinbase or calling a system contract.
+func isSystemTransaction(posa consensus.PoSA, tx *types.Transaction, header *types.Header) (bool, error) {
+	if tx.Type() == types.FrameTxType {
+		return false, nil
+	}
+	return posa.IsSystemTransaction(tx, header)
+}
+
 // Process processes the state changes according to the Ethereum rules by running
 // the transaction messages using the statedb and applying any rewards to both
 // the processor (coinbase) and any included uncles.
@@ -149,7 +158,7 @@ func (p *StateProcessor) Process(ctx context.Context, block *types.Block, stated
 			execIndex.Store(int64(i))
 		}
 		if isPoSA {
-			if isSystemTx, err := posa.IsSystemTransaction(tx, block.Header()); err != nil {
+			if isSystemTx, err := isSystemTransaction(posa, tx, block.Header()); err != nil {
 				return nil, err
 			} else if isSystemTx {
 				systemTxs = append(systemTxs, tx)
@@ -389,7 +398,7 @@ func applyTransactionWithEVM(ctx context.Context, msg *Message, gp *GasPool, sta
 
 	// Add timing measurement
 	var result *ExecutionResult
-	if tx.Gas() > largeTxGasLimit {
+	if msg.IsFrameTx() || msg.GasLimit > largeTxGasLimit {
 		start := time.Now()
 		defer func() {
 			if result != nil && result.UsedGas > largeTxGasLimit {

@@ -1,6 +1,7 @@
 package parlia
 
 import (
+	"bytes"
 	"context"
 	"math/big"
 	"strings"
@@ -13,17 +14,25 @@ import (
 	"github.com/ethereum/go-ethereum/core/rawdb"
 	"github.com/ethereum/go-ethereum/core/state"
 	"github.com/ethereum/go-ethereum/core/systemcontracts"
+	"github.com/ethereum/go-ethereum/core/tracing"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/core/types/bal"
+	buildertypes "github.com/ethereum/go-ethereum/core/types/builder"
 	"github.com/ethereum/go-ethereum/core/vm"
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/params"
 	"github.com/ethereum/go-ethereum/trie"
 	"github.com/ethereum/go-ethereum/triedb"
 	"github.com/holiman/uint256"
+	"github.com/stretchr/testify/require"
 )
 
 func TestParliaSystemTransactionBAL(t *testing.T) {
+	t.Run("legacy", func(t *testing.T) { testParliaSystemTransactionBAL(t, false) })
+	t.Run("migrated", func(t *testing.T) { testParliaSystemTransactionBAL(t, true) })
+}
+
+func testParliaSystemTransactionBAL(t *testing.T, migrated bool) {
 	config := *params.ParliaTestChainConfig
 	config.Parlia = &params.ParliaConfig{}
 	config.HaberTime, config.HaberFixTime, config.BohrTime, config.PascalTime = new(uint64), new(uint64), new(uint64), new(uint64)
@@ -31,6 +40,10 @@ func TestParliaSystemTransactionBAL(t *testing.T) {
 	config.OsakaTime, config.MendelTime, config.PasteurTime = new(uint64), new(uint64), new(uint64)
 	forkTime := uint64(4)
 	config.JennerTime, config.AmsterdamTime = &forkTime, &forkTime
+	if migrated {
+		p := uint64(3)
+		config.JennerTime, config.PtolemyIITime = &p, &p
+	}
 	config.BlobScheduleConfig = &params.BlobScheduleConfig{Cancun: params.DefaultCancunBlobConfig, Prague: params.DefaultPragueBlobConfigBSC}
 	validatorContract := common.HexToAddress(systemcontracts.ValidatorContract)
 	userKey, err := crypto.ToECDSA(common.LeftPadBytes([]byte{1}, 32))
@@ -50,6 +63,19 @@ func TestParliaSystemTransactionBAL(t *testing.T) {
 		validatorContract:            {Code: []byte{byte(vm.PUSH1), 1, byte(vm.PUSH1), 0, byte(vm.SSTORE), byte(vm.PUSH1), 0, byte(vm.PUSH1), 0, byte(vm.LOG0), byte(vm.STOP)}, Nonce: 1},
 		params.HistoryStorageAddress: {Code: params.HistoryStorageCode, Nonce: 1},
 	}}
+	// BSC forbids using coinbase as a contract. Have the system contract
+	// call another delegated EOA. Its EIP-7851 code change must appear at
+	// the deposit transaction index, not in post-execution.
+	authority := common.HexToAddress("0xabcd")
+	oldTarget, newTarget := common.HexToAddress("0xdead"), common.HexToAddress("0xbeef")
+	if migrated {
+		gspec.Alloc[testAddr] = types.Account{Code: types.AddressToEIP7851Delegation(oldTarget), Balance: new(big.Int)}
+		gspec.Alloc[authority] = types.Account{Code: types.AddressToDelegation(oldTarget), Balance: new(big.Int)}
+		gspec.Alloc[oldTarget] = types.Account{Code: common.FromHex("0x61beefa7"), Nonce: 1}
+		contract := gspec.Alloc[validatorContract]
+		contract.Code = append(common.FromHex("0x5f5f5f5f5f61abcd5af150"), contract.Code...) // CALL authority
+		gspec.Alloc[validatorContract] = contract
+	}
 	genesis := gspec.MustCommit(db, tdb)
 	engine := New(&config, db, nil, genesis.Hash())
 	defer engine.Close()
@@ -92,6 +118,14 @@ func TestParliaSystemTransactionBAL(t *testing.T) {
 	want := bal.NewConstructionBlockAccessList()
 	want.CodeChange(vm.CAS20ActivationRegistryAddress, 0, vm.CAS20MarkerCode)
 	want.CodeChange(vm.CAS20PolicyRegistryAddress, 0, vm.CAS20MarkerCode)
+	if migrated {
+		want.CodeChange(params.FrameTxExpiryVerifier, 0, params.FrameTxExpiryVerifierCode)
+		want.NonceChange(params.FrameTxExpiryVerifier, 0, 1)
+		require.Equal(t, types.AddressToEIP7851Delegation(newTarget), sdb.GetCode(authority))
+		require.Zero(t, sdb.GetPendingDelegation(authority))
+		want.CodeChange(authority, 2, types.AddressToEIP7851Delegation(newTarget))
+		want.AccountRead(oldTarget)
+	}
 	want.StorageWrite(0, params.HistoryStorageAddress, common.Hash{31: 1}, parent.Hash())
 	want.BalanceChange(1, user, uint256.NewInt(1))
 	want.NonceChange(user, 1, 1)
@@ -117,6 +151,64 @@ func TestParliaSystemTransactionBAL(t *testing.T) {
 	}
 	if _, _, err := core.AssembleBlock(engine, chain, types.CopyHeader(header), sdb, &types.Body{}, nil); err == nil {
 		t.Fatal("Amsterdam assembly accepted a missing BAL")
+	}
+	if migrated {
+		t.Run("validator eligibility", func(t *testing.T) {
+			sealed := types.CopyHeader(header)
+			sealed.Extra = make([]byte, extraVanity+extraSeal)
+			signature, err := crypto.Sign(types.SealHash(sealed, config.ChainID).Bytes(), testKey)
+			require.NoError(t, err)
+			copy(sealed.Extra[extraVanity:], signature)
+			signer, err := ecrecover(sealed, engine.signatures, config.ChainID)
+			require.NoError(t, err)
+			require.Equal(t, header.Coinbase, signer)
+			require.Equal(t, types.AddressToEIP7851Delegation(oldTarget), sdb.GetCode(signer))
+
+			ordinary := types.MustSignNewTx(testKey, engine.signer, &types.DynamicFeeTx{ChainID: config.ChainID, To: &recipient, Gas: 50000})
+			frame := typedSysTx(types.FrameTxType, data)
+			for _, candidate := range []*types.Transaction{ordinary, frame} {
+				system, err := engine.IsSystemTransaction(candidate, header)
+				require.NoError(t, err)
+				require.False(t, system)
+			}
+			require.Error(t, engine.VerifyBidBlockSystemTxs(&buildertypes.DecodedBidBlock{Header: header, Txs: types.Transactions{userTx, frame}}, parent, 1))
+			current, err := state.New(parent.Root, state.NewDatabase(tdb, nil))
+			require.NoError(t, err)
+			ordinaryBlock := block.WithBody(types.Body{Transactions: types.Transactions{ordinary, tx}})
+			_, err = core.NewStateProcessor(chain.HeaderChain()).Process(t.Context(), ordinaryBlock, current, nil, nil, vm.Config{}, nil)
+			require.ErrorIs(t, err, core.ErrSenderNoEOA)
+		})
+		t.Run("malformed tail", func(t *testing.T) {
+			badNonce := types.MustSignNewTx(testKey, engine.signer, &types.LegacyTx{Nonce: 1, To: &validatorContract, Gas: msg.GasLimit, Value: tx.Value(), Data: data})
+			badData := types.MustSignNewTx(testKey, engine.signer, &types.LegacyTx{To: &validatorContract, Gas: msg.GasLimit, Value: tx.Value(), Data: append(bytes.Clone(data), 1)})
+			wrongSigner := types.MustSignNewTx(userKey, engine.signer, &types.LegacyTx{To: &validatorContract, Gas: msg.GasLimit, Value: tx.Value(), Data: data})
+			system, err := engine.IsSystemTransaction(wrongSigner, header)
+			require.NoError(t, err)
+			require.False(t, system)
+			for _, tc := range []struct {
+				name   string
+				txs    types.Transactions
+				reason string
+			}{
+				{"wrong signer", types.Transactions{userTx, wrongSigner}, "nonce too low"},
+				{"wrong nonce", types.Transactions{userTx, badNonce}, "expected tx hash"},
+				{"wrong data", types.Transactions{userTx, badData}, "expected tx hash"},
+				{"missing", types.Transactions{userTx}, "get none"},
+				{"extra", types.Transactions{userTx, tx, tx}, "systemTxs do not match"},
+				{"misordered", types.Transactions{tx, userTx}, "after systemTx"},
+				{"frame after deposit", types.Transactions{userTx, tx, typedSysTx(types.FrameTxType, data)}, "after systemTx"},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					invalid := block.WithAccessList(list).WithBody(types.Body{Transactions: tc.txs})
+					for _, serial := range []bool{true, false} {
+						current, err := state.New(parent.Root, state.NewDatabase(tdb, nil))
+						require.NoError(t, err)
+						_, err = core.NewStateProcessor(chain.HeaderChain()).Process(t.Context(), invalid, current, nil, nil, vm.Config{DisableParallelExecution: serial}, nil)
+						require.ErrorContains(t, err, tc.reason, "serial=%t", serial)
+					}
+				})
+			}
+		})
 	}
 	t.Run("parallel", func(t *testing.T) {
 		statedb, _ := state.New(parent.Root, state.NewDatabase(tdb, nil))
@@ -170,6 +262,9 @@ func TestParliaSystemTransactionBAL(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		if migrated && !bytes.Equal(reopened.GetCode(authority), types.AddressToEIP7851Delegation(newTarget)) {
+			t.Fatal("NoTries snapshot lost the system callback delegation")
+		}
 		if root != header.Root || reopened.GetBalance(recipient).Uint64() != 2 || reopened.GetState(validatorContract, common.Hash{}) != (common.Hash{31: 1}) || reopened.GetNonce(testAddr) != 1 {
 			t.Fatal("NoTries snapshot lost ordinary or system transaction changes")
 		}
@@ -203,8 +298,18 @@ func TestParliaSystemTransactionBAL(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			if migrated && mode == "bid" {
+				decoded := &buildertypes.DecodedBidBlock{Header: packed.Header(), Txs: packed.Transactions()}
+				require.NoError(t, engine.VerifyBidBlockSystemTxs(decoded, parent, 1))
+				signed, err := engine.SignSystemTx(decoded.Txs[1], config.ChainID)
+				require.NoError(t, err)
+				require.Equal(t, tx.Hash(), signed.Hash())
+			}
 			if miningState.TxIndex() != len(packed.Transactions()) {
 				t.Fatal("post-execution did not follow the packed system transactions")
+			}
+			if packed.ReceiptHash() != header.ReceiptHash || packed.GasUsed() != header.GasUsed {
+				t.Fatal("assembled system transaction receipt or gas differs from import")
 			}
 			if packed.Root() != header.Root {
 				t.Fatal("assembled system transactions differ from imported post-state")
@@ -228,4 +333,83 @@ func TestParliaSystemTransactionBAL(t *testing.T) {
 			t.Fatalf("generated block differs from imported BAL or state: %v", err)
 		}
 	})
+	if !migrated {
+		return
+	}
+	// A non-turn block requires a slash before the deposit. A failed
+	// slash is omitted by the producer and its callback must not persist.
+	for _, revert := range []bool{false, true} {
+		name := "slash"
+		if revert {
+			name = "reverting slash"
+		}
+		t.Run(name, func(t *testing.T) {
+			slash := common.HexToAddress(systemcontracts.SlashContract)
+			origin, err := state.New(parent.Root, state.NewDatabase(tdb, nil))
+			require.NoError(t, err)
+			// Only slash should invoke the callback in this fixture.
+			origin.SetCode(validatorContract, []byte{byte(vm.STOP)}, tracing.CodeChangeUnspecified)
+			code := common.FromHex("0x5f5f5f5f5f61abcd5af150")
+			if revert {
+				code = append(code, byte(vm.PUSH0), byte(vm.PUSH0), byte(vm.REVERT))
+			}
+			origin.SetCode(slash, code, tracing.CodeChangeUnspecified)
+			prev := types.CopyHeader(parent)
+			prev.Root, err = origin.Commit(config.Rules(parent.Number, false, parent.Time), parent.Number.Uint64())
+			require.NoError(t, err)
+			rawdb.WriteHeader(db, prev)
+			spoiled := common.Address{1}
+			snap := newSnapshot(config.Parlia, engine.signatures, 1, prev.Hash(), []common.Address{spoiled, testAddr}, nil, nil)
+			require.Equal(t, spoiled, snap.inturnValidator())
+			engine.recentSnaps.Add(prev.Hash(), snap)
+			next := types.CopyHeader(header)
+			next.ParentHash, next.Difficulty = prev.Hash(), diffNoTurn
+			next.GasUsed, next.BlockAccessListHash = 0, nil
+			newState := func() *state.StateDB {
+				db, err := state.New(prev.Root, state.NewDatabase(tdb, nil))
+				require.NoError(t, err)
+				return db
+			}
+			produced := newState()
+			evm := vm.NewEVM(core.NewEVMBlockContext(next, chain, nil), produced, &config, vm.Config{})
+			defer evm.Release()
+			accesses := core.PreExecution(t.Context(), nil, prev, &config, evm, next.Number, next.Time)
+			packed, _, err := core.AssembleBlock(engine, chain, next, produced, &types.Body{}, nil, accesses)
+			require.NoError(t, err)
+			tail := packed.Transactions()
+			wantCode := types.AddressToEIP7851Delegation(newTarget)
+			if revert {
+				require.Len(t, tail, 1)
+				wantCode = types.AddressToDelegation(oldTarget)
+			} else {
+				require.Len(t, tail, 2)
+				require.Equal(t, slash, *tail[0].To())
+				payload, err := engine.slashABI.Pack("slash", spoiled)
+				require.NoError(t, err)
+				require.Equal(t, payload, tail[0].Data())
+			}
+			require.Equal(t, validatorContract, *tail[len(tail)-1].To())
+			require.True(t, produced.GetBalance(consensus.SystemAddress).IsZero())
+			require.Equal(t, uint256.NewInt(100), produced.GetBalance(validatorContract))
+			require.Equal(t, wantCode, produced.GetCode(authority))
+			require.Zero(t, produced.GetPendingDelegation(authority))
+			for _, serial := range []bool{true, false} {
+				cfg := vm.Config{DisableParallelExecution: serial}
+				current := newState()
+				proc := core.NewStateProcessor(chain.HeaderChain())
+				result, err := proc.Process(t.Context(), packed, current, nil, nil, cfg, nil)
+				require.NoError(t, err)
+				require.NoError(t, core.NewBlockValidator(&config, chain).ValidateState(packed, current, result, false))
+				require.Equal(t, wantCode, current.GetCode(authority))
+				require.Equal(t, uint64(len(tail)), current.GetNonce(testAddr))
+				if !revert {
+					// This deposit has nonce zero and would be valid by itself.
+					for _, bad := range []types.Transactions{{tx}, {tx, tail[0]}, {}} {
+						_, err = proc.Process(t.Context(), packed.WithBody(types.Body{Transactions: bad}), newState(), nil, nil, cfg, nil)
+						require.ErrorContains(t, err, "missing slash transaction")
+					}
+				}
+			}
+		})
+	}
 }

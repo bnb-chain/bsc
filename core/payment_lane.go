@@ -78,7 +78,7 @@ func systemTxOracle(engine consensus.Engine, header *types.Header) paymentlane.S
 		return paymentlane.NoSystemTxs
 	}
 	return func(tx *types.Transaction) bool {
-		isSystem, err := posa.IsSystemTransaction(tx, header)
+		isSystem, err := isSystemTransaction(posa, tx, header)
 		return err == nil && isSystem
 	}
 }

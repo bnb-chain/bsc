@@ -295,6 +295,9 @@ type Message struct {
 	TxHash       common.Hash
 	frameTx      *types.Transaction
 
+	// The parallel processor rechecks the quote in block order.
+	frameReservation types.Limits
+
 	// When skipNonceCheck is true, the message nonce is not checked against the
 	// account nonce in state.
 	skipNonceCheck bool
@@ -711,6 +714,7 @@ func (st *stateTransition) preCheckFrame(rules params.Rules) error {
 		st.frameMaxCost = msg.FrameMaxFee
 	}
 	msg.GasLimit = quote.MaxGas
+	msg.frameReservation = types.Limits{Execution: quote.Execution, State: quote.State}
 	msg.GasFeeCap = new(uint256.Int).Div(msg.FrameMaxFee, uint256.NewInt(quote.MaxGas))
 	msg.GasPrice = &st.frameQuote.GasPrice
 	st.evm.TxContext.GasPrice = msg.GasPrice

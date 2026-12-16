@@ -1493,6 +1493,9 @@ func (p *Parlia) Finalize(chain consensus.ChainHeaderReader, header *types.Heade
 			log.Trace("slash validator", "block hash", header.Hash(), "address", spoiledVal)
 			err = p.slash(spoiledVal, state, header, cx, txs, receipts, systemTxs, usedGas, systemTxImporting, tracer)
 			if err != nil {
+				if p.chainConfig.IsPtolemyII(header.Number, header.Time) {
+					return fmt.Errorf("invalid slash transaction: %w", err)
+				}
 				log.Error("slash validator failed", "block hash", header.Hash(), "address", spoiledVal, "err", err)
 			}
 		}
@@ -2101,6 +2104,27 @@ func (p *Parlia) slash(spoiledVal common.Address, state vm.StateDB, header *type
 	}
 	// get system message
 	msg := p.getSystemMessage(header.Coinbase, common.HexToAddress(systemcontracts.SlashContract), data, common.Big0)
+	if mode == systemTxImporting && p.chainConfig.IsPtolemyII(header.Number, header.Time) {
+		// Mining omits a failed slash call. If the tail has no slash at this
+		// position, replay only the expected call to distinguish a permitted
+		// omission from a missing mandatory transaction. Never consume the
+		// next transaction or commit effects of this probe.
+		var next *common.Address
+		if receivedTxs != nil && len(*receivedTxs) > 0 && (*receivedTxs)[0] != nil {
+			next = (*receivedTxs)[0].To()
+		}
+		if next == nil || *next != *msg.To {
+			snapshot := state.Snapshot()
+			defer state.RevertToSnapshot(snapshot)
+			evm := vm.NewEVM(core.NewEVMBlockContext(header, chain, nil), state, p.chainConfig, vm.Config{})
+			defer evm.Release()
+			evm.SetTxContext(core.NewEVMTxContext(msg))
+			if _, err := applyMessage(msg, evm, state, header, p.chainConfig, chain); err == nil {
+				return errors.New("missing slash transaction")
+			}
+			return nil
+		}
+	}
 	// apply message
 	return p.applyTransaction(msg, state, header, chain, txs, receipts, receivedTxs, usedGas, mode, tracer)
 }
@@ -2261,6 +2285,11 @@ func (p *Parlia) applyTransaction(
 	gasUsed, err := applyMessage(msg, evm, state, header, p.chainConfig, chainContext)
 	if err != nil {
 		return err
+	}
+	// A system transaction bypasses the ordinary sender eligibility check.
+	// Its successful callbacks still commit EIP-7851 changes in this tx's BAL.
+	if evm.GetRules().IsPtolemyII {
+		state.ApplyPendingDelegations()
 	}
 	*txs = append(*txs, expectedTx)
 	// increment nonce only when tx is included

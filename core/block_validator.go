@@ -91,7 +91,16 @@ func (v *BlockValidator) ValidateBody(block *types.Block) error {
 			}
 			// Blob transactions may be present after the Cancun fork.
 			var blobs int
+			rules := params.Rules{IsPtolemyII: v.config.IsPtolemyII(header.Number, header.Time)}
 			for i, tx := range block.Transactions() {
+				// BSC reserves the frame blob list even after Amsterdam.
+				// Check the envelope before accounting for EIP-4844 blobs.
+				if tx.Type() == types.FrameTxType {
+					if err := tx.FrameTxValidateStaticBSC(rules); err != nil {
+						return fmt.Errorf("invalid frame transaction at index %d: %w", i, err)
+					}
+					continue
+				}
 				// Count the number of blobs to validate against the header's blobGasUsed
 				blobs += len(tx.BlobHashes())
 
