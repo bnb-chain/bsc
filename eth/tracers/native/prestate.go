@@ -69,7 +69,8 @@ type prestateTracer struct {
 	env         *tracing.VMContext
 	pre         stateMap
 	post        stateMap
-	to          common.Address
+	rules       params.Rules
+	framed      bool
 	config      PrestateTracerConfig
 	chainConfig *params.ChainConfig
 	interrupt   atomic.Bool           // Atomic flag to signal execution interruption
@@ -106,6 +107,7 @@ func newPrestateTracer(ctx *tracers.Context, cfg json.RawMessage, chainConfig *p
 	return &tracers.Tracer{
 		Hooks: &tracing.Hooks{
 			OnTxStart:     t.OnTxStart,
+			OnFrameStart:  t.OnFrameStart,
 			OnTxEnd:       t.OnTxEnd,
 			OnOpcode:      t.OnOpcode,
 			OnStorageRead: t.OnStorageRead,
@@ -166,14 +168,7 @@ func (t *prestateTracer) OnOpcode(pc uint64, opcode byte, gas, cost uint64, scop
 		}
 	case stackLen >= 5 && (op == vm.DELEGATECALL || op == vm.CALL || op == vm.STATICCALL || op == vm.CALLCODE):
 		addr := common.Address(stackData[stackLen-2].Bytes20())
-		t.lookupAccount(addr)
-		// Lookup the delegation target
-		if t.chainConfig.IsPrague(t.env.BlockNumber, t.env.Time) {
-			code := t.env.StateDB.GetCode(addr)
-			if target, ok := types.ParseDelegation(code); ok {
-				t.lookupAccount(target)
-			}
-		}
+		t.lookupTarget(addr)
 	case op == vm.CREATE:
 		nonce := t.env.StateDB.GetNonce(caller)
 		addr := crypto.CreateAddress(caller, nonce)
@@ -195,24 +190,36 @@ func (t *prestateTracer) OnOpcode(pc uint64, opcode byte, gas, cost uint64, scop
 	}
 }
 
+func (t *prestateTracer) lookupTarget(addr common.Address) {
+	t.lookupAccount(addr)
+	if !t.rules.IsPrague && !t.rules.IsPtolemyII {
+		return
+	}
+	if _, ok := vm.LookupProtocolVerifier(t.rules, addr); ok {
+		return
+	}
+	if target, ok := types.ParseDelegationForFork(t.env.StateDB.GetCode(addr), t.rules.IsPtolemyII); ok {
+		t.lookupAccount(target)
+	}
+}
+
+func (t *prestateTracer) OnFrameStart(index int, caller, target common.Address) {
+	// An earlier frame may have installed or replaced a delegation.
+	t.lookupTarget(target)
+}
+
 func (t *prestateTracer) OnTxStart(env *tracing.VMContext, tx *types.Transaction, from common.Address) {
 	t.env = env
-	if tx.To() == nil {
-		t.to = crypto.CreateAddress(from, env.StateDB.GetNonce(from))
-		t.created[t.to] = true
-	} else {
-		t.to = *tx.To()
-		// Lookup the delegation target
-		if t.chainConfig.IsPrague(t.env.BlockNumber, t.env.Time) {
-			code := t.env.StateDB.GetCode(t.to)
-			if target, ok := types.ParseDelegation(code); ok {
-				t.lookupAccount(target)
-			}
-		}
+	t.rules = t.chainConfig.Rules(env.BlockNumber, env.Random != nil, env.Time)
+	t.framed = tx.Type() == types.FrameTxType
+	if to := tx.To(); to != nil {
+		t.lookupTarget(*to)
+	} else if !t.framed {
+		addr := crypto.CreateAddress(from, env.StateDB.GetNonce(from))
+		t.created[addr] = true
+		t.lookupAccount(addr)
 	}
-
 	t.lookupAccount(from)
-	t.lookupAccount(t.to)
 	t.lookupAccount(env.Coinbase)
 	if t.config.DiffMode && t.chainConfig.IsInBSC() {
 		t.lookupAccount(consensus.SystemAddress)
@@ -277,7 +284,7 @@ func (t *prestateTracer) Stop(err error) {
 
 func (t *prestateTracer) processDiffState() {
 	for addr, state := range t.pre {
-		if addr == consensus.SystemAddress && t.chainConfig.IsInBSC() &&
+		if (t.framed || addr == consensus.SystemAddress && t.chainConfig.IsInBSC()) &&
 			state.empty && !t.env.StateDB.Exist(addr) {
 			delete(t.pre, addr)
 			continue

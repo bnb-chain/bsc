@@ -201,6 +201,11 @@ func makeConfigNode(ctx *cli.Context) (*node.Node, gethConfig) {
 	}
 
 	utils.SetEthConfig(ctx, stack, &cfg.Eth)
+	// Resolve the override here so init, dumpconfig and normal startup agree.
+	if ctx.IsSet(utils.OverridePtolemyII.Name) {
+		v := ctx.Uint64(utils.OverridePtolemyII.Name)
+		cfg.Eth.OverridePtolemyII = &v
+	}
 	if ctx.IsSet(utils.EthStatsURLFlag.Name) {
 		cfg.Ethstats.URL = ctx.String(utils.EthStatsURLFlag.Name)
 	}

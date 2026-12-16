@@ -259,8 +259,25 @@ func (t *jsTracer) OnTxStart(env *tracing.VMContext, tx *types.Transaction, from
 	rules := t.chainConfig.Rules(env.BlockNumber, env.Random != nil, env.Time)
 	t.activePrecompiles = vm.ActivePrecompiles(rules)
 	t.ctx["block"] = t.vm.ToValue(t.env.BlockNumber.Uint64())
-	t.ctx["gas"] = t.vm.ToValue(tx.Gas())
-	gasTip, _ := tx.EffectiveGasTip(env.BaseFee)
+	var gasTip *big.Int
+	if tx.Type() == types.FrameTxType {
+		// The fee budget and its per-gas tip depend on the traced block.
+		base, overflow := uint256.FromBig(env.BaseFee)
+		if overflow {
+			t.err = types.ErrUint256Overflow
+			return
+		}
+		q, err := tx.FrameGasQuote(rules, base)
+		if err != nil {
+			t.err = err
+			return
+		}
+		t.ctx["gas"] = t.vm.ToValue(q.MaxGas)
+		gasTip = q.EffectiveGasTip()
+	} else {
+		t.ctx["gas"] = t.vm.ToValue(tx.Gas())
+		gasTip, _ = tx.EffectiveGasTip(env.BaseFee)
+	}
 	gasPriceBig, err := t.toBig(t.vm, gasTip.String())
 	if err != nil {
 		t.err = err
@@ -321,6 +338,10 @@ func (t *jsTracer) onStart(from common.Address, to common.Address, create bool, 
 		return
 	}
 	t.ctx["input"] = inputVal
+	// A top-level VERIFY frame runs as a static call without a value.
+	if value == nil {
+		value = common.Big0
+	}
 	valueBig, err := t.toBig(t.vm, value.String())
 	if err != nil {
 		t.err = err

@@ -27,11 +27,13 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/consensus/ethash"
 	"github.com/ethereum/go-ethereum/core/rawdb"
+	"github.com/ethereum/go-ethereum/core/state"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/ethdb"
 	"github.com/ethereum/go-ethereum/params"
 	"github.com/ethereum/go-ethereum/triedb"
 	"github.com/ethereum/go-ethereum/triedb/pathdb"
+	"github.com/stretchr/testify/require"
 )
 
 func TestSetupGenesis(t *testing.T) {
@@ -194,6 +196,8 @@ func TestGenesisHashes(t *testing.T) {
 		want    common.Hash
 	}{
 		{DefaultGenesisBlock(), params.MainnetGenesisHash},
+		{DefaultBSCGenesisBlock(), params.BSCGenesisHash},
+		{DefaultChapelGenesisBlock(), params.ChapelGenesisHash},
 	} {
 		// Test via MustCommit
 		db := rawdb.NewMemoryDatabase()
@@ -347,5 +351,130 @@ func TestBinaryGenesisCommit(t *testing.T) {
 	vdb := rawdb.NewTable(db, string(rawdb.VerklePrefix))
 	if !rawdb.HasAccountTrieNode(vdb, nil) {
 		t.Fatal("could not find node")
+	}
+}
+
+func TestPtolemyIIOverrideRestart(t *testing.T) {
+	db := rawdb.NewMemoryDatabase()
+	defer db.Close()
+	tdb := triedb.NewDatabase(db, triedb.HashDefaults)
+	defer tdb.Close()
+	genesis := &Genesis{Config: jennerTestChainConfig(0), Timestamp: 10}
+	p, a := uint64(20), uint64(30)
+	o := &ChainOverrides{OverridePtolemyII: &p, OverrideAmsterdam: &a}
+	_, hash, compat, err := SetupGenesisBlockWithOverride(db, tdb, genesis, o, nil)
+	if err != nil || compat != nil {
+		t.Fatalf("init: %v %v", err, compat)
+	}
+	if genesis.Config.PtolemyIITime != nil || hash != genesis.ToBlock().Hash() {
+		t.Fatal("future override modified the input genesis or its hash")
+	}
+	for _, overrides := range []*ChainOverrides{nil, o} {
+		cfg, got, compat, err := SetupGenesisBlockWithOverride(db, tdb, nil, overrides, nil)
+		if err != nil || compat != nil || got != hash {
+			t.Fatalf("restart: hash=%s err=%v compat=%v", got, err, compat)
+		}
+		if cfg.PtolemyIITime == nil || *cfg.PtolemyIITime != p || cfg.AmsterdamTime == nil || *cfg.AmsterdamTime != a {
+			t.Fatal("restart lost the stored fork schedule")
+		}
+	}
+
+	// A future change must be persisted even when restarting without a genesis file.
+	next := p + 1
+	_, _, compat, err = SetupGenesisBlockWithOverride(db, tdb, nil, &ChainOverrides{OverridePtolemyII: &next}, nil)
+	if err != nil || compat != nil {
+		t.Fatalf("reschedule: %v %v", err, compat)
+	}
+	cfg, _, err := LoadChainConfig(db, nil)
+	if err != nil || cfg.PtolemyIITime == nil || *cfg.PtolemyIITime != next {
+		t.Fatalf("failed to load rescheduled fork: %v", err)
+	}
+
+	// Advance the stored header past both proposed times. The original
+	// activation must remain available for conflict detection.
+	head := &types.Header{Number: big.NewInt(1), ParentHash: hash, Time: next, Difficulty: big.NewInt(1)}
+	rawdb.WriteHeader(db, head)
+	rawdb.WriteHeadHeaderHash(db, head.Hash())
+	_, _, compat, err = SetupGenesisBlockWithOverride(db, tdb, nil, o, nil)
+	if err != nil || compat == nil || compat.RewindToTime != p-1 {
+		t.Fatalf("conflicting restart: err=%v compat=%v", err, compat)
+	}
+	for _, invalid := range []uint64{0, a, a + 1} {
+		if _, _, _, err := SetupGenesisBlockWithOverride(db, tdb, nil, &ChainOverrides{OverridePtolemyII: &invalid}, nil); err == nil {
+			t.Errorf("accepted incompatible override at %d", invalid)
+		}
+	}
+	if stored := rawdb.ReadChainConfig(db, hash); stored.PtolemyIITime == nil || *stored.PtolemyIITime != next {
+		t.Fatal("conflicting restart rewrote the stored config")
+	}
+}
+
+func TestPtolemyIIOverridePreset(t *testing.T) {
+	db := rawdb.NewMemoryDatabase()
+	defer db.Close()
+	tdb := triedb.NewDatabase(db, triedb.HashDefaults)
+	defer tdb.Close()
+	p := *params.BSCChainConfig.JennerTime + 1
+	for range 2 {
+		cfg, hash, compat, err := SetupGenesisBlockWithOverride(db, tdb, nil, &ChainOverrides{OverridePtolemyII: &p}, nil)
+		if err != nil || compat != nil || hash != params.BSCGenesisHash || cfg.PtolemyIITime == nil || *cfg.PtolemyIITime != p {
+			t.Fatalf("preset override: hash=%s err=%v compat=%v", hash, err, compat)
+		}
+		if params.BSCChainConfig.PtolemyIITime != nil {
+			t.Fatal("override modified the BSC preset")
+		}
+	}
+}
+
+func TestPtolemyIIExpiryGenesis(t *testing.T) {
+	addr := params.FrameTxExpiryVerifier
+	for _, tc := range []struct {
+		name       string
+		activation uint64
+		balance    int64
+	}{
+		{"from zero", 0, 0},
+		{"at genesis time", 20, 42},
+		{"future", 21, 42},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := &Genesis{Config: jennerTestChainConfig(0), Timestamp: 20}
+			g.Config.PtolemyIITime = &tc.activation
+			if tc.balance > 0 {
+				g.Alloc = types.GenesisAlloc{addr: {Balance: big.NewInt(tc.balance)}}
+			}
+			db := rawdb.NewMemoryDatabase()
+			defer db.Close()
+			tdb := triedb.NewDatabase(db, triedb.HashDefaults)
+			defer tdb.Close()
+			want := g.ToBlock()
+			block, err := g.Commit(db, tdb, nil)
+			require.NoError(t, err)
+			require.Equal(t, want.Hash(), block.Hash())
+			require.Empty(t, g.Alloc[addr].Code)
+			require.Zero(t, g.Alloc[addr].Nonce)
+			stored, err := ReadGenesis(db)
+			require.NoError(t, err)
+			require.Equal(t, want.Hash(), stored.ToBlock().Hash())
+			statedb, err := state.New(block.Root(), state.NewDatabase(tdb, nil))
+			require.NoError(t, err)
+			var code []byte
+			var nonce uint64
+			if tc.activation <= g.Timestamp {
+				code = params.FrameTxExpiryVerifierCode
+				nonce = 1
+			}
+			account := stored.Alloc[addr]
+			require.Equal(t, code, account.Code)
+			require.Equal(t, nonce, account.Nonce)
+			require.Equal(t, tc.balance, account.Balance.Int64())
+			require.Equal(t, code, statedb.GetCode(addr))
+			require.Equal(t, nonce, statedb.GetNonce(addr))
+			require.Equal(t, tc.balance, statedb.GetBalance(addr).ToBig().Int64())
+			_, hash, compat, err := SetupGenesisBlock(db, tdb, g)
+			require.NoError(t, err)
+			require.Nil(t, compat)
+			require.Equal(t, want.Hash(), hash)
+		})
 	}
 }

@@ -616,9 +616,11 @@ type BlobPool struct {
 	signer types.Signer // Transaction signer to use for sender recovery
 	chain  BlockChain   // Chain object to access the state through
 
-	head   atomic.Pointer[types.Header] // Current head of the chain
-	state  *state.StateDB               // Current state at the head of the chain
-	gasTip atomic.Pointer[uint256.Int]  // Currently accepted minimum gas tip
+	head             atomic.Pointer[types.Header] // Current head of the chain
+	state            *state.StateDB               // Current state at the head of the chain
+	checkEOA         bool                         // PtolemyII sender eligibility check
+	stateUnavailable bool                         // Missing PtolemyII head state
+	gasTip           atomic.Pointer[uint256.Int]  // Currently accepted minimum gas tip
 
 	lookup *lookup                          // Lookup table mapping blobs to txs and txs to billy entries
 	index  map[common.Address][]*blobTxMeta // Blob transactions grouped by accounts, sorted by nonce
@@ -700,12 +702,14 @@ func (p *BlobPool) Init(gasTip uint64, head *types.Header, reserver txpool.Reser
 	// Initialize the state with head block, or fallback to empty one in
 	// case the head state is not available (might occur when node is not
 	// fully synced).
-	state, err := txpool.HeadState(p.chain.Config(), p.chain.StateAt, head)
+	state, fallback, err := txpool.HeadStateWithFallback(p.chain.Config(), p.chain.StateAt, head)
 	if err != nil {
 		return err
 	}
 	p.head.Store(head)
 	p.state = state
+	p.checkEOA = p.chain.Config().IsPtolemyII(head.Number, head.Time)
+	p.stateUnavailable = p.checkEOA && fallback
 
 	// Create new slotter for pre-Osaka blob configuration.
 	slotter := newSlotterEIP7594(params.BlobTxMaxBlobs)
@@ -995,7 +999,7 @@ func (p *BlobPool) recheck(addr common.Address, inclusions map[common.Hash]uint6
 		gapped = txs[0].nonce > next
 		filled = txs[len(txs)-1].nonce < next
 	)
-	if gapped || filled {
+	if gapped || filled || (p.checkEOA && !txpool.IsEOA(p.state, addr)) {
 		var (
 			ids    []uint64
 			nonces []uint64
@@ -1008,7 +1012,7 @@ func (p *BlobPool) recheck(addr common.Address, inclusions map[common.Hash]uint6
 			p.lookup.untrack(txs[i])
 
 			// Included transactions blobs need to be moved to the limbo
-			if filled && inclusions != nil {
+			if txs[i].nonce < next && inclusions != nil {
 				p.offload(addr, txs[i].nonce, txs[i].id, inclusions)
 			}
 		}
@@ -1024,7 +1028,7 @@ func (p *BlobPool) recheck(addr common.Address, inclusions map[common.Hash]uint6
 			log.Warn("Dropping dangling blob transactions", "from", addr, "missing", next, "drop", nonces, "ids", ids)
 			dropDanglingMeter.Mark(int64(len(ids)))
 		} else {
-			log.Trace("Dropping filled blob transactions", "from", addr, "filled", nonces, "ids", ids)
+			log.Trace("Dropping filled or disabled blob transactions", "from", addr, "filled", nonces, "ids", ids)
 			dropFilledMeter.Mark(int64(len(ids)))
 		}
 		for _, id := range ids {
@@ -1269,19 +1273,28 @@ func (p *BlobPool) Reset(oldHead, newHead *types.Header) {
 	p.evictGapped()
 
 	statedb, err := p.chain.StateAt(newHead.Root, newHead.Number, newHead.Time)
-	if err != nil {
+	checkEOA := p.chain.Config().IsPtolemyII(newHead.Number, newHead.Time)
+	if err != nil || statedb == nil {
+		p.stateUnavailable = checkEOA
 		log.Error("Failed to reset blobpool state", "err", err)
 		return
 	}
 	p.head.Store(newHead)
 	p.state = statedb
+	p.checkEOA = checkEOA
+	p.stateUnavailable = false
 
 	// Run the reorg between the old and new head and figure out which accounts
 	// need to be rechecked and which transactions need to be readded
-	if reinject, inclusions := p.reorg(oldHead, newHead); reinject != nil {
+	reinject, inclusions := p.reorg(oldHead, newHead)
+	if reinject != nil {
 		var adds []*types.Transaction
 		for addr, txs := range reinject {
-			// Blindly push all the lost transactions back into the pool
+			// Don't resurrect or announce transactions from a disabled sender.
+			if p.checkEOA && len(txs) > 0 && !txpool.IsEOA(p.state, addr) {
+				p.recheck(addr, inclusions)
+				continue
+			}
 			for _, tx := range txs {
 				if err := p.reinject(addr, tx.Hash()); err == nil {
 					adds = append(adds, tx.WithoutBlobTxSidecar())
@@ -1293,6 +1306,18 @@ func (p *BlobPool) Reset(oldHead, newHead *types.Header) {
 		}
 		if len(adds) > 0 {
 			p.insertFeed.Send(core.NewTxsEvent{Txs: adds})
+		}
+	}
+	// A sender can disable its key through another account's transaction.
+	// Without a block access list we must also check senders not in the block.
+	if p.checkEOA {
+		if inclusions == nil {
+			inclusions = make(map[common.Hash]uint64) // recheck must also update the heap
+		}
+		for addr := range p.index {
+			if _, checked := reinject[addr]; !checked && !txpool.IsEOA(p.state, addr) {
+				p.recheck(addr, inclusions)
+			}
 		}
 	}
 	// Flush out any blobs from limbo that are older than the latest finality
@@ -1708,8 +1733,12 @@ func (p *BlobPool) checkDelegationLimit(tx *types.Transaction) error {
 // only runs the stateful checks with lock protection.
 func (p *BlobPool) validateTx(tx *types.Transaction) error {
 	// Ensure the transaction adheres to the stateful pool filters (nonce, balance)
+	if p.stateUnavailable {
+		return txpool.ErrStateUnavailable
+	}
 	stateOpts := &txpool.ValidationOptionsWithState{
-		State: p.state,
+		State:    p.state,
+		CheckEOA: p.checkEOA,
 
 		FirstNonceGap: func(addr common.Address) uint64 {
 			// Nonce gaps are permitted in the blob pool, but only as part of the
@@ -2321,6 +2350,15 @@ func (p *BlobPool) addLocked(ptx *BlobTxForPool, checkGapped bool) (err error) {
 // nonce gap is filled. The caller must hold the pool lock.
 func (p *BlobPool) promoteGapped(from common.Address) {
 	if gtxs, ok := p.gapped[from]; ok && len(gtxs) > 0 {
+		if p.checkEOA && !txpool.IsEOA(p.state, from) {
+			for _, gtx := range gtxs {
+				delete(p.gappedSource, gtx.Tx.Hash())
+			}
+			delete(p.gapped, from)
+			gappedEvictedMeter.Mark(int64(len(gtxs)))
+			gappedGauge.Update(int64(len(p.gappedSource)))
+			return
+		}
 		// We have to add in nonce order, but we want to stable sort to cater for situations
 		// where transactions are replaced, keeping the original receive order for same nonce
 		sort.SliceStable(gtxs, func(i, j int) bool {
@@ -2451,6 +2489,9 @@ func (p *BlobPool) Pending(filter txpool.PendingFilter) (map[common.Address][]*t
 		pendtimeHist.Update(time.Since(execStart).Nanoseconds())
 	}()
 
+	if p.stateUnavailable {
+		return nil, 0
+	}
 	var count int
 	pending := make(map[common.Address][]*txpool.LazyTransaction, len(p.index))
 	for addr, txs := range p.index {

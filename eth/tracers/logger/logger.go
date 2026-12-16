@@ -33,6 +33,7 @@ import (
 	"github.com/ethereum/go-ethereum/core/tracing"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/core/vm"
+	"github.com/ethereum/go-ethereum/eth/tracers/internal"
 	"github.com/ethereum/go-ethereum/params"
 	"github.com/holiman/uint256"
 )
@@ -156,6 +157,7 @@ func (s *StructLog) Write(writer io.Writer) {
 // storage:
 // Legacy has a storage field while non-legacy doesn't.
 type structLogLegacy struct {
+	FrameIndex    *int               `json:"frameIndex,omitempty"`
 	Pc            uint64             `json:"pc"`
 	Op            string             `json:"op"`
 	Gas           uint64             `json:"gas"`
@@ -179,8 +181,9 @@ func formatMemoryWord(chunk []byte) string {
 }
 
 // toLegacyJSON converts the structLog to legacy json-encoded legacy form.
-func (s *StructLog) toLegacyJSON() json.RawMessage {
+func (s *StructLog) toLegacyJSON(frameIndex *int) json.RawMessage {
 	msg := structLogLegacy{
+		FrameIndex:    frameIndex,
 		Pc:            s.Pc,
 		Op:            s.Op.String(),
 		Gas:           s.Gas,
@@ -233,10 +236,13 @@ type StructLogger struct {
 	cfg Config
 	env *tracing.VMContext
 
-	storage map[common.Address]Storage
-	output  []byte
-	err     error
-	usedGas uint64
+	storage     map[common.Address]Storage
+	output      []byte
+	err         error
+	usedGas     uint64
+	frames      *internal.FrameTrace
+	frameIndex  *int
+	frameFailed bool
 
 	writer     io.Writer         // If set, the logger will stream instead of store logs
 	logs       []json.RawMessage // buffer of json-encoded logs
@@ -269,6 +275,8 @@ func NewStructLogger(cfg *Config) *StructLogger {
 func (l *StructLogger) Hooks() *tracing.Hooks {
 	return &tracing.Hooks{
 		OnTxStart:                 l.OnTxStart,
+		OnFrameStart:              l.OnFrameStart,
+		OnTxGasUsage:              l.OnTxGasUsage,
 		OnTxEnd:                   l.OnTxEnd,
 		OnSystemCallStartV2:       l.OnSystemCallStart,
 		OnSystemCallEnd:           l.OnSystemCallEnd,
@@ -343,7 +351,7 @@ func (l *StructLogger) OnOpcode(pc uint64, opcode byte, gas, cost uint64, scope 
 
 	// create a log
 	if l.writer == nil {
-		entry := log.toLegacyJSON()
+		entry := log.toLegacyJSON(l.frameIndex)
 		l.resultSize += len(entry)
 		l.logs = append(l.logs, entry)
 		return
@@ -354,7 +362,7 @@ func (l *StructLogger) OnOpcode(pc uint64, opcode byte, gas, cost uint64, scope 
 
 // OnExit is called a call frame finishes processing.
 func (l *StructLogger) OnExit(depth int, output []byte, gasUsed uint64, err error, reverted bool) {
-	if depth != 0 {
+	if depth != 0 || l.frames != nil {
 		return
 	}
 	if l.skip {
@@ -382,12 +390,20 @@ func (l *StructLogger) GetResult() (json.RawMessage, error) {
 	if failed && !errors.Is(l.err, vm.ErrExecutionReverted) {
 		returnData = []byte{}
 	}
-	return json.Marshal(&ExecutionResult{
+	result := &ExecutionResult{
 		Gas:         l.usedGas,
 		Failed:      failed,
 		ReturnValue: returnData,
 		StructLogs:  l.logs,
-	})
+	}
+	if l.frames != nil {
+		result.Failed = l.frameFailed
+		return json.Marshal(struct {
+			*ExecutionResult
+			*internal.FrameTrace
+		}{result, l.frames})
+	}
+	return json.Marshal(result)
 }
 
 // Stop terminates execution of the tracer at the first opportune moment.
@@ -398,7 +414,22 @@ func (l *StructLogger) Stop(err error) {
 
 func (l *StructLogger) OnTxStart(env *tracing.VMContext, tx *types.Transaction, from common.Address) {
 	l.env = env
+	l.frames = internal.NewFrameTrace(tx, from)
+	l.frameIndex = nil
 }
+
+func (l *StructLogger) OnFrameStart(index int, caller, target common.Address) {
+	l.frameIndex = &index
+	// Prior writes might have been rolled back with their batch.
+	clear(l.storage)
+}
+
+func (l *StructLogger) OnTxGasUsage(usage tracing.TxGasUsage) {
+	if l.frames != nil {
+		l.frames.GasUsage = &usage
+	}
+}
+
 func (l *StructLogger) OnSystemCallStart(env *tracing.VMContext) {
 	l.skip = true
 }
@@ -417,6 +448,10 @@ func (l *StructLogger) OnTxEnd(receipt *types.Receipt, err error) {
 	}
 	if receipt != nil {
 		l.usedGas = receipt.GasUsed
+		if l.frames != nil {
+			l.frames.Finish(receipt)
+			l.frameFailed = receipt.Status == types.ReceiptStatusFailed
+		}
 	}
 }
 

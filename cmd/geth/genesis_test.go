@@ -17,13 +17,18 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
+	"math/big"
 	"os"
 	"path/filepath"
 	"strconv"
 	"testing"
 
+	"github.com/ethereum/go-ethereum/core"
+	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/eth/ethconfig"
+	"github.com/ethereum/go-ethereum/params"
 )
 
 var customGenesisTests = []struct {
@@ -227,5 +232,80 @@ func TestCustomBackend(t *testing.T) {
 		if err := testfunc(t, tt); err != nil {
 			t.Fatalf("test %d-leveldb: %v", i, err)
 		}
+	}
+}
+
+// TestPtolemyIIOverride checks CLI > TOML > genesis and preserves a zero
+// override when exporting the configuration.
+func TestPtolemyIIOverride(t *testing.T) {
+	dir := t.TempDir()
+	ts := *params.BSCChainConfig.JennerTime + 10
+	cfg := *params.BSCChainConfig
+	cfg.PtolemyIITime = &ts
+	genesis := &core.Genesis{Config: &cfg, Alloc: types.GenesisAlloc{}, Difficulty: big.NewInt(1), GasLimit: 30_000_000}
+	blob, err := json.Marshal(genesis)
+	if err != nil {
+		t.Fatal(err)
+	}
+	genesisFile := filepath.Join(dir, "genesis.json")
+	if err := os.WriteFile(genesisFile, blob, 0600); err != nil {
+		t.Fatal(err)
+	}
+	configFile := filepath.Join(dir, "config.toml")
+	config := fmt.Sprintf(`[Eth]
+OverridePtolemyII = %d
+[Node.P2P]
+ListenAddr = ""
+NoDial = true
+NoDiscovery = true
+`, ts+1)
+	if err := os.WriteFile(configFile, []byte(config), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name string
+		args []string
+		want uint64
+	}{
+		{"TOML", nil, ts + 1},
+		{"CLI", []string{"--override.ptolemyii", strconv.FormatUint(ts+2, 10)}, ts + 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			data := t.TempDir()
+			args := []string{"--config", configFile, "--datadir", data, "init"}
+			args = append(args, tc.args...)
+			init := runGeth(t, append(args, genesisFile)...)
+			init.WaitExit()
+			if init.Err != nil {
+				t.Fatal(init.Err, init.StderrText())
+			}
+			dump := runGeth(t, "--datadir", data, "dumpgenesis")
+			dump.ExpectRegexp(fmt.Sprintf(`"ptolemyIITime":%d`, tc.want))
+			dump.WaitExit()
+			if dump.Err != nil {
+				t.Fatal(dump.Err, dump.StderrText())
+			}
+			if tc.name == "CLI" {
+				// A full node restart must use the override in the effective chain config.
+				restart := runGeth(t, "--datadir", data, "--config", configFile, "--maxpeers=0", "--nat=none",
+					"--ipcdisable", "--cache=16", "--syncmode=full", "--override.ptolemyii", strconv.FormatUint(ts+3, 10),
+					"--exec", "admin.nodeInfo.protocols.eth.config.ptolemyIITime", "console")
+				restart.ExpectRegexp(strconv.FormatUint(ts+3, 10))
+				restart.ExpectExit()
+			}
+		})
+	}
+	dumpFile := filepath.Join(dir, "dump.toml")
+	cmd := runGeth(t, "--config", configFile, "--override.ptolemyii=0", "dumpconfig", dumpFile)
+	cmd.WaitExit()
+	if cmd.Err != nil {
+		t.Fatal(cmd.Err, cmd.StderrText())
+	}
+	var roundtrip gethConfig
+	if err := loadConfig(dumpFile, &roundtrip); err != nil {
+		t.Fatal(err)
+	}
+	if got := roundtrip.Eth.OverridePtolemyII; got == nil || *got != 0 {
+		t.Fatalf("dumpconfig lost zero override: %v", got)
 	}
 }

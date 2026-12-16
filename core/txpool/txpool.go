@@ -35,15 +35,26 @@ import (
 // HeadState returns the state of the given head, or an empty state if that is
 // not available, which happens while the node is not fully synced.
 func HeadState(config *params.ChainConfig, stateAt func(common.Hash, *big.Int, uint64) (*state.StateDB, error), head *types.Header) (*state.StateDB, error) {
+	statedb, _, err := HeadStateWithFallback(config, stateAt, head)
+	return statedb, err
+}
+
+// HeadStateWithFallback also reports whether the returned state is a sync
+// placeholder. Its lack of code cannot establish a sender's eligibility.
+func HeadStateWithFallback(config *params.ChainConfig, stateAt func(common.Hash, *big.Int, uint64) (*state.StateDB, error), head *types.Header) (*state.StateDB, bool, error) {
 	statedb, err := stateAt(head.Root, head.Number, head.Time)
-	if err == nil {
-		return statedb, nil
+	if err == nil && statedb != nil {
+		return statedb, false, nil
 	}
 	root := types.EmptyRootHash
 	if config.IsUBT(head.Number, head.Time) {
 		root = types.EmptyBinaryHash
 	}
-	return stateAt(root, head.Number, head.Time)
+	statedb, err = stateAt(root, head.Number, head.Time)
+	if err == nil && statedb == nil {
+		err = ErrStateUnavailable
+	}
+	return statedb, true, err
 }
 
 // TxStatus is the current status of a transaction as seen by the pool.

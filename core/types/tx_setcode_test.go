@@ -17,6 +17,7 @@
 package types
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"strings"
@@ -100,6 +101,40 @@ func TestSetCodeAuthorizationJSONYParity(t *testing.T) {
 			out, _ := json.Marshal(auth)
 			if !strings.Contains(string(out), `"yParity":"`+tt.yParity+`"`) {
 				t.Errorf("yParity %s: round trip produced %s", tt.yParity, out)
+			}
+		}
+	}
+}
+
+func TestParseDelegationForFork(t *testing.T) {
+	target := common.HexToAddress("0x1234")
+	legacy := AddressToDelegation(target)
+	migrated := AddressToEIP7851Delegation(target)
+	if !bytes.Equal(migrated, append([]byte{0xef, 0x01, 0x01}, target[:]...)) {
+		t.Fatalf("invalid EIP-7851 indicator: %x", migrated)
+	}
+	for _, tc := range []struct {
+		code          []byte
+		before, after bool
+	}{
+		{legacy, true, true},
+		{migrated, false, true},
+		{migrated[:22], false, false},
+		{append(migrated, 0), false, false},
+		{append([]byte{0xef, 0x01, 0x02}, target[:]...), false, false},
+		{nil, false, false},
+	} {
+		if got := IsEIP7702Delegation(tc.code); got != tc.before {
+			t.Errorf("7702 predicate for %x: got %t", tc.code, got)
+		}
+		for _, active := range []bool{false, true} {
+			want := tc.before
+			if active {
+				want = tc.after
+			}
+			got, ok := ParseDelegationForFork(tc.code, active)
+			if ok != want || (ok && got != target) {
+				t.Errorf("code %x with PtolemyII=%t: got (%s, %t), want valid=%t", tc.code, active, got, ok, want)
 			}
 		}
 	}

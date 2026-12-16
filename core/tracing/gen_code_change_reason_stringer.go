@@ -16,11 +16,12 @@ func _() {
 	_ = x[CodeChangeSelfDestruct-5]
 	_ = x[CodeChangeRevert-6]
 	_ = x[CodeChangeSystemContractUpgrade-7]
+	_ = x[CodeChangeSetSelfDelegate-8]
 }
 
-const _CodeChangeReason_name = "UnspecifiedContractCreationGenesisAuthorizationAuthorizationClearSelfDestructRevertSystemContractUpgrade"
+const _CodeChangeReason_name = "UnspecifiedContractCreationGenesisAuthorizationAuthorizationClearSelfDestructRevertSystemContractUpgradeSetSelfDelegate"
 
-var _CodeChangeReason_index = [...]uint8{0, 11, 27, 34, 47, 65, 77, 83, 104}
+var _CodeChangeReason_index = [...]uint8{0, 11, 27, 34, 47, 65, 77, 83, 104, 119}
 
 func (i CodeChangeReason) String() string {
 	idx := int(i) - 0

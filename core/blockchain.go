@@ -168,6 +168,7 @@ var (
 const (
 	bodyCacheLimit      = 256
 	blockCacheLimit     = 256
+	localChangesLimit   = 32 // bounded state summaries, up to 416 KiB per block
 	receiptsCacheLimit  = 256
 	sidecarsCacheLimit  = 256
 	txLookupCacheLimit  = 1024
@@ -433,6 +434,7 @@ type BlockChain struct {
 	receiptsCache   *lru.Cache[common.Hash, []*types.Receipt] // Receipts cache with all fields derived
 	blockCache      *lru.Cache[common.Hash, *types.Block]
 	blockStatsCache *lru.Cache[common.Hash, *BlockStats]
+	localChanges    *lru.Cache[changeKey, *state.LocalChanges]
 
 	txLookupLock  sync.RWMutex
 	txLookupCache *lru.Cache[common.Hash, txLookup]
@@ -526,6 +528,7 @@ func NewBlockChain(db ethdb.Database, genesis *Genesis, engine consensus.Engine,
 		sidecarsCache:      lru.NewCache[common.Hash, types.BlobSidecars](sidecarsCacheLimit),
 		blockCache:         lru.NewCache[common.Hash, *types.Block](blockCacheLimit),
 		blockStatsCache:    lru.NewCache[common.Hash, *BlockStats](blockCacheLimit),
+		localChanges:       lru.NewCache[changeKey, *state.LocalChanges](localChangesLimit),
 		txLookupCache:      lru.NewCache[common.Hash, txLookup](txLookupCacheLimit),
 		futureBlocks:       lru.NewCache[common.Hash, *types.Block](maxFutureBlocks),
 		engine:             engine,
@@ -732,7 +735,11 @@ func (bc *BlockChain) cacheReceipts(hash common.Hash, receipts types.Receipts, b
 		blockBaseFee = big.NewInt(0)
 	}
 	for i, receipt := range receipts {
-		receipt.EffectiveGasPrice = big.NewInt(0).Add(blockBaseFee, txs[i].EffectiveGasTipValue(blockBaseFee))
+		// Frame execution already priced the receipt under this block's rules.
+		// The context-free gas cap uses Amsterdam pricing even before the fork.
+		if txs[i].Type() != types.FrameTxType {
+			receipt.EffectiveGasPrice = big.NewInt(0).Add(blockBaseFee, txs[i].EffectiveGasTipValue(blockBaseFee))
+		}
 		if receipt.Logs == nil {
 			receipt.Logs = []*types.Log{}
 		}
@@ -1424,6 +1431,7 @@ func (bc *BlockChain) setHeadBeyondRoot(head uint64, time uint64, root common.Ha
 	bc.sidecarsCache.Purge()
 	bc.blockCache.Purge()
 	bc.blockStatsCache.Purge()
+	bc.localChanges.Purge()
 	bc.txLookupCache.Purge()
 	bc.futureBlocks.Purge()
 
@@ -2037,11 +2045,42 @@ func (bc *BlockChain) writeKnownBlock(block *types.Block) error {
 	return nil
 }
 
+// changeKey identifies a single edge of the chain, including side branches.
+type changeKey struct {
+	hash, parent common.Hash
+}
+
+// LocalStateChanges returns a committed, immutable pool hint for exactly this
+// block and parent. Missing data requires full revalidation.
+func (bc *BlockChain) LocalStateChanges(hash, parentHash common.Hash) *state.LocalChanges {
+	changes, ok := bc.localChanges.Peek(changeKey{hash, parentHash})
+	if !ok {
+		return nil
+	}
+	snapshot := *changes
+	return &snapshot
+}
+
 // writeBlockWithState writes block, metadata and corresponding state data to the
 // database.
-func (bc *BlockChain) writeBlockWithState(block *types.Block, receipts []*types.Receipt, statedb *state.StateDB) error {
+func (bc *BlockChain) writeBlockWithState(block *types.Block, receipts []*types.Receipt, statedb *state.StateDB) (err error) {
 	if !bc.HasHeader(block.ParentHash(), block.NumberU64()-1) {
 		return consensus.ErrUnknownAncestor
+	}
+	// Publish only after the block batch and the state commit (including
+	// archive flushes) have both completed, before any head event is sent.
+	var changes *state.LocalChanges
+	var root common.Hash
+	collect := bc.chainConfig.IsPtolemyII(block.Number(), block.Time()) && !statedb.NoTries()
+	if collect {
+		defer func() {
+			if err == nil && changes != nil && root == block.Root() {
+				parent := bc.GetHeader(block.ParentHash(), block.NumberU64()-1)
+				if parent != nil && parent.Root == changes.OriginRoot() {
+					bc.localChanges.Add(changeKey{block.Hash(), block.ParentHash()}, changes)
+				}
+			}
+		}()
 	}
 	var wg sync.WaitGroup
 	defer wg.Wait()
@@ -2091,8 +2130,6 @@ func (bc *BlockChain) writeBlockWithState(block *types.Block, receipts []*types.
 	defer func() { <-blockWrite }()
 
 	var (
-		err          error
-		root         common.Hash
 		hasStateHook = bc.logger != nil && bc.logger.OnStateUpdate != nil
 		rules        = bc.chainConfig.Rules(block.Number(), block.Difficulty().Sign() == 0, block.Time())
 	)
@@ -2101,12 +2138,20 @@ func (bc *BlockChain) writeBlockWithState(block *types.Block, receipts []*types.
 		if err != nil {
 			return err
 		}
+		if collect {
+			changes = update.LocalChanges()
+		}
 		trUpdate, err := update.ToTracingUpdate()
 		if err != nil {
 			return err
 		}
 		bc.logger.OnStateUpdate(trUpdate)
 		root = r
+	} else if collect {
+		root, changes, err = statedb.CommitWithChanges(rules, block.NumberU64())
+		if err != nil {
+			return err
+		}
 	} else {
 		root, err = statedb.Commit(rules, block.NumberU64())
 		if err != nil {

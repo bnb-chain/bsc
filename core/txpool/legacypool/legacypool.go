@@ -235,10 +235,12 @@ type LegacyPool struct {
 	signer      types.Signer
 	mu          sync.RWMutex
 
-	currentHead   atomic.Pointer[types.Header] // Current head of the blockchain
-	currentState  *state.StateDB               // Current state in the blockchain head
-	pendingNonces *noncer                      // Pending state tracking virtual nonces
-	reserver      txpool.Reserver              // Address reserver to ensure exclusivity across subpools
+	currentHead      atomic.Pointer[types.Header] // Current head of the blockchain
+	currentState     *state.StateDB               // Current state in the blockchain head
+	checkEOA         bool                         // PtolemyII sender eligibility check
+	stateUnavailable bool                         // Missing PtolemyII head state
+	pendingNonces    *noncer                      // Pending state tracking virtual nonces
+	reserver         txpool.Reserver              // Address reserver to ensure exclusivity across subpools
 
 	pending map[common.Address]*list // All currently processable transactions
 	queue   *queue
@@ -317,12 +319,14 @@ func (pool *LegacyPool) Init(gasTip uint64, head *types.Header, reserver txpool.
 	// Initialize the state with head block, or fallback to empty one in
 	// case the head state is not available (might occur when node is not
 	// fully synced).
-	statedb, err := txpool.HeadState(pool.chainconfig, pool.chain.StateAt, head)
+	statedb, fallback, err := txpool.HeadStateWithFallback(pool.chainconfig, pool.chain.StateAt, head)
 	if err != nil {
 		return err
 	}
 	pool.currentHead.Store(head)
 	pool.currentState = statedb
+	pool.checkEOA = pool.chainconfig.IsPtolemyII(head.Number, head.Time)
+	pool.stateUnavailable = pool.checkEOA && fallback
 	pool.pendingNonces = newNoncer(statedb)
 
 	pool.wg.Add(1)
@@ -500,6 +504,9 @@ func (pool *LegacyPool) Pending(filter txpool.PendingFilter) (map[common.Address
 	pool.mu.RLock()
 	defer pool.mu.RUnlock()
 
+	if pool.stateUnavailable {
+		return nil, 0
+	}
 	var count int
 	pending := make(map[common.Address][]*txpool.LazyTransaction, len(pool.pending))
 	for addr, list := range pool.pending {
@@ -586,8 +593,12 @@ func (pool *LegacyPool) validateTx(tx *types.Transaction) ([]common.Address, err
 		}
 	}
 
+	if pool.stateUnavailable {
+		return nil, txpool.ErrStateUnavailable
+	}
 	opts := &txpool.ValidationOptionsWithState{
-		State: pool.currentState,
+		State:    pool.currentState,
+		CheckEOA: pool.checkEOA,
 
 		FirstNonceGap:    nil, // Pool allows arbitrary arrival order, don't invalidate nonce gaps
 		UsedAndLeftSlots: nil, // Pool has own mechanism to limit the number of transactions
@@ -1258,11 +1269,15 @@ func (pool *LegacyPool) runReorg(done chan struct{}, reset *txpoolResetRequest, 
 		}
 		// Reset from the old head to the new, rescheduling any reorged transactions
 		pool.reset(reset.oldHead, reset.newHead)
+		if pool.stateUnavailable {
+			pool.mu.Unlock()
+			return
+		}
 
 		// Nonces were reset, discard any events that became stale
 		for addr := range events {
 			events[addr].Forward(pool.pendingNonces.get(addr))
-			if events[addr].Len() == 0 {
+			if events[addr].Len() == 0 || (pool.checkEOA && !txpool.IsEOA(pool.currentState, addr)) {
 				delete(events, addr)
 			}
 		}
@@ -1321,6 +1336,13 @@ func (pool *LegacyPool) runReorg(done chan struct{}, reset *txpoolResetRequest, 
 // reset retrieves the current state of the blockchain and ensures the content
 // of the transaction pool is valid with regard to the chain state.
 func (pool *LegacyPool) reset(oldHead, newHead *types.Header) {
+	if newHead == nil {
+		newHead = pool.chain.CurrentBlock() // Special case during testing
+	}
+	// Any early return leaves us unable to verify sender code at the new head.
+	checkEOA := pool.chainconfig.IsPtolemyII(newHead.Number, newHead.Time)
+	pool.stateUnavailable = checkEOA
+
 	// If we're reorging an old state, reinject all dropped transactions
 	var reinject types.Transactions
 
@@ -1400,16 +1422,15 @@ func (pool *LegacyPool) reset(oldHead, newHead *types.Header) {
 		}
 	}
 	// Initialize the internal state to the current head
-	if newHead == nil {
-		newHead = pool.chain.CurrentBlock() // Special case during testing
-	}
 	statedb, err := pool.chain.StateAt(newHead.Root, newHead.Number, newHead.Time)
-	if err != nil {
+	if err != nil || statedb == nil {
 		log.Error("Failed to reset txpool state", "err", err)
 		return
 	}
 	pool.currentHead.Store(newHead)
 	pool.currentState = statedb
+	pool.checkEOA = checkEOA
+	pool.stateUnavailable = false
 	pool.pendingNonces = newNoncer(statedb)
 
 	// Inject any transactions discarded due to reorgs
@@ -1423,7 +1444,7 @@ func (pool *LegacyPool) reset(oldHead, newHead *types.Header) {
 // invalidated transactions (low nonce, low balance) are deleted.
 func (pool *LegacyPool) promoteExecutables(accounts []common.Address) []*types.Transaction {
 	gasLimit := pool.currentHead.Load().GasLimit
-	promotable, dropped, removedAddresses := pool.queue.promoteExecutables(accounts, gasLimit, pool.currentState, pool.pendingNonces)
+	promotable, dropped, removedAddresses := pool.queue.promoteExecutables(accounts, gasLimit, pool.currentState, pool.pendingNonces, pool.checkEOA)
 
 	// promote all promotable transactions
 	promoted := make([]*types.Transaction, 0, len(promotable))
@@ -1563,12 +1584,15 @@ func (pool *LegacyPool) demoteUnexecutables() {
 	for addr, list := range pool.pending {
 		nonce := pool.currentState.GetNonce(addr)
 
-		// Drop all transactions that are deemed too old (low nonce)
+		// Drop transactions with low nonces or a disabled sender.
 		olds := list.Forward(nonce)
+		if pool.checkEOA && !txpool.IsEOA(pool.currentState, addr) {
+			olds = append(olds, list.Cap(0)...)
+		}
 		for _, tx := range olds {
 			hash := tx.Hash()
 			pool.all.Remove(hash)
-			log.Trace("Removed old pending transaction", "hash", hash)
+			log.Trace("Removed stale pending transaction", "hash", hash)
 		}
 		// Drop all transactions that are too costly (low balance or out of gas), and queue any invalids back for later
 		drops, invalids := list.Filter(pool.currentState.GetBalance(addr), gasLimit)

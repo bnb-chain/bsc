@@ -54,6 +54,42 @@ type ValidationOptions struct {
 // might choose to instead use something else, e.g. to always fail or avoid heavy cpu usage.
 type ValidationFunction func(tx *types.Transaction, head *types.Header, signer types.Signer, opts *ValidationOptions) error
 
+// ValidateFrameTransaction checks BSC's signed frame payload and returns the
+// active fork's gas quote. The caller handles prefix policy and proof verification.
+// A nil base fee allows retaining a transaction priced below the current head.
+func ValidateFrameTransaction(tx *types.Transaction, head *types.Header, signer types.Signer, opts *ValidationOptions) (types.FrameGasQuote, error) {
+	if tx.Type() != types.FrameTxType || opts.Accept&(1<<types.FrameTxType) == 0 {
+		return types.FrameGasQuote{}, core.ErrTxTypeNotSupported
+	}
+	if tx.Size() > opts.MaxSize {
+		return types.FrameGasQuote{}, ErrOversizedData
+	}
+	rules := opts.Config.Rules(head.Number, head.Difficulty == nil || head.Difficulty.Sign() == 0, head.Time)
+	if !rules.IsPtolemyII {
+		return types.FrameGasQuote{}, core.ErrTxTypeNotSupported
+	}
+	quote, err := tx.FrameGasQuote(rules, nil)
+	if err != nil {
+		return types.FrameGasQuote{}, err
+	}
+	if err := core.CheckFrameTxBlacklist(rules, *tx.FrameSender(), tx.Frames()); err != nil {
+		return types.FrameGasQuote{}, ErrInBlackList
+	}
+	if _, err := types.Sender(signer, tx); err != nil {
+		return types.FrameGasQuote{}, fmt.Errorf("%w: %v", ErrInvalidSender, err)
+	}
+	if tx.Nonce()+1 < tx.Nonce() {
+		return types.FrameGasQuote{}, core.ErrNonceMax
+	}
+	if err := core.NewGasPool(head.GasLimit).CheckFrameGas(rules, &quote); err != nil {
+		return types.FrameGasQuote{}, ErrGasLimit
+	}
+	if opts.MinTip != nil && tx.GasTipCapIntCmp(opts.MinTip) < 0 {
+		return types.FrameGasQuote{}, ErrTxGasPriceTooLow
+	}
+	return quote, nil
+}
+
 // ValidateTransaction is a helper method to check whether a transaction is valid
 // according to the consensus rules, but does not check state-dependent validation
 // (balance, nonce, etc).
@@ -62,6 +98,10 @@ type ValidationFunction func(tx *types.Transaction, head *types.Header, signer t
 // rules without duplicating code and running the risk of missed updates.
 func ValidateTransaction(tx *types.Transaction, head *types.Header, signer types.Signer, opts *ValidationOptions) error {
 	// Ensure transactions not implemented by the calling pool are rejected
+	if tx.Type() == types.FrameTxType {
+		_, err := ValidateFrameTransaction(tx, head, signer, opts)
+		return err
+	}
 	if opts.Accept&(1<<tx.Type()) == 0 {
 		return fmt.Errorf("%w: tx type %v not supported by this pool", core.ErrTxTypeNotSupported, tx.Type())
 	}
@@ -263,10 +303,21 @@ func validateCellsOsaka(sidecar *types.BlobTxCellSidecar) error {
 	return nil
 }
 
+// IsEOA reports whether an account can originate ECDSA transactions. An
+// EIP-7851 delegation disables the key, unlike an EIP-7702 delegation.
+func IsEOA(statedb *state.StateDB, addr common.Address) bool {
+	if statedb == nil {
+		return false
+	}
+	code := statedb.GetCode(addr)
+	return statedb.Error() == nil && (len(code) == 0 || types.IsEIP7702Delegation(code))
+}
+
 // ValidationOptionsWithState define certain differences between stateful transaction
 // validation across the different pools without having to duplicate those checks.
 type ValidationOptionsWithState struct {
-	State *state.StateDB // State database to check nonces and balances against
+	State    *state.StateDB // State database to check nonces, balances and sender code against
+	CheckEOA bool           // Check sender eligibility before buffering nonce gaps (PtolemyII)
 
 	// FirstNonceGap is an optional callback to retrieve the first nonce gap in
 	// the list of pooled transactions of a specific account. If this method is
@@ -300,9 +351,18 @@ func ValidateTransactionWithState(tx *types.Transaction, signer types.Signer, op
 		log.Error("Transaction sender recovery failed", "err", err)
 		return err
 	}
+	if opts.State == nil {
+		return ErrStateUnavailable
+	}
 	next := opts.State.GetNonce(from)
 	if next > tx.Nonce() {
 		return fmt.Errorf("%w: next nonce %v, tx nonce %v", core.ErrNonceTooLow, next, tx.Nonce())
+	}
+	if opts.CheckEOA && !IsEOA(opts.State, from) {
+		if opts.State.Error() != nil {
+			return ErrStateUnavailable
+		}
+		return fmt.Errorf("%w: address %v", core.ErrSenderNoEOA, from)
 	}
 	// Ensure the transaction doesn't produce a nonce gap in pools that do not
 	// support arbitrary orderings

@@ -50,6 +50,7 @@ const (
 	DynamicFeeTxType = 0x02
 	BlobTxType       = 0x03
 	SetCodeTxType    = 0x04
+	FrameTxType      = 0x06
 )
 
 // Transaction is an Ethereum transaction.
@@ -212,6 +213,8 @@ func (tx *Transaction) decodeTyped(b []byte) (TxData, error) {
 		inner = new(BlobTx)
 	case SetCodeTxType:
 		inner = new(SetCodeTx)
+	case FrameTxType:
+		inner = new(FrameTx)
 	default:
 		return nil, ErrTxTypeNotSupported
 	}
@@ -221,6 +224,13 @@ func (tx *Transaction) decodeTyped(b []byte) (TxData, error) {
 
 // setDecoded sets the inner transaction and size after decoding.
 func (tx *Transaction) setDecoded(inner TxData, size uint64) {
+	// Deserializing a second envelope into this receiver must invalidate
+	// the old sender, identifier and encoded size.
+	if tx.inner != nil {
+		tx.from.Store(nil)
+		tx.hash.Store(nil)
+		tx.size.Store(0)
+	}
 	tx.inner = inner
 	tx.time = time.Now()
 	if size > 0 {
@@ -291,7 +301,9 @@ func (tx *Transaction) Data() []byte { return tx.inner.data() }
 // AccessList returns the access list of the transaction.
 func (tx *Transaction) AccessList() AccessList { return tx.inner.accessList() }
 
-// Gas returns the gas limit of the transaction.
+// Gas returns the gas limit of the transaction. For frame transactions it
+// is a context-free estimate. Inclusion and settlement require the quote
+// under the rules of the block being processed.
 func (tx *Transaction) Gas() uint64 { return tx.inner.gas() }
 
 // GasPrice returns the gas price of the transaction.
@@ -310,13 +322,16 @@ func (tx *Transaction) Value() *big.Int { return new(big.Int).Set(tx.inner.value
 func (tx *Transaction) Nonce() uint64 { return tx.inner.nonce() }
 
 // To returns the recipient address of the transaction.
-// For contract-creation transactions, To returns nil.
+// For contract creation and frame transactions, To returns nil.
 func (tx *Transaction) To() *common.Address {
 	return copyAddressPtr(tx.inner.to())
 }
 
 // Cost returns (gas * gasPrice) + (blobGas * blobGasPrice) + value.
 func (tx *Transaction) Cost() *big.Int {
+	if frametx, ok := tx.inner.(*FrameTx); ok {
+		return frametx.Fees.MaxFee.ToBig()
+	}
 	// Avoid allocating copies via tx.GasPrice()/tx.Value(); use inner values directly.
 	total := new(big.Int).SetUint64(tx.inner.gas())
 	total.Mul(total, tx.inner.gasPrice())
@@ -561,6 +576,37 @@ func (tx *Transaction) SetCodeAuthorizations() []SetCodeAuthorization {
 	return setcodetx.AuthList
 }
 
+// Frames returns the frames of a frame transaction, nil otherwise.
+// Callers must treat the returned slice and its contents as read-only.
+func (tx *Transaction) Frames() []Frame {
+	frametx, ok := tx.inner.(*FrameTx)
+	if !ok {
+		return nil
+	}
+	return frametx.Frames
+}
+
+// FrameSender returns the explicit sender of a frame transaction, nil
+// otherwise.
+func (tx *Transaction) FrameSender() *common.Address {
+	frametx, ok := tx.inner.(*FrameTx)
+	if !ok {
+		return nil
+	}
+	sender := frametx.Sender
+	return &sender
+}
+
+// FrameMaxFee returns the max_fee budget of a frame transaction, nil
+// otherwise.
+func (tx *Transaction) FrameMaxFee() *uint256.Int {
+	frametx, ok := tx.inner.(*FrameTx)
+	if !ok {
+		return nil
+	}
+	return new(uint256.Int).Set(frametx.Fees.MaxFee)
+}
+
 // SetCodeAuthorities returns a list of unique authorities from the
 // authorization list.
 func (tx *Transaction) SetCodeAuthorities() []common.Address {
@@ -604,10 +650,16 @@ func (tx *Transaction) Hash() common.Hash {
 	}
 
 	var h common.Hash
-	if tx.Type() == LegacyTxType {
-		h = rlpHash(tx.inner)
-	} else {
-		h = prefixedRlpHash(tx.Type(), tx.inner)
+	switch inner := tx.inner.(type) {
+	case *LegacyTx:
+		h = rlpHash(inner)
+	case *FrameTx:
+		// The identifying hash of a frame transaction binds its canonical
+		// signature hash to the digests of its proofs (EIP-8141); the
+		// transaction trie still stores the typed encoding.
+		h = inner.hash()
+	default:
+		h = prefixedRlpHash(tx.Type(), inner)
 	}
 	tx.hash.Store(&h)
 	return h

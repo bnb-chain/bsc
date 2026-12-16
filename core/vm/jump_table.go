@@ -92,6 +92,13 @@ func validate(jt JumpTable) JumpTable {
 	return jt
 }
 
+// enablePtolemyII overlays the BSC fork on the active instruction set. Only
+// replace entries here: the base operations are shared with pre-fork EVMs.
+func enablePtolemyII(jt *JumpTable) {
+	enable8141(jt)
+	enable7851(jt)
+}
+
 func newBogotaInstructionSet() JumpTable {
 	instructionSet := newAmsterdamInstructionSet()
 	return validate(instructionSet)

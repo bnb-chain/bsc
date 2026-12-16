@@ -98,6 +98,12 @@ func typedSysTx(txType byte, selector []byte) *types.Transaction {
 			To: to, Value: uint256.NewInt(5), Data: selector,
 			AuthList: []types.SetCodeAuthorization{{}},
 		})
+	case types.FrameTxType:
+		return types.NewTx(&types.FrameTx{
+			ChainID: uint256.NewInt(1), Sender: testAddr,
+			Frames: []types.Frame{{Mode: types.ModeSender, Target: &to, Value: uint256.NewInt(5), Data: selector}},
+			Fees:   types.Fees{MaxFee: zero, MaxPriorityFeePerGas: zero},
+		})
 	default:
 		panic("unsupported tx type")
 	}
@@ -117,6 +123,7 @@ func TestBidBlockSystemTxRejectsTypedTx(t *testing.T) {
 		{"dynamic fee", types.DynamicFeeTxType},
 		{"access list", types.AccessListTxType},
 		{"set code", types.SetCodeTxType},
+		{"frame", types.FrameTxType},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			typed := typedSysTx(tc.txType, depositSel[:])

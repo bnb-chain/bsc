@@ -65,3 +65,20 @@ func TestHistoryModeTOML(t *testing.T) {
 		t.Error("custom without a point: expected error")
 	}
 }
+
+func TestFramePoolTOML(t *testing.T) {
+	cfg := Defaults
+	cfg.FramePool.GlobalSlots = 77
+	cfg.FramePool.PriceBump = 12
+	out, err := toml.Marshal(struct{ Eth Config }{cfg})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(out), "[eth.frame_pool]") {
+		t.Fatal("missing frame_pool")
+	}
+	var dst Config
+	if err := toml.Unmarshal([]byte("[frame_pool]\nglobal_slots = 77\nprice_bump = 12\n"), &dst); err != nil || dst.FramePool != cfg.FramePool {
+		t.Fatalf("frame pool config %v, %v", dst.FramePool, err)
+	}
+}

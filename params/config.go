@@ -95,6 +95,7 @@ var (
 		PasteurTime:         newUint64(1787625000), // 2026-08-25 02:30:00 AM UTC
 		JennerTime:          newUint64(1796697000), // 2026-12-08 02:30:00 AM UTC
 		PtolemyTime:         nil,
+		PtolemyIITime:       nil,
 		BPO1Time:            nil, // will be skipped in BSC
 		BPO2Time:            nil, // will be skipped in BSC
 		AmsterdamTime:       nil,
@@ -150,6 +151,7 @@ var (
 		PasteurTime:         newUint64(1784601000), // 2026-07-21 02:30:00 AM UTC
 		JennerTime:          newUint64(1793241000), // 2026-10-29 02:30:00 AM UTC
 		PtolemyTime:         nil,
+		PtolemyIITime:       nil,
 		BPO1Time:            nil, // will be skipped in BSC
 		BPO2Time:            nil, // will be skipped in BSC
 		AmsterdamTime:       nil,
@@ -207,6 +209,7 @@ var (
 		PasteurTime:   nil,
 		JennerTime:    nil,
 		PtolemyTime:   nil,
+		PtolemyIITime: nil,
 		BPO1Time:      nil, // will be skipped in BSC
 		BPO2Time:      nil, // will be skipped in BSC
 		AmsterdamTime: nil,
@@ -564,6 +567,7 @@ type ChainConfig struct {
 	PasteurTime    *uint64 `json:"pasteurTime,omitempty"`    // Pasteur switch time (nil = no fork, 0 = already on pasteur)
 	JennerTime     *uint64 `json:"jennerTime,omitempty"`     // Jenner switch time (nil = no fork, 0 = already on jenner)
 	PtolemyTime    *uint64 `json:"ptolemyTime,omitempty"`    // Ptolemy switch time (nil = no fork, 0 = already activated)
+	PtolemyIITime  *uint64 `json:"ptolemyIITime,omitempty"`  // PtolemyII switch time (nil = no fork, 0 = already activated)
 	BPO1Time       *uint64 `json:"bpo1Time,omitempty"`       // BPO1 switch time (nil = no fork, 0 = already on bpo1)
 	BPO2Time       *uint64 `json:"bpo2Time,omitempty"`       // BPO2 switch time (nil = no fork, 0 = already on bpo2)
 	BPO3Time       *uint64 `json:"bpo3Time,omitempty"`       // BPO3 switch time (nil = no fork, 0 = already on bpo3)
@@ -772,6 +776,11 @@ func (c *ChainConfig) String() string {
 		PtolemyTime = big.NewInt(0).SetUint64(*c.PtolemyTime)
 	}
 
+	var PtolemyIITime *big.Int
+	if c.PtolemyIITime != nil {
+		PtolemyIITime = new(big.Int).SetUint64(*c.PtolemyIITime)
+	}
+
 	var BPO1Time *big.Int
 	if c.BPO1Time != nil {
 		BPO1Time = big.NewInt(0).SetUint64(*c.BPO1Time)
@@ -785,7 +794,7 @@ func (c *ChainConfig) String() string {
 	return fmt.Sprintf("{ChainID: %v, Engine: %v, Homestead: %v DAO: %v DAOSupport: %v EIP150: %v EIP155: %v EIP158: %v Byzantium: %v Constantinople: %v Petersburg: %v Istanbul: %v, Muir Glacier: %v, Ramanujan: %v, Niels: %v, "+
 		"MirrorSync: %v, Bruno: %v, Berlin: %v, YOLO v3: %v, CatalystBlock: %v, London: %v, ArrowGlacier: %v, MergeFork:%v, Euler: %v, Gibbs: %v, Nano: %v, Moran: %v, Planck: %v,Luban: %v, Plato: %v, Hertz: %v, Hertzfix: %v, "+
 		"ShanghaiTime: %v, KeplerTime: %v, FeynmanTime: %v, FeynmanFixTime: %v, CancunTime: %v, HaberTime: %v, HaberFixTime: %v, BohrTime: %v, PascalTime: %v, PragueTime: %v, LorentzTime: %v, MaxwellTime: %v, FermiTime: %v, "+
-		"OsakaTime: %v, MendelTime: %v, PasteurTime: %v, JennerTime: %v, PtolemyTime: %v, BPO1Time: %v, BPO2Time: %v}",
+		"OsakaTime: %v, MendelTime: %v, PasteurTime: %v, JennerTime: %v, PtolemyTime: %v, PtolemyIITime: %v, BPO1Time: %v, BPO2Time: %v}",
 		c.ChainID,
 		engine,
 		c.HomesteadBlock,
@@ -836,6 +845,7 @@ func (c *ChainConfig) String() string {
 		PasteurTime,
 		JennerTime,
 		PtolemyTime,
+		PtolemyIITime,
 		BPO1Time,
 		BPO2Time,
 	)
@@ -1348,6 +1358,21 @@ func (c *ChainConfig) IsOnPtolemy(currentBlockNumber *big.Int, lastBlockTime uin
 	return !c.IsPtolemy(lastBlockNumber, lastBlockTime) && c.IsPtolemy(currentBlockNumber, currentBlockTime)
 }
 
+// IsPtolemyII reports whether the BSC PtolemyII fork is active.
+func (c *ChainConfig) IsPtolemyII(num *big.Int, time uint64) bool {
+	return c.IsInBSC() && c.IsLondon(num) && isTimestampForked(c.PtolemyIITime, time)
+}
+
+// IsOnPtolemyII reports whether the current block crosses the PtolemyII
+// boundary. Genesis has no parent and uses IsPtolemyII directly.
+func (c *ChainConfig) IsOnPtolemyII(currentBlockNumber *big.Int, lastBlockTime, currentBlockTime uint64) bool {
+	if !c.IsPtolemyII(currentBlockNumber, currentBlockTime) || currentBlockNumber.Sign() == 0 {
+		return false
+	}
+	lastBlockNumber := new(big.Int).Sub(currentBlockNumber, common.Big1)
+	return !c.IsPtolemyII(lastBlockNumber, lastBlockTime)
+}
+
 // IsBPO1 returns whether time is either equal to the BPO1 fork time or greater.
 func (c *ChainConfig) IsBPO1(num *big.Int, time uint64) bool {
 	return c.IsLondon(num) && isTimestampForked(c.BPO1Time, time)
@@ -1453,6 +1478,10 @@ func (c *ChainConfig) CheckConfigForkOrder() error {
 	var lastFork fork
 	var forkOrder []fork
 	if c.IsInBSC() {
+		// PtolemyII must be scheduled strictly before Amsterdam.
+		if c.PtolemyIITime != nil && c.AmsterdamTime != nil && *c.PtolemyIITime >= *c.AmsterdamTime {
+			return fmt.Errorf("unsupported fork ordering: ptolemyIITime (%d) must precede amsterdamTime (%d)", *c.PtolemyIITime, *c.AmsterdamTime)
+		}
 		forkOrder = []fork{
 			{name: "mirrorSyncBlock", block: c.MirrorSyncBlock},
 			{name: "brunoBlock", block: c.BrunoBlock},
@@ -1480,6 +1509,7 @@ func (c *ChainConfig) CheckConfigForkOrder() error {
 			{name: "pasteurTime", timestamp: c.PasteurTime},
 			{name: "jennerTime", timestamp: c.JennerTime, optional: true},
 			{name: "ptolemyTime", timestamp: c.PtolemyTime, optional: true},
+			{name: "ptolemyIITime", timestamp: c.PtolemyIITime, optional: true},
 			{name: "ubtTime", timestamp: c.UBTTime, optional: true},
 			{name: "bpo1", timestamp: c.BPO1Time, optional: true},
 			{name: "bpo2", timestamp: c.BPO2Time, optional: true},
@@ -1492,6 +1522,9 @@ func (c *ChainConfig) CheckConfigForkOrder() error {
 	} else {
 		if c.PtolemyTime != nil {
 			return errors.New("ptolemyTime is only supported on BSC chains")
+		}
+		if c.PtolemyIITime != nil {
+			return errors.New("ptolemyIITime is only supported on BSC chains")
 		}
 		forkOrder = []fork{
 			{name: "homesteadBlock", block: c.HomesteadBlock},
@@ -1751,6 +1784,9 @@ func (c *ChainConfig) checkCompatible(newcfg *ChainConfig, headNumber *big.Int, 
 	if isForkTimestampIncompatible(c.PtolemyTime, newcfg.PtolemyTime, headTimestamp) {
 		return newTimestampCompatError("Ptolemy fork timestamp", c.PtolemyTime, newcfg.PtolemyTime)
 	}
+	if isForkTimestampIncompatible(c.PtolemyIITime, newcfg.PtolemyIITime, headTimestamp) {
+		return newTimestampCompatError("PtolemyII fork timestamp", c.PtolemyIITime, newcfg.PtolemyIITime)
+	}
 	if isForkTimestampIncompatible(c.UBTTime, newcfg.UBTTime, headTimestamp) {
 		return newTimestampCompatError("UBT fork timestamp", c.UBTTime, newcfg.UBTTime)
 	}
@@ -1809,6 +1845,8 @@ func (c *ChainConfig) LatestFork(time uint64) forks.Fork {
 		return forks.BPO2
 	case c.IsBPO1(london, time):
 		return forks.BPO1
+	case c.IsPtolemyII(london, time):
+		return forks.PtolemyII
 	case c.IsPtolemy(london, time):
 		return forks.Ptolemy
 	// Jenner (BEP-706) is the BSC fork right after Pasteur, before the
@@ -1913,6 +1951,8 @@ func (c *ChainConfig) Timestamp(fork forks.Fork) *uint64 {
 		return c.BPO2Time
 	case fork == forks.BPO1:
 		return c.BPO1Time
+	case fork == forks.PtolemyII:
+		return c.PtolemyIITime
 	case fork == forks.Ptolemy:
 		return c.PtolemyTime
 	case fork == forks.Jenner:
@@ -2091,7 +2131,7 @@ type Rules struct {
 	IsBohr, IsPascal, IsPrague, IsLorentz, IsMaxwell        bool
 	IsFermi, IsOsaka, IsMendel                              bool
 	IsPasteur, IsAmsterdam, IsBogota, IsUBT                 bool
-	IsJenner, IsPtolemy                                     bool
+	IsJenner, IsPtolemy, IsPtolemyII                        bool
 	// IsInBSC is true when Parlia is configured (BSC chains). core/vm uses it to
 	// select the BSC precompile set (…ForBSC); non-BSC chains (e.g. the standard
 	// state / execution-spec tests) get the standard upstream set.
@@ -2142,10 +2182,11 @@ func (c *ChainConfig) Rules(num *big.Int, isMerge bool, timestamp uint64) Rules 
 		// IsJenner needs no (isMerge || IsInBSC()) prefix: unlike Amsterdam etc.
 		// (fork names shared with upstream ethereum), Jenner is a BSC-only fork
 		// and IsJenner() itself embeds the IsInBSC() gate.
-		IsJenner:  c.IsJenner(num, timestamp),
-		IsPtolemy: c.IsPtolemy(num, timestamp),
-		IsUBT:     isUBT,
-		IsEIP4762: isUBT,
-		IsInBSC:   c.IsInBSC(),
+		IsJenner:    c.IsJenner(num, timestamp),
+		IsPtolemy:   c.IsPtolemy(num, timestamp),
+		IsPtolemyII: c.IsPtolemyII(num, timestamp),
+		IsUBT:       isUBT,
+		IsEIP4762:   isUBT,
+		IsInBSC:     c.IsInBSC(),
 	}
 }

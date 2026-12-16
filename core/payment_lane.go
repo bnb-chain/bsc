@@ -78,7 +78,7 @@ func systemTxOracle(engine consensus.Engine, header *types.Header) paymentlane.S
 		return paymentlane.NoSystemTxs
 	}
 	return func(tx *types.Transaction) bool {
-		isSystem, err := posa.IsSystemTransaction(tx, header)
+		isSystem, err := isSystemTransaction(posa, tx, header)
 		return err == nil && isSystem
 	}
 }
@@ -127,6 +127,21 @@ func (ls *LaneState) Admits(gp *GasPool, laneType paymentlane.LaneType, txGasLim
 	execution, executionCarry := bits.Add64(min(txGasLimit, params.MaxTxGas), idleExecution, 0)
 	state, stateCarry := bits.Add64(txGasLimit, idleState, 0)
 	return executionCarry == 0 && stateCarry == 0 && gp.CheckGasAmsterdam(execution, state) == nil
+}
+
+// AdmitsFrame checks general-lane capacity without consuming it. The pool
+// already excludes Parlia system gas and any outstanding bid reservations.
+func (ls *LaneState) AdmitsFrame(gp *GasPool, rules params.Rules, quote *types.FrameGasQuote) bool {
+	if !rules.IsAmsterdam {
+		return gp.Available(false) >= quote.MaxGas && ls.Admits(gp, paymentlane.GeneralLane, quote.MaxGas)
+	}
+	var idleExecution, idleState uint64
+	if ls.On() {
+		idleExecution, idleState = ls.Budget.IdleLaneAmsterdam()
+	}
+	execution, ec := bits.Add64(quote.Execution, idleExecution, 0)
+	state, sc := bits.Add64(quote.State, idleState, 0)
+	return ec == 0 && sc == 0 && gp.CheckGasAmsterdam(execution, state) == nil
 }
 
 // VerifyPackedBid checks that the re-executed bid leaves the unused quota in the pool.

@@ -57,84 +57,20 @@ func (r *Receipt) decodeDatabase(txType byte, b []byte) error {
 	return r.decodeInnerList(b, false, false)
 }
 
-func (r *Receipt) decodeInnerList(input []byte, readTxType, readBloom bool) error {
-	input, _, err := rlp.SplitList(input)
-	if err != nil {
-		return fmt.Errorf("inner list: %v", err)
-	}
-
-	// txType
-	if readTxType {
-		var txType uint64
-		txType, input, err = rlp.SplitUint64(input)
-		if err != nil {
-			return fmt.Errorf("invalid txType: %w", err)
-		}
-		if txType > 0x7f {
-			return fmt.Errorf("invalid txType: too large")
-		}
-		r.TxType = byte(txType)
-	}
-
-	// status
-	r.PostStateOrStatus, input, err = rlp.SplitString(input)
-	if err != nil {
-		return fmt.Errorf("invalid postStateOrStatus: %w", err)
-	}
-	if len(r.PostStateOrStatus) > 1 && len(r.PostStateOrStatus) != 32 {
-		return fmt.Errorf("invalid postStateOrStatus length %d", len(r.PostStateOrStatus))
-	}
-
-	// gas
-	r.GasUsed, input, err = rlp.SplitUint64(input)
-	if err != nil {
-		return fmt.Errorf("invalid gasUsed: %w", err)
-	}
-
-	// bloom
-	if readBloom {
-		var bloomBytes []byte
-		bloomBytes, input, err = rlp.SplitString(input)
-		if err != nil {
-			return fmt.Errorf("invalid bloom: %v", err)
-		}
-		if len(bloomBytes) != types.BloomByteLength {
-			return fmt.Errorf("invalid bloom length %d", len(bloomBytes))
-		}
-	}
-
-	// logs
-	_, rest, err := rlp.SplitList(input)
-	if err != nil {
-		return fmt.Errorf("invalid logs: %w", err)
-	}
-	if len(rest) != 0 {
-		return fmt.Errorf("junk at end of receipt")
-	}
-	r.Logs = input
-	return nil
-}
-
-// encodeForStorage produces the the storage encoding, i.e. the result matches
+// encodeForStorage produces the storage encoding, i.e. the result matches
 // the RLP encoding of types.ReceiptForStorage.
 func (r *Receipt) encodeForStorage(w *rlp.EncoderBuffer) {
 	list := w.List()
-	w.WriteBytes(r.PostStateOrStatus)
-	w.WriteUint64(r.GasUsed)
-	w.Write(r.Logs)
+	r.encodeFields(w, nil)
 	w.ListEnd(list)
 }
 
 // encodeForNetwork68 produces the eth/68 network protocol encoding of a receipt.
-// Note this recomputes the bloom filter of the receipt.
+// EIP-8141 uses the typed envelope 0x06 || rlp([gasUsed, payer, frameReceipts]).
 func (r *Receipt) encodeForNetwork68(buf *receiptListBuffers, w *rlp.EncoderBuffer) {
 	writeInner := func(w *rlp.EncoderBuffer) {
 		list := w.List()
-		w.WriteBytes(r.PostStateOrStatus)
-		w.WriteUint64(r.GasUsed)
-		bloom := r.bloom(&buf.bloom)
-		w.WriteBytes(bloom[:])
-		w.Write(r.Logs)
+		r.encodeFields(w, &buf.bloom)
 		w.ListEnd(list)
 	}
 
@@ -156,15 +92,10 @@ func (r *Receipt) encodeForHash68(buf *receiptListBuffers, out *bytes.Buffer) {
 	if r.TxType != 0 {
 		out.WriteByte(r.TxType)
 	}
-	// Encode list = [postStateOrStatus, gasUsed, bloom, logs].
 	w := &buf.enc
 	w.Reset(out)
 	l := w.List()
-	w.WriteBytes(r.PostStateOrStatus)
-	w.WriteUint64(r.GasUsed)
-	bloom := r.bloom(&buf.bloom)
-	w.WriteBytes(bloom[:])
-	w.Write(r.Logs)
+	r.encodeFields(w, &buf.bloom)
 	w.ListEnd(l)
 	w.Flush()
 }
@@ -237,11 +168,17 @@ func blockReceiptsToNetwork68(blockReceipts, blockBody rlp.RawValue) ([]byte, er
 		out bytes.Buffer
 		buf receiptListBuffers
 	)
-	blockReceiptIter, _ := rlp.NewListIterator(blockReceipts)
+	blockReceiptIter, err := rlp.NewListIterator(blockReceipts)
+	if err != nil {
+		return nil, fmt.Errorf("invalid receipt list: %w", err)
+	}
 	w := rlp.NewEncoderBuffer(&out)
 	outer := w.List()
 	for i := 0; blockReceiptIter.Next(); i++ {
-		txType, _ := nextTxType()
+		txType, ok := nextTxType()
+		if !ok {
+			return nil, fmt.Errorf("block has less txs than receipts (%d)", i)
+		}
 		var r Receipt
 		if err := r.decodeDatabase(txType, blockReceiptIter.Value()); err != nil {
 			return nil, fmt.Errorf("invalid database receipt %d: %v", i, err)

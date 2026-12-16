@@ -23,6 +23,7 @@ import (
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/tracing"
+	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/params"
 )
 
@@ -569,6 +570,57 @@ func enable7702(jt *JumpTable) {
 	jt[DELEGATECALL].dynamicGas = gasDelegateCallEIP7702
 }
 
+// checkSelfDelegate examines the authority's stored indicator, not the
+// implementation code that is currently executing on its behalf.
+func checkSelfDelegate(evm *EVM, addr, target common.Address) ([]byte, error) {
+	if evm.readOnly {
+		return nil, ErrWriteProtection
+	}
+	code := evm.StateDB.GetCode(addr)
+	if _, ok := types.ParseDelegationForFork(code, evm.chainRules.IsPtolemyII); !ok {
+		return nil, ErrSelfDelegateNoDelegation
+	}
+	if target == (common.Address{}) {
+		return nil, ErrSelfDelegateZeroTarget
+	}
+	return code, nil
+}
+
+func gasSetSelfDelegate(evm *EVM, contract *Contract, stack *Stack, _ *Memory, _ uint64) (GasCosts, error) {
+	addr := contract.Address()
+	target := common.Address(stack.peek().Bytes20())
+	code, err := checkSelfDelegate(evm, addr, target)
+	if err != nil {
+		// The execution function reports the specific exceptional halt.
+		return GasCosts{}, nil
+	}
+	pending := evm.StateDB.GetPendingDelegation(addr)
+	return GasCosts{ExecutionGas: types.SetSelfDelegateWriteGas(evm.chainRules, code, pending, target)}, nil
+}
+
+// opSetSelfDelegate successfully ends this call with empty return data. The
+// pending delegation only becomes visible after the top-level frame succeeds.
+func opSetSelfDelegate(_ *uint64, evm *EVM, scope *ScopeContext) ([]byte, error) {
+	addr := scope.Contract.Address()
+	target := common.Address(scope.Stack.peek().Bytes20())
+	if _, err := checkSelfDelegate(evm, addr, target); err != nil {
+		return nil, err
+	}
+	scope.Stack.pop()
+	evm.StateDB.SetPendingDelegation(addr, target)
+	return nil, errStopToken
+}
+
+func enable7851(jt *JumpTable) {
+	jt[SETSELFDELEGATE] = &operation{
+		execute:     opSetSelfDelegate,
+		constantGas: params.WarmStorageReadCostEIP2929,
+		dynamicGas:  gasSetSelfDelegate,
+		minStack:    minStack(1, 0),
+		maxStack:    maxStack(1, 0),
+	}
+}
+
 // opSlotNum enables the SLOTNUM opcode
 func opSlotNum(pc *uint64, evm *EVM, scope *ScopeContext) ([]byte, error) {
 	scope.Stack.get().SetUint64(evm.Context.SlotNum)
@@ -611,4 +663,48 @@ func enable8037And8038(jt *JumpTable) {
 
 	// SELFDESTRUCT
 	jt[SELFDESTRUCT].dynamicGas = gasSelfdestruct8037And8038
+}
+
+// enable8141 enables the EIP-8141 frame transaction instructions.
+func enable8141(jt *JumpTable) {
+	jt[APPROVE] = &operation{
+		execute:     opApprove,
+		constantGas: 0,
+		dynamicGas:  gasReturn,
+		minStack:    minStack(3, 0),
+		maxStack:    maxStack(3, 0),
+		memorySize:  memoryApprove,
+	}
+	jt[TXPARAM] = &operation{
+		execute:     opTxParam,
+		constantGas: GasQuickStep,
+		minStack:    minStack(1, 1),
+		maxStack:    maxStack(1, 1),
+	}
+	jt[FRAMEDATALOAD] = &operation{
+		execute:     opFrameDataLoad,
+		constantGas: GasFastestStep,
+		minStack:    minStack(2, 1),
+		maxStack:    maxStack(2, 1),
+	}
+	jt[FRAMEDATACOPY] = &operation{
+		execute:     opFrameDataCopy,
+		constantGas: GasFastestStep,
+		dynamicGas:  gasCallDataCopy,
+		minStack:    minStack(4, 0),
+		maxStack:    maxStack(4, 0),
+		memorySize:  memoryFrameDataCopy,
+	}
+	jt[FRAMEPARAM] = &operation{
+		execute:     opFrameParam,
+		constantGas: GasQuickStep,
+		minStack:    minStack(2, 1),
+		maxStack:    maxStack(2, 1),
+	}
+	jt[HASCLAIM] = &operation{
+		execute:     opHasClaim,
+		constantGas: GasFastestStep,
+		minStack:    minStack(3, 1),
+		maxStack:    maxStack(3, 1),
+	}
 }

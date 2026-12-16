@@ -24,6 +24,7 @@ import (
 	"github.com/ethereum/go-ethereum/core"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/event"
+	"github.com/ethereum/go-ethereum/params"
 	"github.com/holiman/uint256"
 )
 
@@ -39,6 +40,7 @@ type LazyTransaction struct {
 	GasFeeCap *uint256.Int // Maximum fee per gas the transaction may consume
 	GasTipCap *uint256.Int // Maximum miner tip per gas the transaction can pay
 
+	Frame   bool   // Frame reservations are checked separately at inclusion
 	Gas     uint64 // Amount of gas required by the transaction
 	BlobGas uint64 // Amount of blob gas required by the transaction
 }
@@ -73,10 +75,12 @@ type LazyResolver interface {
 // a very specific call site in mind and each one can be evaluated very cheaply
 // by the pool implementations. Only add new ones that satisfy those constraints.
 type PendingFilter struct {
-	MinTip      *uint256.Int // Minimum miner tip required to include a transaction
-	BaseFee     *uint256.Int // Minimum 1559 basefee needed to include a transaction
-	BlobFee     *uint256.Int // Minimum 4844 blobfee needed to include a blob transaction
-	GasLimitCap uint64       // Maximum gas can be used for a single transaction execution (0 means no limit)
+	FrameRules  *params.Rules // Candidate block rules for pricing frame transactions, nil for head
+	FrameTime   uint64        // Candidate timestamp for expiry checks when FrameRules is set
+	MinTip      *uint256.Int  // Minimum miner tip required to include a transaction
+	BaseFee     *uint256.Int  // Minimum 1559 basefee needed to include a transaction
+	BlobFee     *uint256.Int  // Minimum 4844 blobfee needed to include a blob transaction
+	GasLimitCap uint64        // Maximum gas can be used for a single transaction execution (0 means no limit)
 
 	// When BlobTxs true, return only blob transactions (block blob-space filling)
 	// when false, return only non-blob txs (peer-join announces, block space filling)

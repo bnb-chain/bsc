@@ -17,6 +17,7 @@
 package runtime
 
 import (
+	"bytes"
 	"encoding/binary"
 	"fmt"
 	"math/big"
@@ -1018,4 +1019,33 @@ func BenchmarkShortDeepStacks(b *testing.B) {
 		byte(vm.CALL),
 	}...)
 	benchmarkNonModifyingCode(10_000_000, code, "deep-short-stacks-10M", "", b)
+}
+
+// Runtime entry points must commit a successful nested SETSELFDELEGATE at
+// the same boundary as ordinary transactions.
+func TestEIP7851Runtime(t *testing.T) {
+	config := *params.MergedTestChainConfig
+	config.Parlia, config.PtolemyIITime = new(params.ParliaConfig), new(uint64)
+	account, impl, target := common.Address{0xaa}, common.Address{0xbb}, common.Address{0xcc}
+	set := program.New().Push(target).Op(vm.SETSELFDELEGATE).Bytes()
+	callback := program.New().Call(nil, account, 0, 0, 0, 0, 0).Op(vm.STOP).Bytes()
+	for _, entry := range []string{"Call", "Execute", "Create"} {
+		db, _ := state.New(types.EmptyRootHash, state.NewDatabaseForTesting())
+		db.SetCode(account, types.AddressToDelegation(impl), tracing.CodeChangeUnspecified)
+		db.SetCode(impl, set, tracing.CodeChangeUnspecified)
+		cfg := &Config{ChainConfig: &config, State: db, GasLimit: 200000}
+		var err error
+		switch entry {
+		case "Call":
+			_, _, err = Call(account, nil, cfg)
+		case "Execute":
+			_, _, err = Execute(callback, nil, cfg)
+		case "Create":
+			_, _, _, err = Create(callback, cfg)
+		}
+		want := types.AddressToEIP7851Delegation(target)
+		if err != nil || !bytes.Equal(db.GetCode(account), want) || db.GetPendingDelegation(account) != (common.Address{}) {
+			t.Fatalf("%s: err %v, got code %x, want %x", entry, err, db.GetCode(account), want)
+		}
+	}
 }

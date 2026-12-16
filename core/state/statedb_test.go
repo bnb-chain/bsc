@@ -1488,3 +1488,129 @@ func TestStateDBCopyUBT(t *testing.T) {
 		t.Fatalf("copy balance did not update: got %s, want %s", got, want)
 	}
 }
+
+func TestPendingDelegationSnapshots(t *testing.T) {
+	s, err := New(types.EmptyRootHash, NewDatabaseForTesting())
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := common.Address{1}
+	x, y := common.Address{2}, common.Address{3}
+	legacy := types.AddressToDelegation(x)
+	s.SetCode(addr, legacy, tracing.CodeChangeAuthorization)
+	s.Finalise(params.Rules{})
+
+	outer := s.Snapshot()
+	s.SetPendingDelegation(addr, x)
+	inner := s.Snapshot()
+	s.SetPendingDelegation(addr, y)
+	s.SetPendingDelegation(addr, y)
+	if got := s.GetPendingDelegation(addr); got != y || !bytes.Equal(s.GetCode(addr), legacy) {
+		t.Fatalf("pending target %s, code %x", got, s.GetCode(addr))
+	}
+	cpy := s.Copy()
+	cpy.ApplyPendingDelegations()
+	if !bytes.Equal(cpy.GetCode(addr), types.AddressToEIP7851Delegation(y)) || cpy.GetPendingDelegation(addr) != (common.Address{}) {
+		t.Fatal("copy did not apply the most recent pending target")
+	}
+	if s.GetPendingDelegation(addr) != y || !bytes.Equal(s.GetCode(addr), legacy) {
+		t.Fatal("applying pending delegations mutated the original")
+	}
+	s.RevertToSnapshot(inner)
+	if s.GetPendingDelegation(addr) != x {
+		t.Fatal("reverting the child lost the parent target")
+	}
+	// A snapshot taken after staging but before applying must restore both
+	// the old code and the still-pending target, even for the same address.
+	staged := s.Snapshot()
+	s.ApplyPendingDelegations()
+	if !bytes.Equal(s.GetCode(addr), types.AddressToEIP7851Delegation(x)) {
+		t.Fatal("same-target 7702 to 7851 migration was skipped")
+	}
+	s.RevertToSnapshot(staged)
+	if s.GetPendingDelegation(addr) != x || !bytes.Equal(s.GetCode(addr), legacy) {
+		t.Fatal("reverting apply did not restore code and pending target")
+	}
+	s.ApplyPendingDelegations()
+	s.RevertToSnapshot(outer)
+	if s.GetPendingDelegation(addr) != (common.Address{}) || !bytes.Equal(s.GetCode(addr), legacy) {
+		t.Fatal("outer revert left a delegation behind")
+	}
+}
+
+func TestPendingDelegationHooks(t *testing.T) {
+	s, err := New(types.EmptyRootHash, NewDatabaseForTesting())
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, b, c := common.Address{1}, common.Address{2}, common.Address{3}
+	x, y := common.Address{4}, common.Address{5}
+	codeX, codeY := types.AddressToEIP7851Delegation(x), types.AddressToEIP7851Delegation(y)
+	var changes []common.Address
+	hooked := NewHookedState(s, &tracing.Hooks{
+		OnCodeChangeV2: func(addr common.Address, _ common.Hash, _ []byte, _ common.Hash, code []byte, reason tracing.CodeChangeReason) {
+			if reason != tracing.CodeChangeSetSelfDelegate || (addr == a && !bytes.Equal(code, codeX)) || (addr == b && !bytes.Equal(code, codeY)) {
+				t.Errorf("unexpected code change at %s: %x, reason %v", addr, code, reason)
+			}
+			changes = append(changes, addr)
+		},
+	})
+	rules := params.Rules{IsPtolemyII: true, IsAmsterdam: true}
+	s.SetTxContext(common.Hash{1}, 0, 1)
+	s.Prepare(rules, a, b, nil, nil, nil)
+	hooked.SetPendingDelegation(b, x)
+	hooked.SetPendingDelegation(a, x)
+	hooked.SetPendingDelegation(b, y)
+	if len(changes) != 0 || hooked.GetPendingDelegation(b) != y || len(s.journal.mutations) != 0 {
+		t.Fatal("staging must only change pending targets")
+	}
+	hooked.ApplyPendingDelegations()
+	hooked.ApplyPendingDelegations()
+	hooked.SetPendingDelegation(a, x)
+	hooked.ApplyPendingDelegations()
+	if !slices.Equal(changes, []common.Address{a, b}) {
+		t.Fatalf("expected one hook per changed account in address order, got %v", changes)
+	}
+	hooked.SetPendingDelegation(c, y)
+	list := s.Finalise(rules)
+	if list.Accounts[a] == nil || list.Accounts[b] == nil || !bytes.Equal(list.Accounts[a].CodeChange[1], codeX) || !bytes.Equal(list.Accounts[b].CodeChange[1], codeY) {
+		t.Fatal("Amsterdam BAL missing applied delegations")
+	}
+	if list.Accounts[c] != nil || hooked.GetPendingDelegation(c) != (common.Address{}) || s.Exist(c) {
+		t.Fatal("unapplied delegation survived finalisation")
+	}
+}
+
+// A frame starts with empty transient storage, but keeps ordinary access-list
+// entries. A batch snapshot may precede more than one such reset.
+func TestClearTransientStorage(t *testing.T) {
+	db, _ := New(types.EmptyRootHash, NewDatabaseForTesting())
+	hooked := NewHookedState(db, nil)
+	addr, slot := common.Address{1}, common.Hash{2}
+	hooked.AddSlotToAccessList(addr, slot)
+	hooked.SetTransientState(addr, slot, common.Hash{3})
+	batch := hooked.Snapshot()
+	hooked.ClearTransientStorage()
+	if got := db.GetTransientState(addr, slot); got != (common.Hash{}) {
+		t.Fatalf("transient state leaked into next frame: %x", got)
+	}
+	if _, warm := db.SlotInAccessList(addr, slot); !warm {
+		t.Fatal("ordinary frame cleared access list")
+	}
+	hooked.SetTransientState(addr, slot, common.Hash{4})
+	inner := hooked.Snapshot()
+	hooked.ClearTransientStorage()
+	hooked.SetTransientState(addr, slot, common.Hash{5})
+	hooked.RevertToSnapshot(inner)
+	if got := db.GetTransientState(addr, slot); got != (common.Hash{4}) {
+		t.Fatalf("inner snapshot restored %x", got)
+	}
+	// A copy's journal must not alias the map retained by the original.
+	clone := db.Copy()
+	clone.RevertToSnapshot(batch)
+	clone.SetTransientState(addr, slot, common.Hash{6})
+	hooked.RevertToSnapshot(batch)
+	if got := db.GetTransientState(addr, slot); got != (common.Hash{3}) {
+		t.Fatalf("outer snapshot restored %x", got)
+	}
+}

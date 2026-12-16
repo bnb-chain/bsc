@@ -38,10 +38,15 @@ import (
 // ExecutionResult includes all output after executing given evm
 // message no matter the execution itself is successful or not.
 type ExecutionResult struct {
-	UsedGas    uint64 // Total used gas, refunded gas is deducted
-	MaxUsedGas uint64 // Maximum gas consumed during execution, excluding gas refunds.
-	Err        error  // Any error encountered during the execution(listed in core/vm/errors.go)
-	ReturnData []byte // Returned data from evm(function result or data supplied with revert opcode)
+	GasUsage   *tracing.TxGasUsage // Settled block gas dimensions, nil before Amsterdam.
+	UsedGas    uint64              // Total used gas, refunded gas is deducted
+	MaxUsedGas uint64              // Maximum gas consumed during execution, excluding gas refunds.
+	Err        error               // Any error encountered during the execution(listed in core/vm/errors.go)
+	ReturnData []byte              // Returned data from evm(function result or data supplied with revert opcode)
+
+	// Frame transaction outputs (EIP-8141).
+	FramePayer    *common.Address
+	FrameReceipts []types.FrameReceipt
 }
 
 // Unwrap returns the internal evm error which allows us for further
@@ -283,6 +288,16 @@ type Message struct {
 	BlobHashes            []common.Hash
 	SetCodeAuthorizations []types.SetCodeAuthorization
 
+	// EIP-8141 fields. Keep the signed envelope for fork-specific pricing.
+	Frames       []types.Frame
+	FrameSigHash common.Hash
+	FrameMaxFee  *uint256.Int
+	TxHash       common.Hash
+	frameTx      *types.Transaction
+
+	// The parallel processor rechecks the quote in block order.
+	frameReservation types.Limits
+
 	// When skipNonceCheck is true, the message nonce is not checked against the
 	// account nonce in state.
 	skipNonceCheck bool
@@ -300,6 +315,13 @@ type Message struct {
 	// moving the remainder into the EIP-8037 state gas reservoir.
 	skipExecutionGasCap bool
 }
+
+// IsFrameTx distinguishes a frame envelope from a creation, even when the
+// envelope has an invalid empty frame list.
+func (msg *Message) IsFrameTx() bool { return msg.frameTx != nil || msg.Frames != nil }
+
+// IsContractCreation reports whether the message creates a contract.
+func (msg *Message) IsContractCreation() bool { return msg.To == nil && !msg.IsFrameTx() }
 
 // SkipNonceCheck disables the check of the message nonce against the account
 // nonce in state.
@@ -329,8 +351,37 @@ func (msg *Message) SkipExecutionGasCapCheck() *Message {
 	return msg
 }
 
+// FrameTransactionToMessage extracts the signed fields of a frame envelope.
+// GasLimit, GasPrice and GasFeeCap depend on the candidate block's rules and
+// are filled in by preCheckFrame. The context-free tx.Gas() cannot be used.
+func FrameTransactionToMessage(tx *types.Transaction, signer types.Signer, _ *big.Int) (*Message, error) {
+	if tx.Type() != types.FrameTxType {
+		return nil, ErrTxTypeNotSupported
+	}
+	from, err := types.Sender(signer, tx)
+	if err != nil {
+		return nil, err
+	}
+	return &Message{
+		From:         from,
+		Nonce:        tx.Nonce(),
+		Value:        new(uint256.Int),
+		GasPrice:     new(uint256.Int),
+		GasFeeCap:    new(uint256.Int),
+		GasTipCap:    uint256.MustFromBig(tx.GasTipCap()),
+		Frames:       types.CopyFrames(tx.Frames()),
+		FrameSigHash: signer.Hash(tx),
+		FrameMaxFee:  tx.FrameMaxFee(),
+		TxHash:       tx.Hash(),
+		frameTx:      tx,
+	}, nil
+}
+
 // TransactionToMessage converts a transaction into a Message.
 func TransactionToMessage(tx *types.Transaction, s types.Signer, baseFee *big.Int) (*Message, error) {
+	if tx.Type() == types.FrameTxType {
+		return FrameTransactionToMessage(tx, s, baseFee)
+	}
 	from, err := types.Sender(s, tx)
 	if err != nil {
 		return nil, err
@@ -399,7 +450,7 @@ func TransactionToMessage(tx *types.Transaction, s types.Signer, baseFee *big.In
 func ApplyMessage(evm *vm.EVM, msg *Message, gp *GasPool) (*ExecutionResult, error) {
 	// Do not panic if the gas pool is nil. This is allowed when executing
 	// a single message via RPC invocation.
-	if gp == nil {
+	if gp == nil && !msg.IsFrameTx() {
 		gp = NewGasPool(msg.GasLimit)
 	}
 	evm.SetTxContext(NewEVMTxContext(msg))
@@ -429,11 +480,18 @@ func ApplyMessage(evm *vm.EVM, msg *Message, gp *GasPool) (*ExecutionResult, err
 //  5. Run Script section
 //  6. Derive new state root
 type stateTransition struct {
+	prefixOnly   bool
+	prefixEnd    int
+	prefixResult FramePrefixResult
+
 	gp           *GasPool
 	msg          *Message
 	gasRemaining vm.GasBudget
 	state        vm.StateDB
 	evm          *vm.EVM
+
+	frameQuote   types.FrameGasQuote
+	frameMaxCost *uint256.Int // escrow charged only upon payment approval
 }
 
 // newStateTransition initialises and returns a new state transition object.
@@ -545,6 +603,124 @@ func (st *stateTransition) initRuntimeGasBudget(rules params.Rules, intrinsicGas
 	}
 }
 
+// CheckFrameTxBlacklist applies Nano to the sender and all top-level targets,
+// including frames an atomic batch may skip. Delegates and nested calls are
+// not top-level targets. Pool admission uses the same check before proofs.
+func CheckFrameTxBlacklist(rules params.Rules, sender common.Address, frames []types.Frame) error {
+	if !rules.IsNano {
+		return nil
+	}
+	if slices.Contains(types.NanoBlackList, sender) {
+		return ErrFrameTxBlacklisted
+	}
+	for i := range frames {
+		if slices.Contains(types.NanoBlackList, frames[i].ResolvedTarget(sender)) {
+			return ErrFrameTxBlacklisted
+		}
+	}
+	return nil
+}
+
+func (st *stateTransition) checkNonce() error {
+	// Only check transactions that are not fake
+	msg := st.msg
+	if !msg.skipNonceCheck {
+		// Make sure this transaction's nonce is correct.
+		stNonce := st.state.GetNonce(msg.From)
+		if msgNonce := msg.Nonce; stNonce < msgNonce {
+			return fmt.Errorf("%w: address %v, tx: %d state: %d", ErrNonceTooHigh,
+				msg.From.Hex(), msgNonce, stNonce)
+		} else if stNonce > msgNonce {
+			return fmt.Errorf("%w: address %v, tx: %d state: %d", ErrNonceTooLow,
+				msg.From.Hex(), msgNonce, stNonce)
+		} else if stNonce+1 < stNonce {
+			return fmt.Errorf("%w: address %v, nonce: %d", ErrNonceMax,
+				msg.From.Hex(), stNonce)
+		}
+	}
+	return nil
+}
+
+// matchesFrameTx binds the mutable message to the same envelope used for
+// pricing and authorization. This includes the proof bytes omitted by H.
+func (msg *Message) matchesFrameTx(signer types.Signer) bool {
+	tx := msg.frameTx
+	if msg.From != *tx.FrameSender() || msg.Nonce != tx.Nonce() || msg.TxHash != tx.Hash() ||
+		msg.FrameMaxFee == nil || !msg.FrameMaxFee.Eq(tx.FrameMaxFee()) ||
+		msg.GasTipCap == nil || msg.GasTipCap.CmpBig(tx.GasTipCap()) != 0 ||
+		msg.Value == nil || !msg.Value.IsZero() || len(msg.Data) != 0 || len(msg.AccessList) != 0 {
+		return false
+	}
+	return slices.EqualFunc(msg.Frames, tx.Frames(), func(a, b types.Frame) bool {
+		return a.Mode == b.Mode && a.Flags == b.Flags && a.GasLimits == b.GasLimits &&
+			(a.Target == b.Target || a.Target != nil && b.Target != nil && *a.Target == *b.Target) &&
+			a.Value != nil && a.Value.Eq(b.Value) && bytes.Equal(a.Data, b.Data)
+	}) && msg.FrameSigHash == signer.Hash(tx)
+}
+
+// preCheckFrame validates a frame envelope before any proof or execution.
+// The sender may have code and need not fund the transaction. Payment approval
+// charges the payer and increments the sender's nonce later.
+func (st *stateTransition) preCheckFrame(rules params.Rules) error {
+	msg := st.msg
+	tx := msg.frameTx
+	if tx == nil || msg.To != nil || len(msg.BlobHashes) != 0 || len(msg.SetCodeAuthorizations) != 0 {
+		return types.ErrFrameTxInvalidFormat
+	}
+	if err := tx.FrameTxValidateStaticBSC(rules); err != nil {
+		return err
+	}
+	if err := CheckFrameTxBlacklist(rules, *tx.FrameSender(), tx.Frames()); err != nil {
+		return err
+	}
+	if chainID := st.evm.ChainConfig().ChainID; chainID == nil || tx.ChainId().Cmp(chainID) != 0 {
+		return types.ErrInvalidChainId
+	}
+	signer := types.MakeSigner(st.evm.ChainConfig(), st.evm.Context.BlockNumber, st.evm.Context.Time)
+	if !msg.matchesFrameTx(signer) {
+		return fmt.Errorf("%w: message differs from signed frame transaction", ErrFrameTxInvalidExecution)
+	}
+	if err := st.checkNonce(); err != nil {
+		return err
+	}
+	baseFee := st.evm.Context.BaseFee
+	if baseFee != nil && (baseFee.Sign() < 0 || baseFee.BitLen() > 256) {
+		return fmt.Errorf("invalid baseFee: %v", baseFee)
+	}
+	quote, err := tx.FrameGasQuote(rules, uint256.MustFromBig(baseFee))
+	// Pool simulation may retain a transaction below the current base
+	// fee. Its payer must cover the whole signed spending limit.
+	if st.prefixOnly && errors.Is(err, types.ErrGasFeeCapTooLow) {
+		quote, err = tx.FrameGasQuote(rules, nil)
+		if err == nil {
+			quote.GasPrice.Set(uint256.MustFromBig(baseFee))
+		}
+	}
+	if errors.Is(err, types.ErrGasFeeCapTooLow) {
+		return fmt.Errorf("%w: address %v, maxFee: %s, baseFee: %v", ErrFeeCapTooLow, msg.From, msg.FrameMaxFee, baseFee)
+	}
+	if err != nil {
+		return err
+	}
+	if st.gp == nil {
+		st.gp = NewGasPool(quote.MaxGas)
+	}
+	if err := st.gp.CheckFrameGas(rules, &quote); err != nil {
+		return err
+	}
+	st.frameQuote = quote
+	st.frameMaxCost = &st.frameQuote.MaxCost
+	if st.prefixOnly {
+		st.frameMaxCost = msg.FrameMaxFee
+	}
+	msg.GasLimit = quote.MaxGas
+	msg.frameReservation = types.Limits{Execution: quote.Execution, State: quote.State}
+	msg.GasFeeCap = new(uint256.Int).Div(msg.FrameMaxFee, uint256.NewInt(quote.MaxGas))
+	msg.GasPrice = &st.frameQuote.GasPrice
+	st.evm.TxContext.GasPrice = msg.GasPrice
+	return nil
+}
+
 // preCheck performs all pre-execution validation that does not require
 // the EVM to run, then ends by calling buyGas to lock ether for prepay.
 // It returns a consensus error if any of the following fail:
@@ -574,21 +750,9 @@ func (st *stateTransition) initRuntimeGasBudget(rules params.Rules, intrinsicGas
 // The SkipNonceCheck / SkipEOACheck / SkipGasLimitCapCheck / NoBaseFee flags
 // bypass subsets of these checks for simulation paths (eth_call, eth_estimateGas).
 func (st *stateTransition) preCheck(rules params.Rules) error {
-	// Only check transactions that are not fake
 	msg := st.msg
-	if !msg.skipNonceCheck {
-		// Make sure this transaction's nonce is correct.
-		stNonce := st.state.GetNonce(msg.From)
-		if msgNonce := msg.Nonce; stNonce < msgNonce {
-			return fmt.Errorf("%w: address %v, tx: %d state: %d", ErrNonceTooHigh,
-				msg.From.Hex(), msgNonce, stNonce)
-		} else if stNonce > msgNonce {
-			return fmt.Errorf("%w: address %v, tx: %d state: %d", ErrNonceTooLow,
-				msg.From.Hex(), msgNonce, stNonce)
-		} else if stNonce+1 < stNonce {
-			return fmt.Errorf("%w: address %v, nonce: %d", ErrNonceMax,
-				msg.From.Hex(), stNonce)
-		}
+	if err := st.checkNonce(); err != nil {
+		return err
 	}
 	if !msg.skipGasLimitCapCheck {
 		// Verify tx gas limit does not exceed the EIP-8037 total cap, or the EIP-7825 cap before it.
@@ -600,10 +764,9 @@ func (st *stateTransition) preCheck(rules params.Rules) error {
 		}
 	}
 	if !msg.skipEOACheck {
-		// Make sure the sender is an EOA
+		// Only EIP-7702 delegations retain the right to send signed transactions.
 		code := st.state.GetCode(msg.From)
-		_, delegated := types.ParseDelegation(code)
-		if len(code) > 0 && !delegated {
+		if len(code) > 0 && !types.IsEIP7702Delegation(code) {
 			return fmt.Errorf("%w: address %v, len(code): %d", ErrSenderNoEOA, msg.From.Hex(), len(code))
 		}
 	}
@@ -720,9 +883,12 @@ func (st *stateTransition) execute() (*ExecutionResult, error) {
 	var (
 		msg              = st.msg
 		rules            = st.evm.ChainConfig().Rules(st.evm.Context.BlockNumber, st.evm.Context.Random != nil, st.evm.Context.Time)
-		contractCreation = msg.To == nil
+		contractCreation = msg.IsContractCreation()
 		floorDataGas     uint64
 	)
+	if msg.IsFrameTx() {
+		return st.executeFrameTransaction(rules)
+	}
 	if st.evm.ChainConfig().IsNano(st.evm.Context.BlockNumber) {
 		for _, blackListAddr := range types.NanoBlackList {
 			if blackListAddr == msg.From {
@@ -804,9 +970,13 @@ func (st *stateTransition) execute() (*ExecutionResult, error) {
 	} else {
 		ret, vmerr = st.executeCall(rules, value)
 	}
+	// A failed top-level call has already rolled back its pending delegations.
+	if rules.IsPtolemyII && vmerr == nil {
+		st.state.ApplyPendingDelegations()
+	}
 
 	// Settle down the gas usage and refund the ETH back if any remaining
-	gasUsed, peakUsed, err := st.settleGas(rules, floorDataGas)
+	gasUsed, peakUsed, usage, err := st.settleGas(rules, floorDataGas)
 	if err != nil {
 		return nil, err
 	}
@@ -849,6 +1019,7 @@ func (st *stateTransition) execute() (*ExecutionResult, error) {
 	return &ExecutionResult{
 		UsedGas:    gasUsed,
 		MaxUsedGas: peakUsed,
+		GasUsage:   usage,
 		Err:        vmerr,
 		ReturnData: ret,
 	}, nil
@@ -932,7 +1103,7 @@ func (st *stateTransition) executeCall(rules params.Rules, value *uint256.Int) (
 		// the account was deployed during this transaction. To handle correctly,
 		// simply wait until the final state of delegations is determined before
 		// performing the resolution and warming.
-		if addr, ok := types.ParseDelegation(st.state.GetCode(*msg.To)); ok {
+		if addr, ok := types.ParseDelegationForFork(st.state.GetCode(*msg.To), rules.IsPtolemyII); ok && !st.evm.IsProtocolVerifier(*msg.To) {
 			st.state.AddAddressToAccessList(addr)
 		}
 	}
@@ -1023,7 +1194,7 @@ func (st *stateTransition) chargeRuntimeGas(cost vm.GasCosts) bool {
 //   - if the recipient is EIP-161 empty and the transaction carries value,
 //     the durable state growth of the new account;
 //
-//   - if the recipient is an EIP-7702 delegated account, resolving the
+//   - if the recipient is a delegated account, resolving the
 //     delegation loads the target's code: a cold account access, or a warm
 //     access if the target is already warm.
 //
@@ -1041,7 +1212,7 @@ func (st *stateTransition) chargeCallRecipientEIP2780(value *uint256.Int) bool {
 			return false
 		}
 	}
-	if target, delegated := types.ParseDelegation(st.state.GetCode(to)); delegated {
+	if target, delegated := types.ParseDelegationForFork(st.state.GetCode(to), st.evm.GetRules().IsPtolemyII); delegated && !st.evm.IsProtocolVerifier(to) {
 		// Pay the delegation-target access before the target is warmed and
 		// its code resolved (loaded).
 		cost := vm.GasCosts{ExecutionGas: params.ColdAccountAccessAmsterdam}
@@ -1067,9 +1238,9 @@ func (st *stateTransition) chargeCallRecipientEIP2780(value *uint256.Int) bool {
 //     refund and the EIP-7623 calldata floor.
 //   - Charges the block gas pool (2D under Amsterdam, scalar pre-Amsterdam).
 //   - Refunds the leftover gas to the sender as ETH.
-func (st *stateTransition) settleGas(rules params.Rules, floorDataGas uint64) (gasUsed, peakUsed uint64, err error) {
+func (st *stateTransition) settleGas(rules params.Rules, floorDataGas uint64) (gasUsed, peakUsed uint64, usage *tracing.TxGasUsage, err error) {
 	if st.gasRemaining.UsedStateGas < 0 {
-		return 0, 0, fmt.Errorf("negative topmost frame state gas usage, %d", st.gasRemaining.UsedStateGas)
+		return 0, 0, nil, fmt.Errorf("negative topmost frame state gas usage, %d", st.gasRemaining.UsedStateGas)
 	}
 	txStateGas := uint64(st.gasRemaining.UsedStateGas)
 
@@ -1085,7 +1256,7 @@ func (st *stateTransition) settleGas(rules params.Rules, floorDataGas uint64) (g
 	gasUsedBeforeRefund := st.msg.GasLimit - gasLeft
 
 	if gasUsedBeforeRefund < txStateGas {
-		return 0, 0, fmt.Errorf("negative topmost frame execution gas usage, total: %d, state: %d", gasUsedBeforeRefund, txStateGas)
+		return 0, 0, nil, fmt.Errorf("negative topmost frame execution gas usage, total: %d, state: %d", gasUsedBeforeRefund, txStateGas)
 	}
 	txExecutionGas := max(gasUsedBeforeRefund-txStateGas, floorDataGas)
 
@@ -1112,11 +1283,15 @@ func (st *stateTransition) settleGas(rules params.Rules, floorDataGas uint64) (g
 	// Settle down the final gas consumption in the block-level pool
 	if rules.IsAmsterdam {
 		if err = st.gp.ChargeGasAmsterdam(txExecutionGas, txStateGas, gasUsed); err != nil {
-			return 0, 0, err
+			return 0, 0, nil, err
+		}
+		usage = &tracing.TxGasUsage{
+			Block:  tracing.Gas{Execution: txExecutionGas, State: txStateGas},
+			Refund: refund,
 		}
 	} else {
 		if err = st.gp.ChargeGasLegacy(gasLeft, gasUsed); err != nil {
-			return 0, 0, err
+			return 0, 0, nil, err
 		}
 	}
 
@@ -1129,7 +1304,7 @@ func (st *stateTransition) settleGas(rules params.Rules, floorDataGas uint64) (g
 			st.evm.Config.Tracer.EmitGasChange(tracing.Gas{Execution: gasLeft}, tracing.Gas{}, tracing.GasChangeTxLeftOverReturned)
 		}
 	}
-	return gasUsed, peakUsed, nil
+	return gasUsed, peakUsed, usage, nil
 }
 
 // validateAuthorization validates an EIP-7702 authorization against the state.
@@ -1151,13 +1326,13 @@ func (st *stateTransition) validateAuthorization(auth *types.SetCodeAuthorizatio
 		return authority, errors.New("block blacklist account")
 	}
 	// Check the authority account
-	//  1) doesn't have code or has existing delegation
+	//  1) doesn't have code or has an EIP-7702 delegation
 	//  2) matches the auth's nonce
 	//
 	// Note it is added to the access list even if the authorization is invalid.
 	st.state.AddAddressToAccessList(authority)
 	code := st.state.GetCode(authority)
-	if _, ok := types.ParseDelegation(code); len(code) != 0 && !ok {
+	if len(code) != 0 && !types.IsEIP7702Delegation(code) {
 		return authority, ErrAuthorizationDestinationHasCode
 	}
 	if have := st.state.GetNonce(authority); have != auth.Nonce {

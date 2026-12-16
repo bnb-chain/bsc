@@ -118,8 +118,7 @@ func (miner *Miner) SendBidBlock(ctx context.Context, args *buildertypes.BidBloc
 		return common.Hash{}, buildertypes.NewInvalidBidError("builder bids disabled on Amsterdam activation block")
 	}
 	// Security: validators must self-produce hard-fork activation blocks.
-	if miner.worker.chainConfig.IsOnPasteur(bb.Header.Number, parent.Time, bb.Header.Time) ||
-		miner.worker.chainConfig.IsOnJenner(bb.Header.Number, parent.Time, bb.Header.Time) {
+	if bidBlockActivation(miner.worker.chainConfig, parent, bb.Header) {
 		return common.Hash{}, buildertypes.NewInvalidBidError(fmt.Sprintf(
 			"BidBlock disabled on hard-fork activation block %d, fallback to SendBid", blockNumber))
 	}
@@ -190,6 +189,7 @@ func (miner *Miner) SendBid(ctx context.Context, bidArgs *buildertypes.BidArgs) 
 		return common.Hash{}, err
 	}
 
+	// This provisional signer is only used for ordinary transactions.
 	signer := types.MakeSigner(miner.worker.chainConfig, big.NewInt(int64(bidArgs.RawBid.BlockNumber)), uint64(time.Now().Unix()))
 	bid, err := bidArgs.ToBid(builder, signer)
 	if err != nil {

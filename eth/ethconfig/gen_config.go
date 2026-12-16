@@ -9,6 +9,7 @@ import (
 	"github.com/ethereum/go-ethereum/core"
 	"github.com/ethereum/go-ethereum/core/history"
 	"github.com/ethereum/go-ethereum/core/txpool/blobpool"
+	"github.com/ethereum/go-ethereum/core/txpool/framepool"
 	"github.com/ethereum/go-ethereum/core/txpool/legacypool"
 	"github.com/ethereum/go-ethereum/eth/gasprice"
 	"github.com/ethereum/go-ethereum/miner/minerconfig"
@@ -66,6 +67,7 @@ func (c Config) MarshalTOML() (interface{}, error) {
 		Miner                   minerconfig.Config
 		TxPool                  legacypool.Config
 		BlobPool                blobpool.Config
+		FramePool               framepool.Config
 		GPO                     gasprice.Config
 		EnablePreimageRecording bool
 		EnableWitnessStats      bool
@@ -86,6 +88,7 @@ func (c Config) MarshalTOML() (interface{}, error) {
 		OverridePasteur         *uint64       `toml:",omitempty"`
 		OverrideJenner          *uint64       `toml:",omitempty"`
 		OverridePtolemy         *uint64       `toml:",omitempty"`
+		OverridePtolemyII       *uint64       `toml:",omitempty"`
 		OverrideAmsterdam       *uint64       `toml:",omitempty"`
 		OverrideBPO1            *uint64       `toml:",omitempty"`
 		OverrideBPO2            *uint64       `toml:",omitempty"`
@@ -144,6 +147,7 @@ func (c Config) MarshalTOML() (interface{}, error) {
 	enc.Miner = c.Miner
 	enc.TxPool = c.TxPool
 	enc.BlobPool = c.BlobPool
+	enc.FramePool = c.FramePool
 	enc.GPO = c.GPO
 	enc.EnablePreimageRecording = c.EnablePreimageRecording
 	enc.EnableWitnessStats = c.EnableWitnessStats
@@ -164,6 +168,7 @@ func (c Config) MarshalTOML() (interface{}, error) {
 	enc.OverridePasteur = c.OverridePasteur
 	enc.OverrideJenner = c.OverrideJenner
 	enc.OverridePtolemy = c.OverridePtolemy
+	enc.OverridePtolemyII = c.OverridePtolemyII
 	enc.OverrideAmsterdam = c.OverrideAmsterdam
 	enc.OverrideBPO1 = c.OverrideBPO1
 	enc.OverrideBPO2 = c.OverrideBPO2
@@ -226,6 +231,7 @@ func (c *Config) UnmarshalTOML(unmarshal func(interface{}) error) error {
 		Miner                   *minerconfig.Config
 		TxPool                  *legacypool.Config
 		BlobPool                *blobpool.Config
+		FramePool               *framepool.Config
 		GPO                     *gasprice.Config
 		EnablePreimageRecording *bool
 		EnableWitnessStats      *bool
@@ -246,6 +252,7 @@ func (c *Config) UnmarshalTOML(unmarshal func(interface{}) error) error {
 		OverridePasteur         *uint64        `toml:",omitempty"`
 		OverrideJenner          *uint64        `toml:",omitempty"`
 		OverridePtolemy         *uint64        `toml:",omitempty"`
+		OverridePtolemyII       *uint64        `toml:",omitempty"`
 		OverrideAmsterdam       *uint64        `toml:",omitempty"`
 		OverrideBPO1            *uint64        `toml:",omitempty"`
 		OverrideBPO2            *uint64        `toml:",omitempty"`
@@ -403,6 +410,9 @@ func (c *Config) UnmarshalTOML(unmarshal func(interface{}) error) error {
 	if dec.BlobPool != nil {
 		c.BlobPool = *dec.BlobPool
 	}
+	if dec.FramePool != nil {
+		c.FramePool = *dec.FramePool
+	}
 	if dec.GPO != nil {
 		c.GPO = *dec.GPO
 	}
@@ -462,6 +472,9 @@ func (c *Config) UnmarshalTOML(unmarshal func(interface{}) error) error {
 	}
 	if dec.OverridePtolemy != nil {
 		c.OverridePtolemy = dec.OverridePtolemy
+	}
+	if dec.OverridePtolemyII != nil {
+		c.OverridePtolemyII = dec.OverridePtolemyII
 	}
 	if dec.OverrideAmsterdam != nil {
 		c.OverrideAmsterdam = dec.OverrideAmsterdam

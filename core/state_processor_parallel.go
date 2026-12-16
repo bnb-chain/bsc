@@ -76,9 +76,10 @@ func supportsParallelExecution(block *types.Block, config *params.ChainConfig, w
 
 // txExecResult holds the per-transaction outcome of parallel execution.
 type txExecResult struct {
-	receipt    *types.Receipt
-	accessList *bal.ConstructionBlockAccessList
-	laneType   paymentlane.LaneType
+	receipt     *types.Receipt
+	accessList  *bal.ConstructionBlockAccessList
+	laneType    paymentlane.LaneType
+	reservation types.Limits
 
 	// execution and state are the EIP-8037 per-transaction
 	// gas contributions to the two block-inclusion dimensions.
@@ -162,7 +163,7 @@ func (p *StateProcessor) processParallel(ctx context.Context, block *types.Block
 	if config.IsInBSC() {
 		if posa, ok := p.chain.Engine().(consensus.PoSA); ok {
 			for i, tx := range txs {
-				isSystem, err := posa.IsSystemTransaction(tx, header)
+				isSystem, err := isSystemTransaction(posa, tx, header)
 				if err != nil {
 					return nil, err
 				}
@@ -272,9 +273,10 @@ func (p *StateProcessor) processParallel(ctx context.Context, block *types.Block
 		}
 		receipt := res.receipt
 
-		gasLimit := txs[i].Gas()
+		// Reuse the worker's precheck. For frames neither dimension is
+		// represented by the combined, context-free tx.Gas().
 		usedBefore := gp.Snapshot()
-		if err := gp.CheckGasAmsterdam(min(gasLimit, params.MaxTxGas), gasLimit); err != nil {
+		if err := gp.CheckGasAmsterdam(res.reservation.Execution, res.reservation.State); err != nil {
 			return nil, fmt.Errorf("could not apply tx %d [%v]: %w", i, txs[i].Hash().Hex(), err)
 		}
 		if err := gp.ChargeGasAmsterdam(res.execution, res.state, receipt.GasUsed); err != nil {
@@ -515,13 +517,18 @@ func (p *StateProcessor) executeTransactionsParallel(ctx context.Context, block 
 				if dbErr := sdb.Error(); dbErr != nil {
 					return fmt.Errorf("database error while applying tx %d [%v]: %w", i, tx.Hash().Hex(), dbErr)
 				}
+				reservation := msg.frameReservation
+				if !msg.IsFrameTx() {
+					reservation = types.Limits{Execution: min(msg.GasLimit, params.MaxTxGas), State: msg.GasLimit}
+				}
 				results[i] = txExecResult{
-					receipt:    receipt,
-					accessList: accessList,
-					laneType:   laneType,
-					execution:  gp.CumulativeExecution(),
-					state:      gp.CumulativeState(),
-					preimages:  sdb.Preimages(),
+					receipt:     receipt,
+					accessList:  accessList,
+					laneType:    laneType,
+					reservation: reservation,
+					execution:   gp.CumulativeExecution(),
+					state:       gp.CumulativeState(),
+					preimages:   sdb.Preimages(),
 				}
 				// Release the result, the gather may be waiting on it.
 				close(done[i])

@@ -30,6 +30,7 @@ import (
 	"github.com/ethereum/go-ethereum/core"
 	"github.com/ethereum/go-ethereum/core/history"
 	"github.com/ethereum/go-ethereum/core/txpool/blobpool"
+	"github.com/ethereum/go-ethereum/core/txpool/framepool"
 	"github.com/ethereum/go-ethereum/core/txpool/legacypool"
 	"github.com/ethereum/go-ethereum/eth/gasprice"
 	"github.com/ethereum/go-ethereum/ethdb"
@@ -75,6 +76,7 @@ var Defaults = Config{
 	Miner:                   minerconfig.DefaultConfig,
 	TxPool:                  legacypool.DefaultConfig,
 	BlobPool:                blobpool.DefaultConfig,
+	FramePool:               framepool.DefaultConfig,
 	RPCGasCap:               50000000,
 	RPCEVMTimeout:           5 * time.Second,
 	GPO:                     FullNodeGPO,
@@ -207,8 +209,9 @@ type Config struct {
 	Miner minerconfig.Config
 
 	// Transaction pool options
-	TxPool   legacypool.Config
-	BlobPool blobpool.Config
+	TxPool    legacypool.Config
+	BlobPool  blobpool.Config
+	FramePool framepool.Config
 
 	// Gas Price Oracle options
 	GPO gasprice.Config
@@ -272,6 +275,9 @@ type Config struct {
 
 	// OverridePtolemy (TODO: remove after the fork)
 	OverridePtolemy *uint64 `toml:",omitempty"`
+
+	// OverridePtolemyII (TODO: remove after the fork)
+	OverridePtolemyII *uint64 `toml:",omitempty"`
 
 	// OverrideAmsterdam (TODO: remove after the fork)
 	OverrideAmsterdam *uint64 `toml:",omitempty"`

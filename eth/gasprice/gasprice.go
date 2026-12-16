@@ -246,6 +246,23 @@ type results struct {
 	err    error
 }
 
+// blockTip uses the same rounded per-gas price as a historical receipt.
+// A frame's signed fee budget can cover different gas limits across forks.
+func blockTip(tx *types.Transaction, rules params.Rules, baseFee *big.Int) (*big.Int, error) {
+	if tx.Type() != types.FrameTxType {
+		return tx.EffectiveGasTip(baseFee)
+	}
+	base, overflow := uint256.FromBig(baseFee)
+	if overflow {
+		return nil, types.ErrUint256Overflow
+	}
+	q, err := tx.FrameGasQuote(rules, base)
+	if err != nil {
+		return nil, err
+	}
+	return q.EffectiveGasTip(), nil
+}
+
 // getBlockValues calculates the lowest transaction gas price in a given block
 // and sends it to the result channel. If the block is empty or all transactions
 // are sent by the miner itself(it doesn't make any sense to include this kind of
@@ -259,24 +276,31 @@ func (oracle *Oracle) getBlockValues(ctx context.Context, blockNum uint64, limit
 		}
 		return
 	}
-	signer := types.MakeSigner(oracle.backend.ChainConfig(), block.Number(), block.Time())
-
-	// Sort the transaction by effective tip in ascending sort.
-	txs := block.Transactions()
-	sortedTxs := make([]*types.Transaction, len(txs))
-	copy(sortedTxs, txs)
-	baseFee := block.BaseFee()
-	baseFee256 := new(uint256.Int)
-	if baseFee != nil {
-		baseFee256.SetFromBig(baseFee)
+	config := oracle.backend.ChainConfig()
+	signer := types.MakeSigner(config, block.Number(), block.Time())
+	rules := config.Rules(block.Number(), false, block.Time())
+	// Quote each transaction once. Filtering and sorting must use the same tip.
+	type pricedTx struct {
+		tx  *types.Transaction
+		tip *big.Int
 	}
-	slices.SortFunc(sortedTxs, func(a, b *types.Transaction) int {
-		return a.EffectiveGasTipCmp(b, baseFee256)
-	})
-
+	baseFee := block.BaseFee()
+	sortedTxs := make([]pricedTx, len(block.Transactions()))
+	for i, tx := range block.Transactions() {
+		tip, err := blockTip(tx, rules, baseFee)
+		if err != nil {
+			select {
+			case result <- results{nil, err}:
+			case <-quit:
+			}
+			return
+		}
+		sortedTxs[i] = pricedTx{tx, tip}
+	}
+	slices.SortFunc(sortedTxs, func(a, b pricedTx) int { return a.tip.Cmp(b.tip) })
 	var prices []*big.Int
-	for _, tx := range sortedTxs {
-		tip, _ := tx.EffectiveGasTip(baseFee)
+	for _, item := range sortedTxs {
+		tx, tip := item.tx, item.tip
 		if ignoreUnder != nil && tip.Cmp(ignoreUnder) == -1 {
 			continue
 		}

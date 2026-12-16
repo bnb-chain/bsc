@@ -1,0 +1,99 @@
+[
+  {
+    "name": "short",
+    "frames": [
+      "ca028080c2648080820001"
+    ],
+    "dataTokens": 5,
+    "rlpTokens": 41,
+    "ptolemyII": {
+      "intrinsic": 21495,
+      "floor": 21410
+    },
+    "amsterdam": {
+      "intrinsic": 12495,
+      "floor": 12704
+    }
+  },
+  {
+    "name": "payload55",
+    "frames": [
+      "f7028080c2648080af0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+    ],
+    "dataTokens": 47,
+    "rlpTokens": 83,
+    "ptolemyII": {
+      "intrinsic": 21663,
+      "floor": 21830
+    },
+    "amsterdam": {
+      "intrinsic": 12663,
+      "floor": 15584
+    }
+  },
+  {
+    "name": "payload56",
+    "frames": [
+      "f838028080c2648080b0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+    ],
+    "dataTokens": 48,
+    "rlpTokens": 88,
+    "ptolemyII": {
+      "intrinsic": 21667,
+      "floor": 21880
+    },
+    "amsterdam": {
+      "intrinsic": 12667,
+      "floor": 15712
+    }
+  },
+  {
+    "name": "witness00",
+    "frames": [
+      "f8a003809400000000000000000000000000000000000081a1c4820c1c8080b881000000000000000000000000000000000000000000000000000000000000000100000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+    ],
+    "dataTokens": 327,
+    "rlpTokens": 405,
+    "ptolemyII": {
+      "intrinsic": 22783,
+      "floor": 25050
+    },
+    "amsterdam": {
+      "intrinsic": 13783,
+      "floor": 22368
+    }
+  },
+  {
+    "name": "witnessff",
+    "frames": [
+      "f8a003809400000000000000000000000000000000000081a1c4820c1c8080b88100000000000000000000000000000000000000000000000000000000000000010000000000000000000000000000000000000000000000000000000000000000ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+    ],
+    "dataTokens": 327,
+    "rlpTokens": 405,
+    "ptolemyII": {
+      "intrinsic": 22783,
+      "floor": 25050
+    },
+    "amsterdam": {
+      "intrinsic": 13783,
+      "floor": 22368
+    }
+  },
+  {
+    "name": "repeat",
+    "frames": [
+      "ca028080c2648080820001",
+      "ca028080c2648080820001"
+    ],
+    "dataTokens": 10,
+    "rlpTokens": 82,
+    "ptolemyII": {
+      "intrinsic": 21990,
+      "floor": 21820
+    },
+    "amsterdam": {
+      "intrinsic": 12990,
+      "floor": 13408
+    }
+  }
+]

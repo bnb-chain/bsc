@@ -684,15 +684,7 @@ func (w *worker) resultLoop() {
 				receipt.BlockNumber = block.Number()
 				receipt.TransactionIndex = uint(i)
 
-				// Update the block hash in all logs since it is now available and not when the
-				// receipt/log of individual transactions were created.
-				receipt.Logs = make([]*types.Log, len(taskReceipt.Logs))
-				for i, taskLog := range taskReceipt.Logs {
-					log := new(types.Log)
-					receipt.Logs[i] = log
-					*log = *taskLog
-					log.BlockHash = hash
-				}
+				setSealedLogs(receipt, hash)
 				logs = append(logs, receipt.Logs...)
 			}
 
@@ -718,6 +710,29 @@ func (w *worker) resultLoop() {
 		case <-w.exitCh:
 			return
 		}
+	}
+}
+
+// setSealedLogs replaces the candidate logs on a shallow receipt copy.
+// The flattened logs and the frame views must refer to the same sealed logs.
+// More than one sealed block can use the same pending task.
+func setSealedLogs(receipt *types.Receipt, hash common.Hash) {
+	logs := make([]*types.Log, len(receipt.Logs))
+	for i, source := range receipt.Logs {
+		entry := *source
+		entry.BlockHash = hash
+		logs[i] = &entry
+	}
+	receipt.Logs = logs
+	if len(receipt.FrameReceipts) == 0 {
+		return
+	}
+	receipt.FrameReceipts = slices.Clone(receipt.FrameReceipts)
+	for i := range receipt.FrameReceipts {
+		frame := &receipt.FrameReceipts[i]
+		n := len(frame.Logs)
+		frame.Logs = logs[:n:n]
+		logs = logs[n:]
 	}
 }
 
@@ -901,6 +916,22 @@ func paymentLaneLogContext(b paymentlane.Budget, amsterdam bool) []any {
 		"paymentExecutionIdle", executionIdle, "paymentStateIdle", stateIdle)
 }
 
+// admitsTransaction uses the prepared candidate, including the first block
+// of a fork. The state transition rechecks the live sender code and nonce
+// after all earlier transactions, including EIP-7851 migrations.
+func (env *environment) admitsTransaction(tx *types.Transaction) bool {
+	if tx.Type() != types.FrameTxType {
+		return env.lane.Admits(env.gasPool, env.lane.Classify(tx), tx.Gas())
+	}
+	rules := env.evm.GetRules()
+	var baseFee *uint256.Int
+	if env.header.BaseFee != nil {
+		baseFee = uint256.MustFromBig(env.header.BaseFee)
+	}
+	quote, err := tx.FrameGasQuote(rules, baseFee)
+	return err == nil && core.CheckFrameTxBlacklist(rules, *tx.FrameSender(), tx.Frames()) == nil && env.lane.AdmitsFrame(env.gasPool, rules, &quote)
+}
+
 func (w *worker) commitTransactions(env *environment, plainTxs, blobTxs *txorder.TransactionsByPriceAndNonce,
 	interruptCh chan int32, stopTimer *time.Timer) error {
 	isCancun := w.chainConfig.IsCancun(env.header.Number, env.header.Time)
@@ -951,7 +982,13 @@ LOOP:
 			}
 		}
 		// If we don't have enough gas for any further transactions then we're done.
-		if env.gasPool.Available(isAmsterdam) < minTxGas {
+		// A frame with no state growth can still fit when ordinary
+		// transactions cannot reserve their gas limit in both dimensions.
+		exhausted := env.gasPool.Available(isAmsterdam) < minTxGas
+		if exhausted && isAmsterdam && env.evm.GetRules().IsPtolemyII {
+			exhausted = env.gasPool.CheckGasAmsterdam(minTxGas, 0) != nil
+		}
+		if exhausted {
 			log.Trace("Not enough gas for further transactions", "have", env.gasPool, "want", minTxGas)
 			signal = commitInterruptOutOfGas
 			break
@@ -999,7 +1036,7 @@ LOOP:
 		}
 
 		// If we don't have enough space for the next transaction, skip the account.
-		if env.gasPool.Available(isAmsterdam) < ltx.Gas {
+		if !ltx.Frame && env.gasPool.Available(isAmsterdam) < ltx.Gas {
 			log.Trace("Not enough gas left for transaction", "hash", ltx.Hash, "have", env.gasPool, "needed", ltx.Gas)
 			txs.Pop()
 			continue
@@ -1026,8 +1063,11 @@ LOOP:
 		}
 		prefetchCurr.Store(tx)
 
-		laneType := env.lane.Classify(tx)
-		if !env.lane.Admits(env.gasPool, laneType, tx.Gas()) {
+		if !env.admitsTransaction(tx) {
+			if !env.lane.On() {
+				txs.Pop()
+				continue
+			}
 			generalLaneYieldedCounter.Inc(1)
 			env.generalLaneYielded++
 			logContext := []any{"hash", ltx.Hash, "left", env.gasPool.Available(isAmsterdam)}
@@ -1215,8 +1255,11 @@ func (w *worker) fillTransactions(interruptCh chan int32, env *environment, stop
 	w.confMu.RUnlock()
 
 	// Retrieve the pending transactions pre-filtered by the 1559/4844 dynamic fees
+	rules := env.evm.GetRules()
 	filter := txpool.PendingFilter{
-		MinTip: tip,
+		FrameRules: &rules,
+		FrameTime:  env.header.Time,
+		MinTip:     tip,
 	}
 	if env.header.BaseFee != nil {
 		filter.BaseFee = uint256.MustFromBig(env.header.BaseFee)
@@ -1642,6 +1685,9 @@ LOOP:
 
 		// Stage 1 candidate A — legacy SendBid (simBid).
 		bestBid = w.bidFetcher.GetBestBid(bestWork.header.ParentHash)
+		if bestBid != nil && (bestBid.env == nil || !sameBidFork(w.chainConfig, bestWork.header, bestBid.env.header)) {
+			bestBid = nil
+		}
 		if bestBid != nil {
 			bidExistGauge.Inc(1)
 			bestBidGasUsedGauge.Update(int64(bestBid.bid.GasUsed) / 1_000_000)
@@ -1651,7 +1697,7 @@ LOOP:
 		}
 
 		// Stage 1 candidate B — SendBidBlock.
-		bestBidBlock = w.bidFetcher.GetBestBidBlock(parentHash)
+		bestBidBlock = w.cachedBidBlock(parent, bestWork.header)
 		if bestBidBlock != nil {
 			bidBlockExistGauge.Inc(1)
 		}

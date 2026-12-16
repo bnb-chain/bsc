@@ -45,6 +45,7 @@ import (
 	"github.com/ethereum/go-ethereum/core/state/pruner"
 	"github.com/ethereum/go-ethereum/core/txpool"
 	"github.com/ethereum/go-ethereum/core/txpool/blobpool"
+	"github.com/ethereum/go-ethereum/core/txpool/framepool"
 	"github.com/ethereum/go-ethereum/core/txpool/legacypool"
 	"github.com/ethereum/go-ethereum/core/txpool/locals"
 	"github.com/ethereum/go-ethereum/core/types"
@@ -235,7 +236,15 @@ func New(stack *node.Node, config *ethconfig.Config) (*Ethereum, error) {
 
 	// Here we determine genesis hash and active ChainConfig.
 	// We need these to figure out the consensus parameters and to set up history pruning.
-	chainConfig, genesisHash, err := core.LoadChainConfig(chainDb, config.Genesis)
+	genesis := config.Genesis
+	if config.OverridePtolemyII != nil && genesis != nil && genesis.Config != nil {
+		// A genesis-time activation changes the state root and Parlia's fork hash.
+		local, cfg := *genesis, *genesis.Config
+		cfg.PtolemyIITime = config.OverridePtolemyII
+		local.Config = &cfg
+		genesis = &local
+	}
+	chainConfig, genesisHash, err := core.LoadChainConfig(chainDb, genesis)
 	if err != nil {
 		return nil, err
 	}
@@ -246,6 +255,11 @@ func New(stack *node.Node, config *ethconfig.Config) (*Ethereum, error) {
 	}
 	// Override the chain config with provided settings.
 	var overrides core.ChainOverrides
+	if config.OverridePtolemyII != nil && (genesis == nil || chainConfig != genesis.Config) {
+		// LoadChainConfig may have returned a shared network preset.
+		local := *chainConfig
+		chainConfig = &local
+	}
 	if config.OverridePassedForkTime != nil {
 		chainConfig.ShanghaiTime = config.OverridePassedForkTime
 		chainConfig.KeplerTime = config.OverridePassedForkTime
@@ -291,6 +305,10 @@ func New(stack *node.Node, config *ethconfig.Config) (*Ethereum, error) {
 		chainConfig.PtolemyTime = config.OverridePtolemy
 		overrides.OverridePtolemy = config.OverridePtolemy
 	}
+	if config.OverridePtolemyII != nil {
+		chainConfig.PtolemyIITime = config.OverridePtolemyII
+		overrides.OverridePtolemyII = config.OverridePtolemyII
+	}
 	if config.OverrideAmsterdam != nil {
 		chainConfig.AmsterdamTime = config.OverrideAmsterdam
 		overrides.OverrideAmsterdam = config.OverrideAmsterdam
@@ -306,6 +324,12 @@ func New(stack *node.Node, config *ethconfig.Config) (*Ethereum, error) {
 	if config.OverrideUBT != nil {
 		chainConfig.UBTTime = config.OverrideUBT
 		overrides.OverrideUBT = config.OverrideUBT
+	}
+
+	if config.OverridePtolemyII != nil {
+		if err := chainConfig.CheckConfigForkOrder(); err != nil {
+			return nil, err
+		}
 	}
 
 	// startup ancient freeze
@@ -427,7 +451,7 @@ func New(stack *node.Node, config *ethconfig.Config) (*Ethereum, error) {
 	}
 	// Override the chain config with provided settings.
 	options.Overrides = &overrides
-	eth.blockchain, err = core.NewBlockChain(chainDb, config.Genesis, eth.engine, options, bcOps...)
+	eth.blockchain, err = core.NewBlockChain(chainDb, genesis, eth.engine, options, bcOps...)
 	if err != nil {
 		return nil, err
 	}
@@ -472,7 +496,8 @@ func New(stack *node.Node, config *ethconfig.Config) (*Ethereum, error) {
 	}
 	eth.blobTxPool = blobpool.New(config.BlobPool, eth.blockchain, legacyPool.HasPendingAuth)
 
-	eth.txPool, err = txpool.New(config.TxPool.PriceLimit, eth.blockchain, []txpool.SubPool{legacyPool, eth.blobTxPool})
+	framePool := framepool.New(config.FramePool, eth.blockchain, legacyPool.HasPendingAuth)
+	eth.txPool, err = txpool.New(config.TxPool.PriceLimit, eth.blockchain, []txpool.SubPool{legacyPool, eth.blobTxPool, framePool})
 	if err != nil {
 		return nil, err
 	}

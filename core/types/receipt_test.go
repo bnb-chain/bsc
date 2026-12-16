@@ -588,3 +588,245 @@ func clearComputedFieldsOnLogs(logs []*Log) []*Log {
 	}
 	return l
 }
+
+// TestFrameReceiptStatus checks that a decoded frame transaction receipt
+// derives its status from its frames, as the encodings carry no status.
+func TestFrameReceiptStatus(t *testing.T) {
+	payer := common.Address{0x3}
+	tests := []struct {
+		frames []uint64
+		want   uint64
+	}{
+		{[]uint64{1, 1}, ReceiptStatusSuccessful},
+		{[]uint64{1, 0}, ReceiptStatusFailed},
+		{[]uint64{1, 1, 0, 2}, ReceiptStatusFailed},
+		{[]uint64{1, 2}, ReceiptStatusFailed},
+	}
+	for _, tt := range tests {
+		r := &Receipt{Type: FrameTxType, CumulativeGasUsed: 100, Payer: &payer, Logs: []*Log{}}
+		for _, s := range tt.frames {
+			r.FrameReceipts = append(r.FrameReceipts, FrameReceipt{Status: s, GasUsed: 10, Logs: []*Log{}})
+		}
+		r.Status = tt.want
+
+		consensus, err := r.MarshalBinary()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var fromConsensus Receipt
+		if err := fromConsensus.UnmarshalBinary(consensus); err != nil {
+			t.Fatal(err)
+		}
+		stored, err := rlp.EncodeToBytes((*ReceiptForStorage)(r))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var fromStorage ReceiptForStorage
+		if err := rlp.DecodeBytes(stored, &fromStorage); err != nil {
+			t.Fatal(err)
+		}
+		enc, err := json.Marshal(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var fromJSON Receipt
+		if err := json.Unmarshal(enc, &fromJSON); err != nil {
+			t.Fatal(err)
+		}
+		for name, got := range map[string]*Receipt{"consensus": &fromConsensus, "storage": (*Receipt)(&fromStorage), "json": &fromJSON} {
+			if got.Status != tt.want {
+				t.Errorf("frames %v, %s: status %d, want %d", tt.frames, name, got.Status, tt.want)
+			}
+			if !reflect.DeepEqual(got.FrameReceipts, r.FrameReceipts) {
+				t.Errorf("frames %v, %s: frame receipts %+v, want %+v", tt.frames, name, got.FrameReceipts, r.FrameReceipts)
+			}
+		}
+	}
+}
+
+// TestReceiptForStorageDecode checks the storage decoding of regular and frame
+// transaction receipts, which are told apart by the shape of their fields.
+func TestReceiptForStorageDecode(t *testing.T) {
+	payer := common.Address{0x3}
+	logs := []*Log{{Address: common.Address{0x1}, Topics: []common.Hash{{0x2}}, Data: []byte{0x3}}}
+	valid := []struct {
+		receipt  *Receipt
+		wantType uint8 // the type is only recoverable for frame transaction receipts
+		wantLogs []*Log
+	}{
+		{&Receipt{Status: ReceiptStatusSuccessful, CumulativeGasUsed: 21000, Logs: logs}, LegacyTxType, logs},
+		{&Receipt{Type: FrameTxType, CumulativeGasUsed: 90000, Payer: &payer, FrameReceipts: []FrameReceipt{
+			{Status: ReceiptStatusSuccessful, GasUsed: 10, Logs: logs},
+			{Status: ReceiptStatusFailed, GasUsed: 20, StateGasUsed: 5, Logs: []*Log{}},
+		}}, FrameTxType, logs},
+		{&Receipt{Type: DynamicFeeTxType, Status: ReceiptStatusFailed, Logs: []*Log{}}, LegacyTxType, nil},
+		{&Receipt{PostState: common.Hash{0x4}.Bytes(), CumulativeGasUsed: 1, Logs: []*Log{}}, LegacyTxType, nil},
+	}
+	// Decode all receipts as one block's list, like rawdb does, so that a decoder
+	// leaving the stream in the wrong position breaks the following receipts.
+	stored := make([]*ReceiptForStorage, len(valid))
+	for i, tt := range valid {
+		stored[i] = (*ReceiptForStorage)(tt.receipt)
+	}
+	enc, err := rlp.EncodeToBytes(stored)
+	if err != nil {
+		t.Fatalf("encode error: %v", err)
+	}
+	var decoded []*ReceiptForStorage
+	if err := rlp.DecodeBytes(enc, &decoded); err != nil {
+		t.Fatalf("decode error: %v", err)
+	}
+	if len(decoded) != len(valid) {
+		t.Fatalf("decoded %d receipts, want %d", len(decoded), len(valid))
+	}
+	for i, tt := range valid {
+		got, want := decoded[i], tt.receipt
+		if want.Type == FrameTxType {
+			want.Status = FrameTxStatus(want.FrameReceipts)
+		}
+		if got.Type != tt.wantType || got.Status != want.Status || !bytes.Equal(got.PostState, want.PostState) || got.CumulativeGasUsed != want.CumulativeGasUsed {
+			t.Errorf("test %d: decoded (type %d, status %d, postState %x, cumulativeGas %d), want (%d, %d, %x, %d)", i,
+				got.Type, got.Status, got.PostState, got.CumulativeGasUsed, tt.wantType, want.Status, want.PostState, want.CumulativeGasUsed)
+		}
+		if len(got.Logs) != len(tt.wantLogs) || (len(tt.wantLogs) > 0 && !reflect.DeepEqual(got.Logs, tt.wantLogs)) {
+			t.Errorf("test %d: logs %v, want %v", i, got.Logs, tt.wantLogs)
+		}
+		if !reflect.DeepEqual(got.Payer, want.Payer) || !reflect.DeepEqual(got.FrameReceipts, want.FrameReceipts) {
+			t.Errorf("test %d: frame fields (payer %v, frames %+v), want (%v, %+v)", i, got.Payer, got.FrameReceipts, want.Payer, want.FrameReceipts)
+		}
+	}
+
+	malformed := []struct {
+		name   string
+		fields []any
+	}{
+		{"invalid status", []any{[]byte{2}, uint64(1), []any{}}},
+		{"status is a list", []any{[]any{}, uint64(1), []any{}}},
+		{"missing logs", []any{[]byte{1}, uint64(1)}},
+		{"junk after logs", []any{[]byte{1}, uint64(1), []any{}, uint64(9)}},
+		{"junk after frames", []any{uint64(1), payer, []any{}, uint64(9)}},
+		{"non-canonical frame gas", []any{[]byte{0, 1}, payer, []any{}}},
+		{"frame gas overflows", []any{[]byte{1, 0, 0, 0, 0, 0, 0, 0, 0}, payer, []any{}}},
+	}
+	regular := []any{[]byte{1}, uint64(1), []any{}}
+	for _, tt := range malformed {
+		enc, err := rlp.EncodeToBytes([]any{tt.fields, regular})
+		if err != nil {
+			t.Fatalf("%s: encode error: %v", tt.name, err)
+		}
+		var got []*ReceiptForStorage
+		if err := rlp.DecodeBytes(enc, &got); err == nil {
+			t.Errorf("%s: decode accepted malformed receipt", tt.name)
+		}
+	}
+}
+
+// TestFrameReceiptUnmarshalJSON checks that frame receipts decode from both
+// the t8n encoding and the JSON-RPC one, where gasUsed spans both dimensions.
+func TestFrameReceiptUnmarshalJSON(t *testing.T) {
+	want := FrameReceipt{Status: 1, GasUsed: 100, StateGasUsed: 50, Logs: []*Log{}}
+	for _, input := range []string{
+		`{"status":1,"gasUsed":100,"stateGasUsed":50,"logs":[]}`,
+		`{"status":"0x1","gasUsed":"0x96","executionGasUsed":"0x64","stateGasUsed":"0x32","logs":[]}`,
+		`{"status":1,"executionGasUsed":"0x64","stateGasUsed":"0x32","logs":[]}`,
+	} {
+		var have FrameReceipt
+		if err := json.Unmarshal([]byte(input), &have); err != nil {
+			t.Errorf("%s: %v", input, err)
+		} else if !reflect.DeepEqual(have, want) {
+			t.Errorf("%s: want %+v, have %+v", input, want, have)
+		}
+	}
+	for _, input := range []string{
+		`{"status":"0x1","gasUsed":"0x64","executionGasUsed":"0x64","stateGasUsed":"0x32","logs":[]}`,
+		`{"gasUsed":"0x64","logs":[]}`,
+		`{"status":"0x1","logs":[]}`,
+		`{"status":"0x1","gasUsed":"0x64"}`,
+	} {
+		var have FrameReceipt
+		if err := json.Unmarshal([]byte(input), &have); err == nil {
+			t.Errorf("%s: expected error, have %+v", input, have)
+		}
+	}
+}
+
+// TestFrameReceiptEncoding pins the nested execution/state gas pair. Neither
+// the derived top-level status nor the bloom is part of the 0x06 payload.
+func TestFrameReceiptEncoding(t *testing.T) {
+	payer := common.HexToAddress("0x01")
+	r := &Receipt{Type: FrameTxType, Payer: &payer, CumulativeGasUsed: 100, Status: 1, Bloom: Bloom{1},
+		FrameReceipts: []FrameReceipt{{Status: 1, GasUsed: 10, StateGasUsed: 5}, {Status: 0, GasUsed: 8}, {Status: 2}}}
+	want := common.FromHex("06e964940000000000000000000000000000000000000001d2c501c20a05c0c580c20880c0c502c28080c0")
+	wire, err := r.MarshalBinary()
+	if err != nil || !bytes.Equal(wire, want) {
+		t.Fatalf("typed encoding %x: %v", wire, err)
+	}
+	var trie bytes.Buffer
+	Receipts{r}.EncodeIndex(0, &trie)
+	if !bytes.Equal(trie.Bytes(), want) {
+		t.Fatalf("receipt trie payload %x", trie.Bytes())
+	}
+	stored, err := rlp.EncodeToBytes((*ReceiptForStorage)(r))
+	if err != nil || !bytes.Equal(stored, want[1:]) {
+		t.Fatalf("storage encoding %x: %v", stored, err)
+	}
+	slim, err := rlp.EncodeToBytes((*SlimReceipt)(r))
+	if err != nil || !bytes.Equal(slim, append([]byte{0xea, FrameTxType}, want[2:]...)) {
+		t.Fatalf("slim encoding %x: %v", slim, err)
+	}
+	network, err := rlp.EncodeToBytes(r)
+	if err != nil || !bytes.Equal(network, append([]byte{0xab}, want...)) {
+		t.Fatalf("network encoding %x: %v", network, err)
+	}
+	var got Receipt
+	if err := rlp.DecodeBytes(network, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Status != 0 || got.Bloom != (Bloom{}) || got.Payer == nil || *got.Payer != payer {
+		t.Fatalf("derived fields: %+v", got)
+	}
+	// A decoder may reuse a receipt while traversing a mixed block.
+	regular, err := (&Receipt{Status: 1, CumulativeGasUsed: 101}).MarshalBinary()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := got.UnmarshalBinary(regular); err != nil {
+		t.Fatal(err)
+	}
+	if got.Type != LegacyTxType || got.Status != 1 || got.Payer != nil || got.FrameReceipts != nil {
+		t.Fatal("frame fields leaked into a regular receipt")
+	}
+}
+
+func TestFrameReceiptHistoricalPrice(t *testing.T) {
+	cfg := *params.MergedTestChainConfig
+	cfg.ChainID, cfg.Parlia, cfg.Ethash = big.NewInt(56), new(params.ParliaConfig), nil
+	p, a := uint64(10), uint64(20)
+	cfg.PtolemyIITime, cfg.AmsterdamTime = &p, &a
+	payload := pricedFrame(Limits{Execution: 1000})
+	payload.Fees.MaxPriorityFeePerGas = uint256.NewInt(30)
+	tx := NewTx(payload)
+	blob := NewTx(&BlobTx{ChainID: uint256.NewInt(56), BlobHashes: []common.Hash{{1}}, GasFeeCap: uint256.NewInt(5), GasTipCap: uint256.NewInt(2)})
+	txs := []*Transaction{tx, blob}
+	receipts := Receipts{{Type: FrameTxType, CumulativeGasUsed: 23000}, {Type: BlobTxType, CumulativeGasUsed: 44000}}
+	derive := func(timestamp uint64) error {
+		return receipts.DeriveFields(&cfg, common.Hash{}, 1, timestamp, big.NewInt(1), big.NewInt(9), txs)
+	}
+	if err := derive(9); err == nil {
+		t.Fatal("derived a frame before PtolemyII")
+	}
+	for _, tc := range []struct {
+		time  uint64
+		price int64
+	}{{10, 11}, {20, 18}, {19, 11}} {
+		if err := derive(tc.time); err != nil {
+			t.Fatal(err)
+		}
+		if r := receipts[0]; r.EffectiveGasPrice.Int64() != tc.price || r.BlobGasPrice != nil || r.BlobGasUsed != 0 || r.ContractAddress != (common.Address{}) {
+			t.Fatalf("frame receipt at %d: %+v", tc.time, r)
+		}
+		if r := receipts[1]; r.EffectiveGasPrice.Int64() != 3 || r.BlobGasPrice.Int64() != 9 || r.BlobGasUsed != params.BlobTxBlobGasPerBlob {
+			t.Fatalf("blob receipt at %d: %+v", tc.time, r)
+		}
+	}
+}

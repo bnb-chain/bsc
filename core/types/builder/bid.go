@@ -59,6 +59,9 @@ func (b *BidArgs) ToBid(builder common.Address, signer types.Signer) (*Bid, erro
 			return nil, err
 		}
 
+		if err := payBidTx.FrameTxValidateStatic(); err != nil {
+			return nil, err
+		}
 		txs = append(txs, payBidTx)
 	}
 
@@ -108,6 +111,11 @@ func (b *RawBid) DecodeTxs(signer types.Signer) ([]*types.Transaction, error) {
 			return nil, err
 		}
 
+		// Frame senders are explicit. Check the chain ID and fork only once
+		// Prepare has fixed the candidate timestamp, including for PayBidTx.
+		if tx.Type() == types.FrameTxType {
+			return tx, tx.FrameTxValidateStatic()
+		}
 		_, err = types.Sender(signer, tx)
 		if err != nil {
 			return nil, err
@@ -147,7 +155,7 @@ func (b *RawBid) DecodeTxs(signer types.Signer) ([]*types.Transaction, error) {
 	for i := 0; i < TxDecodeConcurrencyForPerBid; i++ {
 		err := <-errChan
 		if err != nil {
-			return nil, fmt.Errorf("failed to decode tx, %v", err)
+			return nil, fmt.Errorf("failed to decode tx, %w", err)
 		}
 	}
 

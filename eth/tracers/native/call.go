@@ -29,6 +29,7 @@ import (
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/core/vm"
 	"github.com/ethereum/go-ethereum/eth/tracers"
+	"github.com/ethereum/go-ethereum/eth/tracers/internal"
 	"github.com/ethereum/go-ethereum/params"
 )
 
@@ -112,12 +113,17 @@ type callFrameMarshaling struct {
 }
 
 type callTracer struct {
-	callstack []callFrame
-	config    callTracerConfig
-	gasLimit  uint64
-	depth     int
-	interrupt atomic.Bool           // Atomic flag to signal execution interruption
-	reason    atomic.Pointer[error] // Reason for the interruption, populated by Stop
+	callstack  []callFrame
+	frames     *internal.FrameTrace
+	frameIndex int
+	from       common.Address
+	usedGas    uint64
+	failed     bool
+	config     callTracerConfig
+	gasLimit   uint64
+	depth      int
+	interrupt  atomic.Bool           // Atomic flag to signal execution interruption
+	reason     atomic.Pointer[error] // Reason for the interruption, populated by Stop
 }
 
 type callTracerConfig struct {
@@ -135,6 +141,8 @@ func newCallTracer(ctx *tracers.Context, cfg json.RawMessage, chainConfig *param
 	return &tracers.Tracer{
 		Hooks: &tracing.Hooks{
 			OnTxStart:                 t.OnTxStart,
+			OnFrameStart:              t.OnFrameStart,
+			OnTxGasUsage:              t.OnTxGasUsage,
 			OnTxEnd:                   t.OnTxEnd,
 			OnEnter:                   t.OnEnter,
 			OnExit:                    t.OnExit,
@@ -176,7 +184,7 @@ func (t *callTracer) OnEnter(depth int, typ byte, from common.Address, to common
 		Gas:   gas,
 		Value: value,
 	}
-	if depth == 0 {
+	if depth == 0 && t.frames == nil {
 		call.Gas = t.gasLimit
 	}
 	t.callstack = append(t.callstack, call)
@@ -215,15 +223,53 @@ func (t *callTracer) captureEnd(output []byte, gasUsed uint64, err error, revert
 		return
 	}
 	t.callstack[0].processOutput(output, err, reverted)
+	if t.frames != nil {
+		call := t.callstack[0]
+		call.GasUsed = gasUsed
+		t.frames.Frames[t.frameIndex].Call = &call
+		t.callstack = t.callstack[:0]
+	}
 }
 
 func (t *callTracer) OnTxStart(env *tracing.VMContext, tx *types.Transaction, from common.Address) {
-	t.gasLimit = tx.Gas()
+	t.frames = internal.NewFrameTrace(tx, from)
+	if t.frames != nil {
+		t.from = from
+	} else {
+		t.gasLimit = tx.Gas()
+	}
+}
+
+func (t *callTracer) OnFrameStart(index int, caller, target common.Address) {
+	t.frameIndex = index
+}
+
+func (t *callTracer) OnTxGasUsage(usage tracing.TxGasUsage) {
+	if t.frames != nil {
+		t.frames.GasUsage = &usage
+	}
 }
 
 func (t *callTracer) OnTxEnd(receipt *types.Receipt, err error) {
 	// Error happened during tx validation.
 	if err != nil {
+		return
+	}
+	if t.frames != nil {
+		if receipt != nil {
+			t.frames.Finish(receipt)
+			t.usedGas, t.failed = receipt.GasUsed, receipt.Status == types.ReceiptStatusFailed
+			if t.config.WithLog {
+				for _, f := range t.frames.Frames {
+					if call, ok := f.Call.(*callFrame); ok {
+						clearFailedLogs(call, f.RolledBack)
+					}
+				}
+			}
+		}
+		return
+	}
+	if len(t.callstack) == 0 {
 		return
 	}
 	if receipt != nil {
@@ -241,7 +287,7 @@ func (t *callTracer) OnSystemTxFixIntrinsicGas(intrinsicGas uint64) {
 
 func (t *callTracer) OnLog(log *types.Log) {
 	// Only logs need to be captured via opcode processing
-	if !t.config.WithLog {
+	if !t.config.WithLog || len(t.callstack) == 0 {
 		return
 	}
 	// Avoid processing nested calls when only caring about top call
@@ -265,11 +311,22 @@ func (t *callTracer) OnLog(log *types.Log) {
 // GetResult returns the json-encoded nested list of call traces, and any
 // error arising from the encoding or forceful termination (via `Stop`).
 func (t *callTracer) GetResult() (json.RawMessage, error) {
-	if len(t.callstack) != 1 {
-		return nil, errors.New("incorrect number of top-level calls")
+	var result any
+	if t.frames != nil {
+		result = struct {
+			Type    string         `json:"type"`
+			From    common.Address `json:"from"`
+			GasUsed hexutil.Uint64 `json:"gasUsed"`
+			Failed  bool           `json:"failed"`
+			*internal.FrameTrace
+		}{"FRAME", t.from, hexutil.Uint64(t.usedGas), t.failed, t.frames}
+	} else {
+		if len(t.callstack) != 1 {
+			return nil, errors.New("incorrect number of top-level calls")
+		}
+		result = t.callstack[0]
 	}
-
-	res, err := json.Marshal(t.callstack[0])
+	res, err := json.Marshal(result)
 	if err != nil {
 		return nil, err
 	}

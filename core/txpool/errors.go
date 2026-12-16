@@ -30,6 +30,9 @@ var (
 	// that sent it.
 	ErrOutOfCapacity = errors.New("out of capacity")
 
+	// ErrStateUnavailable is returned when sender eligibility cannot be checked.
+	ErrStateUnavailable = errors.New("transaction pool head state unavailable")
+
 	// ErrInvalidSender is returned if the transaction contains an invalid signature.
 	ErrInvalidSender = errors.New("invalid sender")
 
@@ -79,6 +82,12 @@ var (
 
 	// ErrKZGVerificationError is returned when a KZG proof was not verified correctly.
 	ErrKZGVerificationError = errors.New("KZG verification error")
+
+	// ErrValidationExecuted marks a rejection reached only after executing the
+	// transaction's validation code, such as an EIP-8141 validation prefix. The
+	// marked error also matches its underlying cause. Peers delivering such
+	// rejections cost far more than other invalid transactions.
+	ErrValidationExecuted = errors.New("validation code executed")
 
 	// ErrInBlackList is returned if the transaction send by banned address
 	ErrInBlackList = errors.New("sender or to in black list")

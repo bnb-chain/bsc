@@ -286,6 +286,10 @@ func handleGetReceipts70(backend Backend, msg Decoder, peer *Peer) error {
 	return peer.ReplyReceiptsRLP70(query.RequestId, response, lastBlockIncomplete)
 }
 
+// Leave room for the request ID, incomplete flag and the RLP list headers
+// of the packet, response and last block (at most four bytes each at 10 MiB).
+const maxReceiptPayloadSize = maxPacketSize - (9 + 1 + 3*4)
+
 // ServiceGetReceiptsQuery68 assembles the response to a receipt query. It is
 // exposed to allow external packages to test protocol behavior.
 func ServiceGetReceiptsQuery68(chain *core.BlockChain, query GetReceiptsRequest) []rlp.RawValue {
@@ -319,6 +323,12 @@ func ServiceGetReceiptsQuery68(chain *core.BlockChain, query GetReceiptsRequest)
 				break
 			}
 		}
+		// eth/68 can express a typed frame receipt but cannot paginate a
+		// block. Stop at the previous complete block so an oversized one
+		// can be retried with an eth/70+ peer.
+		if bytes+len(results) > maxReceiptPayloadSize {
+			break
+		}
 		receipts = append(receipts, results)
 		bytes += len(results)
 	}
@@ -347,7 +357,7 @@ func serviceGetReceiptsQuery70(chain *core.BlockChain, query GetReceiptsRequest,
 		if body == nil {
 			break
 		}
-		q := receiptQueryParams{sizeLimit: uint64(maxPacketSize - bytes)}
+		q := receiptQueryParams{sizeLimit: uint64(maxReceiptPayloadSize - bytes)}
 		if i == 0 {
 			q.firstIndex = firstBlockReceiptIndex
 		}

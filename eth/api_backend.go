@@ -379,6 +379,11 @@ func (b *EthAPIBackend) SubscribeLogsEvent(ch chan<- []*types.Log) event.Subscri
 
 func (b *EthAPIBackend) SendTx(ctx context.Context, signedTx *types.Transaction) error {
 	err := b.eth.txPool.Add([]*types.Transaction{signedTx}, false)[0]
+	// The local tracker cannot refresh an expired prefix or reserve a
+	// sponsor's balance. Report the actual frame pool admission result.
+	if signedTx.Type() == types.FrameTxType {
+		return err
+	}
 
 	// If the local transaction tracker is not configured, returns whatever
 	// returned from the txpool.

@@ -145,6 +145,7 @@ func newFlatCallTracer(ctx *tracers.Context, cfg json.RawMessage, chainConfig *p
 	return &tracers.Tracer{
 		Hooks: &tracing.Hooks{
 			OnTxStart:                 ft.OnTxStart,
+			OnFrameStart:              t.OnFrameStart,
 			OnTxEnd:                   ft.OnTxEnd,
 			OnEnter:                   ft.OnEnter,
 			OnExit:                    ft.OnExit,
@@ -225,13 +226,26 @@ func (t *flatCallTracer) OnSystemTxFixIntrinsicGas(intrinsicGas uint64) {
 
 // GetResult returns an empty json object.
 func (t *flatCallTracer) GetResult() (json.RawMessage, error) {
-	if len(t.tracer.callstack) < 1 {
-		return nil, errors.New("invalid number of calls")
-	}
-
-	flat, err := flatFromNested(&t.tracer.callstack[0], []int{}, t.config.ConvertParityErrors, t.ctx)
-	if err != nil {
-		return nil, err
+	flat := make([]flatCallFrame, 0)
+	if t.tracer.frames != nil {
+		for i, f := range t.tracer.frames.Frames {
+			if call, ok := f.Call.(*callFrame); ok {
+				calls, err := flatFromNested(call, []int{i}, t.config.ConvertParityErrors, t.ctx)
+				if err != nil {
+					return nil, err
+				}
+				flat = append(flat, calls...)
+			}
+		}
+	} else {
+		if len(t.tracer.callstack) < 1 {
+			return nil, errors.New("invalid number of calls")
+		}
+		var err error
+		flat, err = flatFromNested(&t.tracer.callstack[0], []int{}, t.config.ConvertParityErrors, t.ctx)
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	res, err := json.Marshal(flat)

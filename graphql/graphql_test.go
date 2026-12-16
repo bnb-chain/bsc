@@ -550,3 +550,15 @@ func newGQLService(t *testing.T, stack *node.Node, shanghai bool, gspec *core.Ge
 	}
 	return handler, chain
 }
+
+func TestFrameSignatureFields(t *testing.T) {
+	tx := &Transaction{tx: types.NewTx(&types.FrameTx{})}
+	ctx := t.Context()
+	r, s, v := tx.R(ctx), tx.S(ctx), tx.V(ctx)
+	if r.ToInt().Sign() != 0 || s.ToInt().Sign() != 0 || v.ToInt().Sign() != 0 {
+		t.Fatal("frame has a top-level signature")
+	}
+	if y, err := tx.YParity(ctx); err != nil || y != nil {
+		t.Fatalf("yParity=%v, err=%v", y, err)
+	}
+}

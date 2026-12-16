@@ -48,6 +48,7 @@ const (
 	Pasteur
 	Jenner
 	Ptolemy
+	PtolemyII
 	BPO1
 	BPO2
 	BPO3
@@ -94,6 +95,7 @@ var forkToString = map[Fork]string{
 	Pasteur:          "Pasteur",
 	Jenner:           "Jenner",
 	Ptolemy:          "Ptolemy",
+	PtolemyII:        "PtolemyII",
 	BPO1:             "BPO1",
 	BPO2:             "BPO2",
 	BPO3:             "BPO3",

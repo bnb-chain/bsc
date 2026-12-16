@@ -825,6 +825,19 @@ func init() {
 	// the EIP150 and EIP158 rulesets.
 	Forks["TangerineWhistle"] = Forks["EIP150"]
 	Forks["SpuriousDragon"] = Forks["EIP158"]
+
+	// Keep the EELS chain ID so that fixture signatures remain valid.
+	// PtolemyII precedes Amsterdam even on the two-fork profile.
+	p := *params.ParliaTestChainConfig
+	p.ChainID = big.NewInt(1)
+	p.HaberTime, p.HaberFixTime, p.BohrTime, p.PascalTime, p.PragueTime = u64(0), u64(0), u64(0), u64(0), u64(0)
+	p.LorentzTime, p.MaxwellTime, p.FermiTime, p.OsakaTime = u64(0), u64(0), u64(0), u64(0)
+	p.MendelTime, p.PasteurTime, p.JennerTime, p.PtolemyTime, p.PtolemyIITime = u64(0), u64(0), u64(0), u64(0), u64(0)
+	p.BlobScheduleConfig = &params.BlobScheduleConfig{Cancun: params.DefaultCancunBlobConfig, Prague: params.DefaultPragueBlobConfigBSC}
+	Forks["PtolemyII"] = &p
+	a := p
+	a.AmsterdamTime = u64(1)
+	Forks["PtolemyIIAmsterdam"] = &a
 }
 
 // AvailableForks returns the set of defined fork names

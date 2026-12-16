@@ -64,6 +64,15 @@ func (p *StateProcessor) chainConfig() *params.ChainConfig {
 	return p.chain.Config()
 }
 
+// An EIP-8141 envelope is always a user transaction, including frames
+// signed by the coinbase or calling a system contract.
+func isSystemTransaction(posa consensus.PoSA, tx *types.Transaction, header *types.Header) (bool, error) {
+	if tx.Type() == types.FrameTxType {
+		return false, nil
+	}
+	return posa.IsSystemTransaction(tx, header)
+}
+
 // Process processes the state changes according to the Ethereum rules by running
 // the transaction messages using the statedb and applying any rewards to both
 // the processor (coinbase) and any included uncles.
@@ -149,7 +158,7 @@ func (p *StateProcessor) Process(ctx context.Context, block *types.Block, stated
 			execIndex.Store(int64(i))
 		}
 		if isPoSA {
-			if isSystemTx, err := posa.IsSystemTransaction(tx, block.Header()); err != nil {
+			if isSystemTx, err := isSystemTransaction(posa, tx, block.Header()); err != nil {
 				return nil, err
 			} else if isSystemTx {
 				systemTxs = append(systemTxs, tx)
@@ -334,6 +343,44 @@ func NewSystemTxStateDB(statedb vm.StateDB, accessList *bal.ConstructionBlockAcc
 	return &systemTxStateDB{StateDB: statedb, accessList: accessList}
 }
 
+// ApplyParliaMessage executes a system call shared by consensus and debug
+// replay. It does not charge intrinsic gas, issue refunds or advance the
+// nonce. Only a successful, included transaction may advance the nonce.
+func ApplyParliaMessage(msg *Message, evm *vm.EVM) (uint64, error) {
+	state := evm.StateDB
+	if evm.ChainConfig().IsCancun(evm.Context.BlockNumber, evm.Context.Time) {
+		rules := evm.GetRules()
+		state.Prepare(rules, msg.From, evm.Context.Coinbase, msg.To, vm.ActivePrecompiles(rules), msg.AccessList)
+	} else {
+		state.ClearAccessList()
+	}
+
+	gasBudget := vm.NewGasBudget(msg.GasLimit, 0)
+	ret, leftOverGas, err := evm.Call(
+		msg.From,
+		*msg.To,
+		msg.Data,
+		gasBudget,
+		msg.Value,
+	)
+	if err != nil {
+		log.Error("apply message failed", "msg", string(ret), "err", err)
+	}
+	return leftOverGas.Used(gasBudget), err
+}
+
+// SystemTxProbeState removes the BAL and tracing wrappers for a speculative
+// system call. It shares the original state; the caller must revert its writes.
+func SystemTxProbeState(db vm.StateDB) vm.StateDB {
+	if wrapped, ok := db.(*systemTxStateDB); ok {
+		db = wrapped.StateDB
+	}
+	if traced, ok := db.(interface{ WithoutHooks() *state.StateDB }); ok {
+		return traced.WithoutHooks()
+	}
+	return db
+}
+
 func (s *systemTxStateDB) Finalise(rules params.Rules) *bal.ConstructionBlockAccessList {
 	list := s.StateDB.Finalise(rules)
 	s.accessList.Merge(list)
@@ -389,7 +436,7 @@ func applyTransactionWithEVM(ctx context.Context, msg *Message, gp *GasPool, sta
 
 	// Add timing measurement
 	var result *ExecutionResult
-	if tx.Gas() > largeTxGasLimit {
+	if msg.IsFrameTx() || msg.GasLimit > largeTxGasLimit {
 		start := time.Now()
 		defer func() {
 			if result != nil && result.UsedGas > largeTxGasLimit {
@@ -425,6 +472,9 @@ func applyTransactionWithEVM(ctx context.Context, msg *Message, gp *GasPool, sta
 		statedb.AccessEvents().Merge(evm.AccessEvents)
 	}
 	receipt = makeReceipt(evm, result, statedb, blockNumber, blockHash, blockTime, tx, gp.CumulativeUsed(), root)
+	if hooks := evm.Config.Tracer; hooks != nil && hooks.OnTxGasUsage != nil && result.GasUsage != nil {
+		hooks.OnTxGasUsage(*result.GasUsage)
+	}
 	if withBloom {
 		receipt.Bloom = types.CreateBloom(receipt)
 	}
@@ -450,7 +500,12 @@ func makeReceipt(evm *vm.EVM, result *ExecutionResult, statedb *state.StateDB, b
 	// The cumulative gas used equals the sum of gasUsed across all preceding
 	// txs with refunded gas deducted.
 	receipt := &types.Receipt{Type: tx.Type(), PostState: root, CumulativeGasUsed: cumulativeGas}
-	if result.Failed() {
+	if tx.Type() == types.FrameTxType {
+		receipt.Payer = result.FramePayer
+		receipt.FrameReceipts = result.FrameReceipts
+		receipt.Status = types.FrameTxStatus(receipt.FrameReceipts)
+		receipt.EffectiveGasPrice = evm.GasPrice.ToBig()
+	} else if result.Failed() {
 		receipt.Status = types.ReceiptStatusFailed
 	} else {
 		receipt.Status = types.ReceiptStatusSuccessful
@@ -467,12 +522,15 @@ func makeReceipt(evm *vm.EVM, result *ExecutionResult, statedb *state.StateDB, b
 	}
 
 	// If the transaction created a contract, store the creation address in the receipt.
-	if tx.To() == nil {
+	if tx.To() == nil && tx.Type() != types.FrameTxType {
 		receipt.ContractAddress = crypto.CreateAddress(evm.TxContext.Origin, tx.Nonce())
 	}
 
 	// Set the receipt logs.
 	receipt.Logs = statedb.GetLogs(tx.Hash(), blockNumber.Uint64(), blockHash, blockTime)
+	if tx.Type() == types.FrameTxType && receipt.Logs == nil {
+		receipt.Logs = []*types.Log{}
+	}
 	receipt.BlockHash = blockHash
 	receipt.BlockNumber = blockNumber
 	receipt.TransactionIndex = uint(statedb.TxIndex())
@@ -538,7 +596,10 @@ func ProcessBeaconBlockRoot(beaconRoot common.Hash, evm *vm.EVM, blockAccessList
 	evm.StateDB.AddAddressToAccessList(params.BeaconRootsAddress)
 
 	// Unchecked system call (EIP-4788), failures are ignored as spec
-	_, _, _ = evm.Call(msg.From, *msg.To, msg.Data, gasBudget, common.U2560)
+	_, _, err := evm.Call(msg.From, *msg.To, msg.Data, gasBudget, common.U2560)
+	if err == nil && evm.GetRules().IsPtolemyII {
+		evm.StateDB.ApplyPendingDelegations()
+	}
 	if evm.StateDB.AccessEvents() != nil {
 		evm.StateDB.AccessEvents().Merge(evm.AccessEvents)
 	}
@@ -573,7 +634,10 @@ func ProcessParentBlockHash(prevHash common.Hash, evm *vm.EVM, blockAccessList *
 	evm.StateDB.AddAddressToAccessList(params.HistoryStorageAddress)
 
 	// Unchecked system call (EIP-2935), failures are ignored as spec
-	_, _, _ = evm.Call(msg.From, *msg.To, msg.Data, gasBudget, common.U2560)
+	_, _, err := evm.Call(msg.From, *msg.To, msg.Data, gasBudget, common.U2560)
+	if err == nil && evm.GetRules().IsPtolemyII {
+		evm.StateDB.ApplyPendingDelegations()
+	}
 	if evm.StateDB.AccessEvents() != nil {
 		evm.StateDB.AccessEvents().Merge(evm.AccessEvents)
 	}
@@ -631,6 +695,9 @@ func processRequestsSystemCall(requests *[][]byte, rules params.Rules, evm *vm.E
 	evm.StateDB.SetTxContext(common.Hash{}, 0, blockAccessIndex)
 	evm.StateDB.AddAddressToAccessList(addr)
 	ret, _, err := evm.Call(msg.From, *msg.To, msg.Data, gasBudget, common.U2560)
+	if err == nil && rules.IsPtolemyII {
+		evm.StateDB.ApplyPendingDelegations()
+	}
 	if evm.StateDB.AccessEvents() != nil {
 		evm.StateDB.AccessEvents().Merge(evm.AccessEvents)
 	}

@@ -79,6 +79,7 @@ var (
 			utils.OverridePasteur,
 			utils.OverrideJenner,
 			utils.OverridePtolemy,
+			utils.OverridePtolemyII,
 			utils.OverrideBPO1,
 			utils.OverrideBPO2,
 			utils.OverrideUBT,
@@ -343,10 +344,16 @@ func initGenesis(ctx *cli.Context) error {
 		utils.Fatalf("invalid genesis file: %v", err)
 	}
 	// Open and initialise both full and light databases
-	stack, _ := makeConfigNode(ctx)
+	stack, cfg := makeConfigNode(ctx)
 	defer stack.Close()
 
 	var overrides core.ChainOverrides
+	if cfg.Eth.OverridePtolemyII != nil {
+		// Respect the adjacent timestamps in TOML when validating the override.
+		overrides.OverridePtolemy = cfg.Eth.OverridePtolemy
+		overrides.OverridePtolemyII = cfg.Eth.OverridePtolemyII
+		overrides.OverrideAmsterdam = cfg.Eth.OverrideAmsterdam
+	}
 	if ctx.IsSet(utils.OverridePassedForkTime.Name) {
 		v := ctx.Uint64(utils.OverridePassedForkTime.Name)
 		overrides.OverridePassedForkTime = &v

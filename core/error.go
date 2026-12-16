@@ -133,6 +133,10 @@ var (
 
 	// -- EIP-7825 errors --
 	ErrGasLimitTooHigh = errors.New("transaction gas limit too high")
+
+	// -- EIP-8141 errors --
+	ErrFrameTxInvalidExecution = errors.New("invalid frame execution")
+	ErrFrameTxBlacklisted      = errors.New("block blacklist account")
 )
 
 // EIP-7702 state transition errors.

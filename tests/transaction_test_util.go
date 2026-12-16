@@ -68,6 +68,20 @@ func (tt *TransactionTest) validateFork(fork *ttFork) error {
 	return nil
 }
 
+// TransactionTestTime selects the named fixture profile when a transaction
+// test has no block timestamp. BSC requires Amsterdam to follow PtolemyII.
+func TransactionTestTime(config *params.ChainConfig) uint64 {
+	if config.PtolemyIITime != nil && config.AmsterdamTime != nil {
+		return *config.AmsterdamTime
+	}
+	return 0
+}
+
+func frameFixtureIntrinsic(tx *types.Transaction, rules params.Rules) (uint64, error) {
+	quote, err := tx.FrameGasQuote(rules, nil)
+	return quote.Intrinsic, err
+}
+
 func (tt *TransactionTest) Run() error {
 	if err := tt.validate(); err != nil {
 		return err
@@ -80,6 +94,13 @@ func (tt *TransactionTest) Run() error {
 		sender, err = types.Sender(signer, tx)
 		if err != nil {
 			return
+		}
+		if tx.Type() == types.FrameTxType {
+			gas, err := frameFixtureIntrinsic(tx, rules)
+			if err != nil {
+				return sender, hash, 0, err
+			}
+			return sender, tx.Hash(), gas, nil
 		}
 		// Intrinsic cost
 		value, overflow := uint256.FromBig(tx.Value())
@@ -127,6 +148,8 @@ func (tt *TransactionTest) Run() error {
 		{"Prague", true},
 		{"Osaka", true},
 		{"Amsterdam", true},
+		{"PtolemyII", false},
+		{"PtolemyIIAmsterdam", false},
 	} {
 		expected := tt.Result[testcase.name]
 		if expected == nil {
@@ -136,9 +159,10 @@ func (tt *TransactionTest) Run() error {
 		if !ok || config == nil {
 			return UnsupportedForkError{Name: testcase.name}
 		}
+		timestamp := TransactionTestTime(config)
 		var (
-			rules  = config.Rules(new(big.Int), testcase.isMerge, 0)
-			signer = types.MakeSigner(config, new(big.Int), 0)
+			rules  = config.Rules(new(big.Int), testcase.isMerge, timestamp)
+			signer = types.MakeSigner(config, new(big.Int), timestamp)
 		)
 		sender, hash, gas, err := validateTx(tt.Txbytes, signer, rules)
 		if err != nil {

@@ -297,6 +297,7 @@ type ChainOverrides struct {
 	OverridePasteur        *uint64
 	OverrideJenner         *uint64
 	OverridePtolemy        *uint64
+	OverridePtolemyII      *uint64
 	OverrideBPO1           *uint64
 	OverrideBPO2           *uint64
 	OverrideUBT            *uint64
@@ -344,6 +345,9 @@ func (o *ChainOverrides) apply(cfg *params.ChainConfig) error {
 	if o.OverridePtolemy != nil {
 		cfg.PtolemyTime = o.OverridePtolemy
 	}
+	if o.OverridePtolemyII != nil {
+		cfg.PtolemyIITime = o.OverridePtolemyII
+	}
 	if o.OverrideAmsterdam != nil {
 		cfg.AmsterdamTime = o.OverrideAmsterdam
 	}
@@ -388,6 +392,9 @@ func SetupGenesisBlockWithOverride(db ethdb.Database, triedb *triedb.Database, g
 		if genesis == nil {
 			log.Info("Writing default BSC mainnet genesis block")
 			genesis = DefaultBSCGenesisBlock()
+			if overrides != nil && overrides.OverridePtolemyII != nil {
+				genesis = genesis.copy()
+			}
 		} else {
 			log.Info("Writing custom genesis block")
 		}
@@ -414,6 +421,9 @@ func SetupGenesisBlockWithOverride(db ethdb.Database, triedb *triedb.Database, g
 		if genesis == nil {
 			log.Info("Writing default main-net genesis block")
 			genesis = DefaultGenesisBlock()
+			if overrides != nil && overrides.OverridePtolemyII != nil {
+				genesis = genesis.copy()
+			}
 		} else {
 			log.Info("Writing custom genesis block")
 		}
@@ -449,6 +459,11 @@ func SetupGenesisBlockWithOverride(db ethdb.Database, triedb *triedb.Database, g
 		return nil, common.Hash{}, nil, errors.New("missing head header")
 	}
 	newCfg := genesis.chainConfigOrDefault(ghash, storedCfg)
+	if overrides != nil && overrides.OverridePtolemyII != nil {
+		// Preserve shared network presets and the stored schedule for CheckCompatible.
+		local := *newCfg
+		newCfg = &local
+	}
 	if err := overrides.apply(newCfg); err != nil {
 		return nil, common.Hash{}, nil, err
 	}
@@ -456,6 +471,17 @@ func SetupGenesisBlockWithOverride(db ethdb.Database, triedb *triedb.Database, g
 	// Sanity-check the new configuration.
 	if err := newCfg.CheckConfigForkOrder(); err != nil {
 		return nil, common.Hash{}, nil, err
+	}
+
+	// A rewind cannot change the system contract state committed at genesis.
+	if storedCfg.PtolemyIITime != nil || newCfg.PtolemyIITime != nil {
+		genesisHeader := rawdb.ReadHeader(db, ghash, 0)
+		if genesisHeader == nil {
+			return nil, common.Hash{}, nil, errors.New("missing genesis header")
+		}
+		if storedCfg.IsPtolemyII(common.Big0, genesisHeader.Time) != newCfg.IsPtolemyII(common.Big0, genesisHeader.Time) {
+			return nil, common.Hash{}, nil, errors.New("cannot change PtolemyII activation at genesis")
+		}
 	}
 
 	// TODO(rjl493456442) better to define the comparator of chain config
@@ -532,9 +558,28 @@ func (g *Genesis) IsUBT() bool {
 	return g.Config.IsUBTGenesis()
 }
 
+// effectiveAlloc includes the expiry verifier for chains born at or after
+// PtolemyII. Do not mutate the input, which may be reused with other overrides.
+func (g *Genesis) effectiveAlloc() types.GenesisAlloc {
+	if !g.Config.IsPtolemyII(common.Big0, g.Timestamp) {
+		return g.Alloc
+	}
+	alloc := make(types.GenesisAlloc, len(g.Alloc)+1)
+	maps.Copy(alloc, g.Alloc)
+	account := alloc[params.FrameTxExpiryVerifier]
+	if account.Balance == nil {
+		account.Balance = new(big.Int)
+	}
+	account.Code = params.FrameTxExpiryVerifierCode
+	account.Nonce = 1
+	alloc[params.FrameTxExpiryVerifier] = account
+	return alloc
+}
+
 // ToBlock returns the genesis block according to genesis specification.
 func (g *Genesis) ToBlock() *types.Block {
-	root, err := hashAlloc(&g.Alloc, g.IsUBT())
+	alloc := g.effectiveAlloc()
+	root, err := hashAlloc(&alloc, g.IsUBT())
 	if err != nil {
 		panic(err)
 	}
@@ -646,14 +691,15 @@ func (g *Genesis) Commit(db ethdb.Database, triedb *triedb.Database, tracer *tra
 		return nil, errors.New("can't start clique chain without signers")
 	}
 	// flush the data to disk and compute the state root
-	root, err := flushAlloc(&g.Alloc, triedb, tracer)
+	alloc := g.effectiveAlloc()
+	root, err := flushAlloc(&alloc, triedb, tracer)
 	if err != nil {
 		return nil, err
 	}
 	block := g.toBlockWithRoot(root)
 
 	// Marshal the genesis state specification and persist.
-	blob, err := json.Marshal(g.Alloc)
+	blob, err := json.Marshal(alloc)
 	if err != nil {
 		return nil, err
 	}
