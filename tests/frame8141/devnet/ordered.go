@@ -101,6 +101,13 @@ func ordered(ctx context.Context, dir, profile string, nodes []*ethclient.Client
 	if err != nil {
 		return err
 	}
+	head, err := c.HeaderByNumber(ctx, nil)
+	if err != nil {
+		return err
+	}
+	if head.Time >= *cfg.PtolemyIITime {
+		return fmt.Errorf("missed pre-P window at block %s, generate a fresh network with a longer -fork-delay", head.Number)
+	}
 	if err := c.SendTransaction(ctx, first); err == nil || !strings.Contains(err.Error(), types.ErrTxTypeNotSupported.Error()) {
 		return fmt.Errorf("pre-P rejection: %v", err)
 	}

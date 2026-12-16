@@ -210,7 +210,10 @@ func verify(g *core.Genesis, m manifest) error {
 	return nil
 }
 
-func writeGenesis(dir, template string, m manifest, future bool) error {
+func writeGenesis(dir, template string, m manifest, future bool, delay time.Duration) error {
+	if delay <= 0 || delay%time.Second != 0 {
+		return errors.New("fork-delay must be a positive whole number of seconds")
+	}
 	alloc, err := allocation(template, m)
 	if err != nil {
 		return err
@@ -222,6 +225,7 @@ func writeGenesis(dir, template string, m manifest, future bool) error {
 	}
 	extra = append(extra, 1)
 	extra = append(extra, make([]byte, crypto.SignatureLength)...)
+	activation := uint64(time.Now().Add(delay).Unix())
 	for _, profile := range profiles {
 		g := &core.Genesis{Config: chainConfig(profile == "a-only"), GasLimit: 100_000_000, Difficulty: big.NewInt(1), Alloc: alloc, ExtraData: extra}
 		if profile == "ptolemy-ii" || profile == "ordered" {
@@ -232,8 +236,7 @@ func writeGenesis(dir, template string, m manifest, future bool) error {
 			g.Alloc[revertTarget] = types.Account{Code: common.FromHex("5f5ffd"), Balance: new(big.Int)}
 		}
 		if profile == "ptolemy-ii" && future {
-			p := uint64(time.Now().Unix()) + 120
-			g.Config.PtolemyIITime = &p
+			g.Config.PtolemyIITime = &activation
 			g.Alloc[params.FrameTxExpiryVerifier] = types.Account{Balance: big.NewInt(291)}
 			for _, v := range m.Validators {
 				g.Alloc[v.Address] = types.Account{Balance: new(big.Int).Mul(big.NewInt(100), big.NewInt(params.Ether))}
@@ -245,9 +248,8 @@ func writeGenesis(dir, template string, m manifest, future bool) error {
 			}
 		}
 		if profile == "ordered" {
-			p := uint64(time.Now().Unix()) + 120
-			a := p + 240
-			g.Config.PtolemyIITime = &p
+			a := activation + 240
+			g.Config.PtolemyIITime = &activation
 			g.Config.AmsterdamTime = &a
 			g.Alloc[params.FrameTxExpiryVerifier] = types.Account{Balance: big.NewInt(291)}
 			g.Alloc[slotTarget] = types.Account{Balance: new(big.Int), Code: common.FromHex("60015f5500")}

@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"time"
 
 	"github.com/prysmaticlabs/prysm/v5/crypto/bls"
 
@@ -50,6 +51,7 @@ func main() {
 	profile := flag.String("exercise", "", "exercise a running ptolemy-ii or ordered network")
 	post := flag.Bool("postfork", false, "exercise observer recovery and migrate the disposable sender after the regular run")
 	future := flag.Bool("future-p", false, "schedule P alone and fund the deployment fixtures in the ptolemy-ii profile")
+	delay := flag.Duration("fork-delay", 2*time.Minute, "time from genesis generation to scheduled P activation, in whole seconds")
 	flag.Parse()
 	if flag.NArg() != 0 || (*future && (*profile != "" || *prepare)) || (*post && *profile == "") || *dir == "" || (*prepare && *template != "") || (*profile != "" && ((*profile != "ptolemy-ii" && *profile != "ordered") || *prepare || *template != "")) {
 		flag.Usage()
@@ -64,7 +66,7 @@ func main() {
 	} else if *prepare {
 		err = prepareNetwork(*dir, m)
 	} else {
-		err = writeGenesis(*dir, *template, m, *future)
+		err = writeGenesis(*dir, *template, m, *future, *delay)
 	}
 	if err != nil {
 		log.Fatal(err)

@@ -96,6 +96,10 @@ the subscriber nor the runner acts as an external builder or sentry.
 Use a fresh root. Prepare the binaries before writing genesis. The first
 fork is scheduled 120 seconds after genesis generation, the second 240
 seconds later. Start the driver while the network is still before P.
+If startup is slow, add `-fork-delay 3m` when generating genesis. This changes
+the initial wait for both ordered and future-P profiles. The gap to Amsterdam
+stays at 240 seconds. Allow for both forks and the samples within the
+12-minute exercise timeout. A missed window requires a fresh directory.
 
 ```sh
 root="$(mktemp -d /tmp/bsc.XXXXXXXX)/frame8141"
@@ -150,7 +154,7 @@ go test -run '^TestFramePoolForkRecovery$' -bench '^BenchmarkFramePoolRevalidati
 After setup, use `"$driver" -dir "$root" -future-p` on a fresh directory
 instead of the normal genesis command. Start `ptolemy-ii` immediately and
 run `"$driver" -dir "$root" -exercise ptolemy-ii` in the other shell before
-the 120-second deadline. Amsterdam stays disabled. This profile additionally
+the scheduled deadline. Amsterdam stays disabled. This profile additionally
 funds the four validator accounts and two counterfactual wallet addresses.
 The driver submits the original pre-fork sample again after P and tests both
 payment arrangements with and without a DEFAULT factory deployment. The

@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/prysmaticlabs/prysm/v5/crypto/bls"
 
@@ -56,7 +57,7 @@ func TestProfiles(t *testing.T) {
 	if err := prepareNetwork(dir, m); err != nil {
 		t.Fatal(err)
 	}
-	if err := writeGenesis(dir, "", m, false); err != nil {
+	if err := writeGenesis(dir, "", m, false, 2*time.Minute); err != nil {
 		t.Fatal(err)
 	}
 	if params.ParliaTestChainConfig.AmsterdamTime != nil || params.ParliaTestChainConfig.JennerTime != nil {
@@ -146,15 +147,31 @@ func TestFutureP(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := writeGenesis(dir, "", m, true); err != nil {
+	for _, delay := range []time.Duration{-time.Second, 0, 1500 * time.Millisecond} {
+		if err := writeGenesis(dir, "", m, true, delay); err == nil {
+			t.Fatalf("accepted fork delay %s", delay)
+		}
+	}
+	const delay = 3 * time.Minute
+	earliest := uint64(time.Now().Add(delay).Unix())
+	if err := writeGenesis(dir, "", m, true, delay); err != nil {
 		t.Fatal(err)
 	}
+	latest := uint64(time.Now().Add(delay).Unix())
 	g, err := readGenesis(dir, "ptolemy-ii")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if g.Config.PtolemyIITime == nil || *g.Config.PtolemyIITime == 0 || g.Config.AmsterdamTime != nil {
+	if g.Config.PtolemyIITime == nil || *g.Config.PtolemyIITime < earliest || *g.Config.PtolemyIITime > latest || g.Config.AmsterdamTime != nil {
 		t.Fatal("expected future P only")
+	}
+	ordered, err := readGenesis(dir, "ordered")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ordered.Config.PtolemyIITime == nil || ordered.Config.AmsterdamTime == nil ||
+		*ordered.Config.PtolemyIITime != *g.Config.PtolemyIITime || *ordered.Config.AmsterdamTime != *g.Config.PtolemyIITime+240 {
+		t.Fatal("inconsistent P or Amsterdam schedule")
 	}
 	for _, sponsored := range []bool{false, true} {
 		factory, wallet, code := deployment(m.Sender, sponsored)
