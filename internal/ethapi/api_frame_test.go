@@ -117,8 +117,10 @@ func TestFrameRPC(t *testing.T) {
 				return types.NewTx(body)
 			}
 			tx := sign(params.Ether)
-			base := newTestBackend(t, 1, gspec, frameRPCEngine{ethash.NewFullFaker()}, func(i int, b *core.BlockGen) {
-				if i == 1 {
+			// Keep the pending candidate on a non-activation block that permits 0x03.
+			const height = params.BlobEligibleBlockInterval
+			base := newTestBackend(t, height-1, gspec, frameRPCEngine{ethash.NewFullFaker()}, func(i int, b *core.BlockGen) {
+				if i == height-1 {
 					b.AddTx(tx)
 				}
 			})

@@ -22,16 +22,20 @@ import (
 	"math/big"
 	"math/rand"
 	"sort"
+	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/consensus"
 	"github.com/ethereum/go-ethereum/consensus/ethash"
 	"github.com/ethereum/go-ethereum/consensus/misc/eip4844"
 	"github.com/ethereum/go-ethereum/core"
+	"github.com/ethereum/go-ethereum/core/paymentlane"
 	"github.com/ethereum/go-ethereum/core/rawdb"
 	"github.com/ethereum/go-ethereum/core/state"
+	"github.com/ethereum/go-ethereum/core/systemcontracts/jenner"
 	"github.com/ethereum/go-ethereum/core/tracing"
 	"github.com/ethereum/go-ethereum/core/txpool"
 	"github.com/ethereum/go-ethereum/core/txpool/blobpool"
@@ -51,6 +55,7 @@ import (
 	"github.com/ethereum/go-ethereum/rlp"
 	"github.com/ethereum/go-ethereum/trie"
 	"github.com/holiman/uint256"
+	"github.com/stretchr/testify/require"
 )
 
 var (
@@ -644,22 +649,52 @@ func closePeers(peers []*ethPeer) {
 	}
 }
 
+// Record the admission result as seen by the fetcher. A missing hash alone
+// cannot distinguish a policy rejection from a decode failure or a dropped reply.
+type frameDeliveryPool struct {
+	*txpool.TxPool
+	results []error
+}
+
+func (p *frameDeliveryPool) Add(txs []*types.Transaction, sync bool) []error {
+	p.results = p.TxPool.Add(txs, sync)
+	return p.results
+}
+
 func TestFrameTransactionDelivery(t *testing.T) {
+	t.Run("PtolemyII", func(t *testing.T) { testFrameTransactionDelivery(t, false) })
+	t.Run("Amsterdam", func(t *testing.T) { testFrameTransactionDelivery(t, true) })
+}
+
+func testFrameTransactionDelivery(t *testing.T, amsterdam bool) {
 	cfg := *params.ParliaTestChainConfig
 	cfg.HaberTime, cfg.HaberFixTime, cfg.BohrTime = new(uint64), new(uint64), new(uint64)
 	cfg.PascalTime, cfg.PragueTime, cfg.LorentzTime = new(uint64), new(uint64), new(uint64)
 	cfg.MaxwellTime, cfg.FermiTime, cfg.OsakaTime = new(uint64), new(uint64), new(uint64)
 	cfg.MendelTime, cfg.PasteurTime, cfg.JennerTime, cfg.PtolemyTime = new(uint64), new(uint64), new(uint64), new(uint64)
 	cfg.PtolemyIITime = new(uint64)
+	if amsterdam {
+		a := uint64(1)
+		cfg.AmsterdamTime = &a
+	}
 	cfg.BlobScheduleConfig = &params.BlobScheduleConfig{Cancun: params.DefaultCancunBlobConfig, Prague: params.DefaultPragueBlobConfigBSC}
 	db := rawdb.NewMemoryDatabase()
 	defer db.Close()
 	genesis := &core.Genesis{Config: &cfg, Alloc: types.GenesisAlloc{testAddr: {Balance: big.NewInt(1e18)}}, GasLimit: 30_000_000, Difficulty: big.NewInt(1)}
-	chain, err := core.NewBlockChain(db, genesis, ethash.NewFaker(), nil)
+	genesis.Alloc[paymentlane.ContractAddress] = types.Account{Code: common.FromHex(strings.TrimSpace(jenner.RialtoPaymentLaneContract)), Balance: new(big.Int)}
+	engine := struct{ consensus.Engine }{&mockParlia{Engine: ethash.NewFullFaker()}}
+	chain, err := core.NewBlockChain(db, genesis, engine, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer chain.Stop()
+	// The next block can carry ordinary blobs and neither fork is activating.
+	_, blocks, _ := core.GenerateChainWithGenesis(genesis, engine, params.BlobEligibleBlockInterval-1, nil)
+	_, err = chain.InsertChain(blocks)
+	require.NoError(t, err)
+	head := chain.CurrentBlock()
+	require.True(t, eip4844.IsBlobEligibleBlock(&cfg, head.Number.Uint64()+1, head.Time))
+	require.Equal(t, amsterdam, cfg.IsAmsterdam(head.Number, head.Time))
 	frames := framepool.New(framepool.DefaultConfig, chain, nil)
 	pool, err := txpool.New(1, chain, []txpool.SubPool{frames})
 	if err != nil {
@@ -667,7 +702,8 @@ func TestFrameTransactionDelivery(t *testing.T) {
 	}
 	defer pool.Close()
 	blobs := newTestTxPool()
-	h, err := newHandler(&handlerConfig{Database: db, Chain: chain, TxPool: pool, BlobPool: blobs, Network: 2, Sync: ethconfig.FullSync, BloomCache: 1})
+	observed := &frameDeliveryPool{TxPool: pool}
+	h, err := newHandler(&handlerConfig{Database: db, Chain: chain, TxPool: observed, BlobPool: blobs, Network: 2, Sync: ethconfig.FullSync, BloomCache: 1})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -712,21 +748,53 @@ func TestFrameTransactionDelivery(t *testing.T) {
 		return types.NewTx(body)
 	}
 	blocked, blob, valid := makeTx(true, false), makeTx(false, true), makeTx(false, false)
+	require.NoError(t, blob.FrameTxValidateStatic())
+	events := make(chan core.NewTxsEvent, 4)
+	sub := pool.SubscribeTransactions(events, false)
+	defer sub.Unsubscribe()
+	require.ErrorIs(t, pool.Add([]*types.Transaction{blob}, true)[0], types.ErrFrameTxBlobsNotSupported)
+	require.False(t, pool.Has(blob.Hash()))
 	start := accountBlacklistPeerCounter.Snapshot().Count()
-	announce := &eth.NewPooledTransactionHashesPacket71{Types: []byte{types.FrameTxType}, Sizes: []uint32{uint32(blocked.Size())}, Hashes: []common.Hash{blocked.Hash()}}
+	require.NoError(t, h.peers.registerPeer(peer, nil, nil))
+	defer h.peers.unregisterPeer(peer.ID())
+	announce := &eth.NewPooledTransactionHashesPacket71{}
+	var list rlp.RawList[*types.Transaction]
+	for _, tx := range []*types.Transaction{blocked, blob, valid} {
+		require.NoError(t, list.Append(tx))
+		announce.Types = append(announce.Types, tx.Type())
+		announce.Sizes = append(announce.Sizes, uint32(tx.Size()))
+		announce.Hashes = append(announce.Hashes, tx.Hash())
+	}
 	handle(announce)
 	handle(announce)
 	if accountBlacklistPeerCounter.Snapshot().Count() != start {
 		t.Fatal("announcement treated as a full transaction")
 	}
-	var list rlp.RawList[*types.Transaction]
-	for _, tx := range []*types.Transaction{blocked, blob, valid} {
-		if err := list.Append(tx); err != nil {
-			t.Fatal(err)
-		}
-	}
-	handle(&eth.PooledTransactionsPacket{List: list})
+	// Wait for an actual GetPooledTransactions request on the peer pipe.
+	timer := time.AfterFunc(5*time.Second, func() { remote.Close() })
+	defer timer.Stop()
+	msg, err := remote.ReadMsg()
+	require.NoError(t, err)
+	require.EqualValues(t, eth.GetPooledTransactionsMsg, msg.Code)
+	var request eth.GetPooledTransactionsPacket
+	require.NoError(t, msg.Decode(&request))
+	require.ElementsMatch(t, announce.Hashes, request.GetPooledTransactionsRequest)
+
+	handle(&eth.PooledTransactionsPacket{RequestId: request.RequestId, List: list})
+	require.Len(t, observed.results, 3)
+	require.ErrorIs(t, observed.results[1], types.ErrFrameTxBlobsNotSupported)
+	require.NoError(t, observed.results[2])
 	handle(&eth.TransactionsPacket{RawList: list})
+	require.Len(t, observed.results, 3)
+	require.ErrorIs(t, observed.results[1], types.ErrFrameTxBlobsNotSupported)
+	require.Nil(t, pool.GetRLP(blob.Hash(), eth.ETH71))
+	select {
+	case ev := <-events:
+		require.Len(t, ev.Txs, 1)
+		require.Equal(t, valid.Hash(), ev.Txs[0].Hash())
+	case <-time.After(3 * time.Second):
+		t.Fatal("valid transaction was not announced")
+	}
 	if n := accountBlacklistPeerCounter.Snapshot().Count() - start; n != 2 {
 		t.Fatalf("blacklist count %d", n)
 	}
