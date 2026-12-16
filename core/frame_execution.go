@@ -67,9 +67,9 @@ func ApplyFramePrefix(evm *vm.EVM, msg *Message, gp *GasPool, prefixEnd int) (*F
 }
 
 func (st *stateTransition) prepareFrameState(rules params.Rules) {
+	// PROOF has its own warm set. Other frames access protocol verifier
+	// addresses under the same cold/warm rules as ordinary accounts.
 	st.state.Prepare(rules, st.msg.From, st.evm.Context.Coinbase, nil, vm.ActivePrecompiles(rules), nil)
-	st.state.AddAddressToAccessList(params.Secp256k1VerifierAddress)
-	st.state.AddAddressToAccessList(params.LeanSphincsVerifierAddress)
 }
 
 // executeFrameTransaction keeps the state changes and the block gas

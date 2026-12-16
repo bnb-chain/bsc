@@ -71,6 +71,30 @@ func signedFrameSequence(t *testing.T, amsterdam bool, tail []types.Frame) (*vm.
 	return evm, db, tx, msg
 }
 
+func TestFrameProtocolVerifierWarmth(t *testing.T) {
+	// The proof in signedFrameSequence uses the secp256k1 verifier. Its
+	// private warm set must not leak into the two following BALANCE reads.
+	for _, amsterdam := range []bool{false, true} {
+		cold := params.ColdAccountAccessCostEIP2929
+		if amsterdam {
+			cold = params.ColdAccountAccessAmsterdam
+		}
+		for _, verifier := range []common.Address{params.Secp256k1VerifierAddress, params.LeanSphincsVerifierAddress} {
+			target := common.Address{0xaa}
+			frame := types.Frame{Mode: types.ModeDefault, Target: &target, GasLimits: types.Limits{Execution: 10000}}
+			evm, db, _, msg := signedFrameSequence(t, amsterdam, []types.Frame{frame, frame})
+			code := append([]byte{byte(vm.PUSH20)}, verifier[:]...)
+			db.SetCode(target, append(code, byte(vm.BALANCE), byte(vm.STOP)), tracing.CodeChangeUnspecified)
+			result, err := ApplyMessage(evm, msg, nil)
+			require.NoError(t, err)
+			require.Len(t, result.FrameReceipts, 4)
+			// Each entry pays for its target, PUSH20 and the account read.
+			require.Equal(t, 2*cold+3, result.FrameReceipts[2].GasUsed)
+			require.Equal(t, 2*params.WarmStorageReadCostEIP2929+3, result.FrameReceipts[3].GasUsed)
+		}
+	}
+}
+
 func TestFrameExecutionBatch(t *testing.T) {
 	bob, revert, carol, after := common.Address{2}, common.Address{3}, common.Address{4}, common.Address{5}
 	for _, a := range []bool{false, true} {
