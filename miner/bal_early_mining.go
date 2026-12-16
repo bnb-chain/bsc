@@ -28,8 +28,12 @@ type earlyWork struct {
 	*core.EarlyMiningRequest
 	chain      *parlia.BALEarlyMiningChain
 	generation uint64
-	input      workInput // Set before sending the result.
-	result     chan *environment
+	result     chan earlyResult
+}
+
+type earlyResult struct {
+	env   *environment
+	input workInput
 }
 
 // Capture the execution inputs before filling changes GasUsed and BlobGasUsed.
@@ -129,7 +133,7 @@ func (w *worker) buildEarlyWork(p *parlia.Parlia, req *core.EarlyMiningRequest) 
 	}
 	timeout := time.AfterFunc(remaining, req.Cancel)
 	defer timeout.Stop()
-	e := &earlyWork{EarlyMiningRequest: req, chain: chain, generation: generation, result: make(chan *environment)}
+	e := &earlyWork{EarlyMiningRequest: req, chain: chain, generation: generation, result: make(chan earlyResult)}
 	defer close(e.result)
 	w.earlyWork.Store(e)
 	defer w.earlyWork.Store(nil)
@@ -164,7 +168,7 @@ func (w *worker) buildEarlyWork(p *parlia.Parlia, req *core.EarlyMiningRequest) 
 		}
 		return !isClosed(req.Canceled())
 	}
-	e.input = env.input()
+	input := env.input()
 	included := mapset.NewThreadUnsafeSet[common.Hash]()
 	for _, tx := range req.Parent.Transactions() {
 		included.Add(tx.Hash())
@@ -194,7 +198,7 @@ func (w *worker) buildEarlyWork(p *parlia.Parlia, req *core.EarlyMiningRequest) 
 		return
 	}
 	select {
-	case e.result <- env:
+	case e.result <- earlyResult{env: env, input: input}:
 		env = nil // ownership moves to commitWork
 	case <-req.Canceled():
 	}
@@ -270,15 +274,16 @@ func (w *worker) makeEarlyEnv(early *earlyWork, coinbase common.Address) (*envir
 
 func (w *worker) takeEarlyWork(e *earlyWork, input workInput) *environment {
 	select {
-	case env := <-e.result:
-		return w.checkEarlyWork(e, env, input)
+	case result := <-e.result:
+		return w.checkEarlyWork(e, result, input)
 	default:
 		e.Cancel()
 		return nil
 	}
 }
 
-func (w *worker) checkEarlyWork(e *earlyWork, env *environment, input workInput) *environment {
+func (w *worker) checkEarlyWork(e *earlyWork, result earlyResult, input workInput) *environment {
+	env := result.env
 	if env == nil {
 		return nil
 	}
@@ -291,7 +296,7 @@ func (w *worker) checkEarlyWork(e *earlyWork, env *environment, input workInput)
 		return w.isRunning() && !w.syncing.Load() && w.earlyGeneration.Load() == generation &&
 			p.IsMiningSigner(signer) && time.Now().Before(expires) && w.chain.CurrentBlock().Hash() == parentHash
 	}
-	if isClosed(e.Canceled()) || e.input != input || env.header.ParentHash != parentHash ||
+	if isClosed(e.Canceled()) || result.input != input || env.header.ParentHash != parentHash ||
 		!time.Now().Before(slot) || !env.guard() {
 		env.discard()
 		return nil

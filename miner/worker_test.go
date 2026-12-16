@@ -32,6 +32,8 @@ import (
 	"github.com/ethereum/go-ethereum/core"
 	"github.com/ethereum/go-ethereum/core/paymentlane"
 	"github.com/ethereum/go-ethereum/core/rawdb"
+	"github.com/ethereum/go-ethereum/core/state"
+	"github.com/ethereum/go-ethereum/core/tracing"
 	"github.com/ethereum/go-ethereum/core/txpool"
 	"github.com/ethereum/go-ethereum/core/txpool/legacypool"
 	"github.com/ethereum/go-ethereum/core/types"
@@ -333,6 +335,29 @@ func TestBidBlockAccessListValidation(t *testing.T) {
 	}
 }
 
+func TestPickBestLocalWork(t *testing.T) {
+	db := state.NewDatabaseForTesting()
+	work := func(reward uint64) *environment {
+		s, err := state.New(types.EmptyRootHash, db)
+		require.NoError(t, err)
+		s.SetBalance(consensus.SystemAddress, uint256.NewInt(reward), tracing.BalanceChangeUnspecified)
+		return &environment{state: s}
+	}
+	early, normal := work(3), work(2)
+	best, fallback, reward := pickBestLocalWork([]*environment{early, work(1), normal}, early)
+	require.Same(t, early, best)
+	require.Same(t, normal, fallback)
+	require.Equal(t, uint64(3), reward.Uint64())
+
+	tied := work(3)
+	best, fallback, _ = pickBestLocalWork([]*environment{early, tied}, early)
+	require.Same(t, tied, best)
+	require.Nil(t, fallback)
+	best, fallback, _ = pickBestLocalWork([]*environment{early}, early)
+	require.Same(t, early, best)
+	require.Nil(t, fallback)
+}
+
 func TestBALEarlyMiningMatchesCommittedParent(t *testing.T) {
 	t.Run("handover", func(t *testing.T) { testEarlyWork(t, true) })
 	t.Run("same validator", func(t *testing.T) { testEarlyWork(t, false) })
@@ -399,7 +424,7 @@ func testEarlyWork(t *testing.T, handover bool) {
 	e := &earlyWork{
 		EarlyMiningRequest: &core.EarlyMiningRequest{Parent: block},
 		chain:              p.NewBALEarlyMiningChain(chain, parent, signer),
-		result:             make(chan *environment, 1),
+		result:             make(chan earlyResult, 1),
 	}
 	require.NotNil(t, e.chain)
 	early, err := w.makeEarlyEnv(e, signer)
@@ -411,7 +436,7 @@ func testEarlyWork(t *testing.T, handover bool) {
 	require.Nil(t, chain.GetHeaderByHash(block.Hash()))
 	_, err = p.NextInTurnValidator(chain, parent)
 	require.Error(t, err, "candidate snapshot leaked into the canonical cache")
-	e.input = early.input()
+	input := early.input()
 	tx := types.MustSignNewTx(key, early.signer, &types.LegacyTx{Nonce: 1, Gas: 30000, GasPrice: big.NewInt(1_000_000_000), To: &common.Address{1}, Value: common.Big1})
 	execute := func(env *environment) {
 		env.state.SetTxContext(tx.Hash(), 0, 1)
@@ -426,7 +451,7 @@ func testEarlyWork(t *testing.T, handover bool) {
 	normal, err := w.prepareWork(&generateParams{coinbase: signer}, false)
 	require.NoError(t, err)
 	defer normal.discard()
-	e.result <- early
+	e.result <- earlyResult{env: early, input: input}
 	require.Same(t, early, w.takeEarlyWork(e, normal.input()))
 	execute(normal)
 	require.Equal(t, normal.header.GasUsed, early.header.GasUsed)
@@ -438,28 +463,41 @@ func testEarlyWork(t *testing.T, handover bool) {
 	require.NoError(t, early.state.Error())
 	synctest.Test(t, func(t *testing.T) {
 		var signed int
+		var stopOnSign chan struct{}
 		p.Authorize(signer, func(accounts.Account, string, []byte) ([]byte, error) {
 			signed++
+			if stopOnSign != nil {
+				close(stopOnSign)
+			}
 			w.setGasTip(big.NewInt(1)) // A new tip only affects future work.
 			return make([]byte, crypto.SignatureLength), nil
 		}, nil)
 		w.resultCh = make(chan *types.Block, 1)
 		h := types.CopyHeader(early.header)
-		seal := func() {
+		seal := func(stop chan struct{}) {
 			h.Time = uint64(time.Now().Unix()) + 1
 			task := &task{block: types.NewBlockWithHeader(h), guard: early.guard}
-			require.NoError(t, w.sealTask(task, make(chan struct{})))
+			require.NoError(t, w.sealTask(task, stop))
 			synctest.Wait()
 		}
-		seal()
+		seal(nil)
 		time.Sleep(2 * time.Second)
 		require.Len(t, w.resultCh, 1)
 		<-w.resultCh
 
-		seal()
+		stopOnSign = make(chan struct{})
+		seal(stopOnSign)
+		time.Sleep(2 * time.Second)
+		synctest.Wait()
+		require.Equal(t, 2, signed)
+		require.Empty(t, w.resultCh)
+
+		stopOnSign = nil
+		seal(nil)
 		w.stop()
 		time.Sleep(2 * time.Second)
-		require.Equal(t, 1, signed)
+		synctest.Wait()
+		require.Equal(t, 2, signed)
 		require.Empty(t, w.resultCh)
 	})
 }

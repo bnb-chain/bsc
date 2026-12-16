@@ -1454,6 +1454,26 @@ func (w *worker) delay(chain miningChain, header *types.Header, leftOver *time.D
 	return d
 }
 
+// Prefer normal work on ties and keep it available if early assembly fails.
+func pickBestLocalWork(workList []*environment, early *environment) (best, fallback *environment, reward *uint256.Int) {
+	for _, work := range workList {
+		if work == early {
+			continue
+		}
+		balance := work.state.GetBalance(consensus.SystemAddress)
+		if best == nil || balance.Cmp(reward) > 0 {
+			best, reward = work, balance
+		}
+	}
+	if early != nil {
+		balance := early.state.GetBalance(consensus.SystemAddress)
+		if best == nil || balance.Cmp(reward) > 0 {
+			return early, best, balance
+		}
+	}
+	return best, nil, reward
+}
+
 // commitWork generates several new sealing tasks based on the parent block
 // and submit them to the sealer.
 func (w *worker) commitWork(interruptCh chan int32, timestamp int64, early *earlyWork) {
@@ -1490,6 +1510,7 @@ func (w *worker) commitWork(interruptCh chan int32, timestamp int64, early *earl
 	parent := w.chain.CurrentBlock()
 	parentHash := parent.Hash()
 	var initial workInput
+	var earlyCandidate *environment
 	// workList clean up
 	defer func() {
 		for _, wk := range workList {
@@ -1520,9 +1541,10 @@ LOOP:
 			// Keep the canonical inputs for validation, but skip a second fill.
 			select {
 			case candidate := <-early.result:
-				if env := w.checkEarlyWork(early, candidate, initial); env != nil {
+				earlyCandidate = w.checkEarlyWork(early, candidate, initial)
+				if earlyCandidate != nil {
 					work.discard()
-					workList[0] = env
+					workList[0] = earlyCandidate
 					break LOOP
 				}
 			case <-early.Canceled():
@@ -1654,26 +1676,12 @@ LOOP:
 		}
 	}
 	if early != nil && w.config.NormalMining {
-		if work := w.takeEarlyWork(early, initial); work != nil {
-			workList = append(workList, work)
+		earlyCandidate = w.takeEarlyWork(early, initial)
+		if earlyCandidate != nil {
+			workList = append(workList, earlyCandidate)
 		}
 	}
-	// get the most profitable work
-	var fallback *environment
-	bestWork := workList[0]
-	bestReward := new(uint256.Int)
-	for i, wk := range workList {
-		balance := wk.state.GetBalance(consensus.SystemAddress)
-		log.Debug("Get the most profitable work", "index", i, "balance", balance, "bestReward", bestReward)
-		if balance.Cmp(bestReward) > 0 {
-			// Early work is appended after all normal rounds.
-			if wk.guard != nil && bestWork.guard == nil {
-				fallback = bestWork
-			}
-			bestWork = wk
-			bestReward = balance
-		}
-	}
+	bestWork, fallback, bestReward := pickBestLocalWork(workList, earlyCandidate)
 
 	// when out-turn, use bestWork to prevent bundle leakage.
 	// when in-turn, compare with remote work.
@@ -1778,7 +1786,7 @@ LOOP:
 		}
 	}
 
-	if err := w.commit(bestWork, w.fullTaskHook, start); err != nil && bestWork.guard != nil {
+	if err := w.commit(bestWork, w.fullTaskHook, start); err != nil && bestWork == earlyCandidate {
 		if fallback == nil || errors.Is(err, errBlockInterruptedByNewHead) || !bestWork.guard() ||
 			time.Now().UnixMilli() >= int64(fallback.header.MilliTimestamp()) {
 			return
