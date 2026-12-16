@@ -123,6 +123,10 @@ const (
 	TxBaseCost2780  uint64 = 12000
 	TxValueCost2780 uint64 = 6000
 
+	// EIP-7851 charges a write only when the delegation indicator changes.
+	SetSelfDelegateWriteGasPtolemyII uint64 = 12500
+	SetSelfDelegateWriteGas          uint64 = AccountWriteAmsterdam
+
 	// EIP-8038: state-access gas cost update (Amsterdam).
 	ColdAccountAccessAmsterdam         uint64 = 3000  // COLD_ACCOUNT_ACCESS: cold touch of an account
 	WarmAccountAccessAmsterdam         uint64 = 100   // WARM_ACCESS: warm touch of an account

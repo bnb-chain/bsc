@@ -8,7 +8,10 @@ import (
 	"os"
 	"testing"
 
+	"github.com/ethereum/go-ethereum/core/types"
+	"github.com/ethereum/go-ethereum/params"
 	"github.com/ethereum/go-ethereum/rlp"
+	"github.com/holiman/uint256"
 )
 
 // Keep the wire layout and prices independent of the implementation under test.
@@ -47,10 +50,14 @@ func TestFrameGasVectors(t *testing.T) {
 	}
 	for _, vector := range vectors {
 		t.Run(vector.Name, func(t *testing.T) {
-			var dataTokens, rlpTokens, size uint64
-			for _, frame := range vector.Frames {
+			var dataTokens, rlpTokens, size, execution uint64
+			frames := make([]types.Frame, len(vector.Frames))
+			for i, frame := range vector.Frames {
 				raw, err := hex.DecodeString(frame)
 				if err != nil {
+					t.Fatal(err)
+				}
+				if err := rlp.DecodeBytes(raw, &frames[i]); err != nil {
 					t.Fatal(err)
 				}
 				var f encodedFrame
@@ -72,6 +79,7 @@ func TestFrameGasVectors(t *testing.T) {
 				tokens := func(b []byte) uint64 {
 					return uint64(4*len(b) - 3*(bytes.Count(b, []byte{0})-witnessZeros))
 				}
+				execution += f.Limits[0]
 				dataTokens += tokens(f.Data)
 				rlpTokens += tokens(raw)
 				size += uint64(len(raw))
@@ -85,6 +93,26 @@ func TestFrameGasVectors(t *testing.T) {
 			}
 			if got := (prices{12000 + cost, 12000 + 64*size}); got != vector.Amsterdam {
 				t.Errorf("Amsterdam = %+v, want %+v", got, vector.Amsterdam)
+			}
+			tx := types.NewTx(&types.FrameTx{
+				ChainID: uint256.NewInt(56),
+				Frames:  frames,
+				Fees:    types.Fees{MaxFee: new(uint256.Int), MaxPriorityFeePerGas: new(uint256.Int)},
+			})
+			for _, amsterdam := range []bool{false, true} {
+				rules := params.Rules{IsInBSC: true, IsPtolemyII: true, IsAmsterdam: amsterdam}
+				quote, err := tx.FrameGasQuote(rules, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				want := vector.PtolemyII
+				if amsterdam {
+					want = vector.Amsterdam
+				}
+				if (prices{quote.Intrinsic, quote.Floor}) != want || quote.Execution != max(want.Intrinsic+execution, want.Floor) ||
+					quote.State != 0 || quote.MaxGas != quote.Execution {
+					t.Fatalf("Amsterdam=%t: quote %+v, want %+v plus %d execution", amsterdam, quote, want, execution)
+				}
 			}
 		})
 	}

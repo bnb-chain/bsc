@@ -658,24 +658,28 @@ func FrameTxBudgetTotals(frames []Frame) (execution, state uint64) {
 // regardless of execution: the base cost, the per-frame cost, and the value
 // transfer cost of each value-bearing frame with an explicit target other
 // than the sender.
-func frameTxMandatoryGas(frames []Frame, sender common.Address) uint64 {
-	gas := params.FrameTxIntrinsicGas + uint64(len(frames))*params.FrameTxPerFrameGas
+func frameTxMandatoryGas(frames []Frame, sender common.Address, base, transfer uint64) uint64 {
+	gas := base + uint64(len(frames))*params.FrameTxPerFrameGas
 	for i := range frames {
 		frame := &frames[i]
 		if frame.Value != nil && !frame.Value.IsZero() && frame.Target != nil && *frame.Target != sender {
-			gas += params.TxValueCost2780
+			gas += transfer
 		}
 	}
 	return gas
 }
 
-// FrameTxIntrinsicGas computes the intrinsic execution gas of an EIP-8141
+// FrameTxIntrinsicGas computes the Amsterdam intrinsic gas of an EIP-8141
 // frame transaction: the mandatory costs plus the standard calldata cost of
 // the frames' data. Unlike other transaction types there is no recipient
 // component: target access is paid during frame execution from each frame's
 // own execution gas budget, and verifying a proof from its proof frame's.
 func FrameTxIntrinsicGas(frames []Frame, sender common.Address) (uint64, error) {
-	gas := frameTxMandatoryGas(frames, sender)
+	return frameTxIntrinsicGas(frames, sender, params.FrameTxIntrinsicGas, params.TxValueCost2780)
+}
+
+func frameTxIntrinsicGas(frames []Frame, sender common.Address, base, transfer uint64) (uint64, error) {
+	gas := frameTxMandatoryGas(frames, sender, base, transfer)
 	dataLen, z := frameTxChargedData(frames)
 	if dataLen > 0 {
 		nz := dataLen - z
