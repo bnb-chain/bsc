@@ -20,12 +20,17 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"math/big"
 	"os"
 	"testing"
 	"time"
 
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/core/state"
+	"github.com/ethereum/go-ethereum/core/types"
+	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/params"
+	"github.com/ethereum/go-ethereum/rlp"
 )
 
 // precompiledTest defines the input/output pairs for precompiled contract tests.
@@ -481,6 +486,103 @@ func TestDoubleSignSlash(t *testing.T) {
 	input := common.Hex2Bytes(tc.Input)
 	checkBSCPrecompileCache(t, &verifyDoubleSignEvidence{}, params.Rules{IsFeynman: true}, 0x68, input)
 	checkBSCPrecompileCache(t, &verifyDoubleSignEvidenceJenner{}, params.Rules{IsJenner: true}, 0x68, input)
+}
+
+func TestDoubleSignAmsterdam(t *testing.T) {
+	key, err := crypto.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	chainID := big.NewInt(56)
+	height := big.NewInt(42)
+	want := append(crypto.PubkeyToAddress(key.PublicKey).Bytes(), height.FillBytes(make([]byte, 32))...)
+	encode := func(v any) []byte {
+		b, err := rlp.EncodeToBytes(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	// Sign before or after adding the optional fields to exercise both encodings.
+	header := func(root byte, extended, slot, modern bool) []byte {
+		h := &types.Header{
+			Root: common.Hash{root}, Number: height, Difficulty: big.NewInt(1),
+			Extra: make([]byte, extraSeal), BaseFee: big.NewInt(1),
+			WithdrawalsHash: new(common.Hash), BlobGasUsed: new(uint64),
+			ExcessBlobGas: new(uint64), ParentBeaconRoot: new(common.Hash),
+			RequestsHash: new(common.Hash),
+		}
+		hash := types.SealHash(h, chainID)
+		if extended {
+			h.BlockAccessListHash = &common.Hash{1}
+		}
+		if slot {
+			n := height.Uint64()
+			h.SlotNumber = &n
+		}
+		if modern {
+			hash = types.SealHash(h, chainID)
+		}
+		sig, err := crypto.Sign(hash[:], key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		h.Extra = sig
+		return encode(h)
+	}
+	addr := common.BytesToAddress([]byte{0x68})
+	db, err := state.New(types.EmptyRootHash, state.NewDatabaseForTesting())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name                   string
+		extended, slot, modern bool
+	}{
+		{"legacy", false, false, false},
+		{"BAL/old", true, false, false},
+		{"BAL/new", true, false, true},
+		{"BAL+slot/old", true, true, false},
+		{"BAL+slot/new", true, true, true},
+	} {
+		input := encode(DoubleSignEvidence{
+			ChainId:      chainID,
+			HeaderBytes1: header(1, tc.extended, tc.slot, tc.modern),
+			HeaderBytes2: header(2, tc.extended, tc.slot, tc.modern),
+		})
+		t.Run(tc.name, func(t *testing.T) {
+			activation := uint64(100)
+			// Jenner may activate before Amsterdam or at the same time.
+			for _, jennerTime := range []uint64{0, activation} {
+				config := params.ChainConfig{
+					Parlia: &params.ParliaConfig{}, LondonBlock: big.NewInt(0),
+					PasteurTime: new(uint64), JennerTime: &jennerTime, AmsterdamTime: &activation,
+				}
+				cache := NewPrecompileCache()
+				// Reuse the cache across activation and a reorg back across the fork.
+				for _, timestamp := range []uint64{activation - 1, activation, activation - 1} {
+					rules := config.Rules(height, false, timestamp)
+					jenner, amsterdam := timestamp >= jennerTime, timestamp >= activation
+					gas := params.DoubleSignEvidenceVerifyGas
+					if jenner {
+						gas += uint64(len(input)) * params.DoubleSignEvidenceVerifyPerByteGas
+					}
+					p := (*activePrecompiledContracts(rules))[addr]
+					got, left, err := RunPrecompiledContract(db, p, addr, input, NewGasBudget(gas, 0), nil, rules, cache, BlockContext{})
+					if left.ExecutionGas != 0 || left.UsedExecutionGas != gas {
+						t.Errorf("Jenner=%v Amsterdam=%v: gas left %v", jenner, amsterdam, left)
+					}
+					if tc.extended && tc.modern != amsterdam {
+						if err != errInvalidEvidence || len(got) != 0 {
+							t.Errorf("Jenner=%v Amsterdam=%v: expected invalid evidence, got %x, %v", jenner, amsterdam, got, err)
+						}
+					} else if err != nil || !bytes.Equal(got, want) {
+						t.Errorf("Jenner=%v Amsterdam=%v: got %x, %v, want %x", jenner, amsterdam, got, err, want)
+					}
+				}
+			}
+		})
+	}
 }
 
 func TestDoubleSignSlashFailure(t *testing.T) {

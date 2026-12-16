@@ -460,6 +460,10 @@ var PrecompiledContractsJenner = PrecompiledContracts{
 	common.BytesToAddress([]byte{0x1, 0x00}): &p256Verify{eip7951: true},
 }
 
+// PrecompiledContractsAmsterdam keeps Jenner pricing and addresses. A separate
+// set isolates cached 0x68 results across the signing rule change.
+var PrecompiledContractsAmsterdam = maps.Clone(PrecompiledContractsJenner)
+
 // PrecompiledContractsP256Verify contains the precompiled Ethereum
 // contract specified in EIP-7212. This is exported for testing purposes.
 var PrecompiledContractsP256Verify = PrecompiledContracts{
@@ -495,6 +499,10 @@ var (
 )
 
 func init() {
+	PrecompiledContractsAmsterdam[common.BytesToAddress([]byte{0x68})] = &verifyDoubleSignEvidenceJenner{
+		verifyDoubleSignEvidence{amsterdam: true},
+	}
+
 	for k := range PrecompiledContractsHomestead {
 		PrecompiledAddressesHomestead = append(PrecompiledAddressesHomestead, k)
 	}
@@ -573,6 +581,8 @@ func activePrecompiledContracts(rules params.Rules) *PrecompiledContracts {
 		return &PrecompiledContractsVerkle
 	case rules.IsBogota:
 		return &PrecompiledContractsOsaka
+	case rules.IsJenner && rules.IsAmsterdam:
+		return &PrecompiledContractsAmsterdam
 	case rules.IsJenner:
 		return &PrecompiledContractsJenner
 	case rules.IsPasteur:
@@ -2167,7 +2177,9 @@ func (c *p256Verify) NormalizeInput(input []byte) ([]byte, bool) {
 }
 
 // verifyDoubleSignEvidence implements bsc header verification precompile.
-type verifyDoubleSignEvidence struct{}
+type verifyDoubleSignEvidence struct {
+	amsterdam bool
+}
 
 // RequiredGas returns the gas required to execute the pre-compiled contract.
 func (c *verifyDoubleSignEvidence) RequiredGas(input []byte) uint64 {
@@ -2242,7 +2254,12 @@ func (c *verifyDoubleSignEvidence) Run(input []byte) ([]byte, error) {
 		return nil, errInvalidEvidence
 	}
 
-	// check sig
+	// Before Amsterdam the signing payload ignored both optional fields,
+	// even when present in calldata. These headers are local to this call.
+	if !c.amsterdam {
+		header1.BlockAccessListHash, header1.SlotNumber = nil, nil
+		header2.BlockAccessListHash, header2.SlotNumber = nil, nil
+	}
 	msgHash1 := types.SealHash(header1, evidence.ChainId)
 	msgHash2 := types.SealHash(header2, evidence.ChainId)
 	if bytes.Equal(msgHash1.Bytes(), msgHash2.Bytes()) {
