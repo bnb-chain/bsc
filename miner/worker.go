@@ -1659,12 +1659,17 @@ LOOP:
 		}
 	}
 	// get the most profitable work
+	var fallback *environment
 	bestWork := workList[0]
 	bestReward := new(uint256.Int)
 	for i, wk := range workList {
 		balance := wk.state.GetBalance(consensus.SystemAddress)
 		log.Debug("Get the most profitable work", "index", i, "balance", balance, "bestReward", bestReward)
 		if balance.Cmp(bestReward) > 0 {
+			// Early work is appended after all normal rounds.
+			if wk.guard != nil && bestWork.guard == nil {
+				fallback = bestWork
+			}
 			bestWork = wk
 			bestReward = balance
 		}
@@ -1774,7 +1779,20 @@ LOOP:
 	}
 
 	if err := w.commit(bestWork, w.fullTaskHook, start); err != nil && bestWork.guard != nil {
-		return
+		if fallback == nil || errors.Is(err, errBlockInterruptedByNewHead) || !bestWork.guard() ||
+			time.Now().UnixMilli() >= int64(fallback.header.MilliTimestamp()) {
+			return
+		}
+		select {
+		case <-interruptCh:
+			return
+		default:
+		}
+		log.Warn("Early block assembly failed, using normal work", "err", err)
+		bestWork = fallback
+		if err := w.commit(bestWork, nil, start); err != nil {
+			return
+		}
 	}
 
 	// Swap out the old work with the new one, terminating any leftover
