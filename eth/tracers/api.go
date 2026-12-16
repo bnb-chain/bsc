@@ -1278,6 +1278,10 @@ func overrideConfig(original *params.ChainConfig, override *params.ChainConfig) 
 		copy.PtolemyTime = timestamp
 		canon = false
 	}
+	if timestamp := override.PtolemyPQTime; timestamp != nil {
+		copy.PtolemyPQTime = timestamp
+		canon = false
+	}
 	if timestamp := override.BPO1Time; timestamp != nil {
 		copy.BPO1Time = timestamp
 		canon = false

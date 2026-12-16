@@ -210,6 +210,9 @@ const (
 
 	MilliTimestampGas uint64 = 20 // Gas cost of the BEP-706 millisecond-timestamp precompile
 
+	MLDSA44VerifyGas        uint64 = 10000 // Gas cost of BEP-736 ML-DSA-44 verification
+	SLHDSASHA2128sVerifyGas uint64 = 60000 // Gas cost of BEP-736 SLH-DSA-SHA2-128s verification
+
 	// The Refund Quotient is the cap on how much of the used gas can be refunded. Before EIP-3529,
 	// up to half the consumed gas could be refunded. Redefined as 1/5th in EIP-3529
 	RefundQuotient        uint64 = 2
