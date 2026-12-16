@@ -83,11 +83,12 @@ func (s codeReads) GetCode(addr common.Address) []byte {
 }
 
 type simResult struct {
-	payer          common.Address
-	payerBalance   *uint256.Int // Head balance, before APPROVE's maximum-cost debit.
-	codedPaymaster bool
-	dependencies   dependencies
-	expiryDeadline *uint64
+	payer              common.Address
+	payerBalance       *uint256.Int // Head balance, before APPROVE's maximum-cost debit.
+	codedPaymaster     bool
+	canonicalPaymaster bool
+	dependencies       dependencies
+	expiryDeadline     *uint64
 }
 
 // simulate checks a classified prefix on a disposable copy. ApplyFramePrefix
@@ -132,6 +133,11 @@ func simulate(config *params.ChainConfig, head *types.Header, statedb *state.Sta
 	if prefix.PayFrame >= 0 {
 		target := msg.Frames[prefix.PayFrame].ResolvedTarget(sender)
 		result.codedPaymaster = len(statedb.GetCode(target)) != 0
+		if helper, ok := canonicalPayment(statedb, prefix, sender, msg.Frames, msg.FrameSigHash); ok {
+			result.canonicalPaymaster = true
+			deps.add(helper, dependencyCode)
+			deps.addSlot(target, ownerSlot)
+		}
 	}
 	for i := 0; i <= prefix.End; i++ {
 		target := msg.Frames[i].ResolvedTarget(sender)
@@ -264,7 +270,12 @@ func simulate(config *params.ChainConfig, head *types.Header, statedb *state.Sta
 				if op == vm.SSTORE && (frame != prefix.DeployFrame || scope.Address() != sender) {
 					reject("storage write outside sender deploy")
 				} else if scope.Address() != sender {
-					reject("foreign storage read")
+					// Only the canonical pay frame may read its own owner.
+					// Every other frame and every other slot remains restricted.
+					stack := scope.StackData()
+					if !result.canonicalPaymaster || frame != prefix.PayFrame || scope.Address() != expectedPayer || len(stack) == 0 || !stack[len(stack)-1].IsZero() {
+						reject("foreign storage read")
+					}
 				} else if stack := scope.StackData(); len(stack) > 0 {
 					// SSTORE gas depends on the slot's head value too.
 					deps.addSlot(scope.Address(), common.Hash(stack[len(stack)-1].Bytes32()))

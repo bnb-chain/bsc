@@ -49,3 +49,41 @@ The gas file contains the individual RLP frames in order, in hex without a type
 byte or outer list. Each case records two token counts and both forks' intrinsic
 cost and floor. These are arithmetic controls with zero transfers. The two 65-byte
 witnesses deliberately differ in every byte. They are never used as signatures.
+
+## Canonical paymaster
+
+The EIP-8141 draft gives source code but no normative compiler profile. The
+BSC **pool policy** accepts one reproducible build of the two reference files.
+Other builds follow the generic rules. This is independent of block validity.
+
+| File at EIPs revision `2a8d5a46622e01fe04eb602965c33fdd1cc6d57f` | SHA-256 of source |
+| --- | --- |
+| [CanonicalPaymaster.sol](https://github.com/ethereum/EIPs/blob/2a8d5a46622e01fe04eb602965c33fdd1cc6d57f/assets/eip-8141/CanonicalPaymaster.sol) | `5d22ca9e66d8d3a599eff7042b0aae796462c54fe823aa970524d5603e044c6e` |
+| [CanonicalPaymasterPay.yul](https://github.com/ethereum/EIPs/blob/2a8d5a46622e01fe04eb602965c33fdd1cc6d57f/assets/eip-8141/CanonicalPaymasterPay.yul) | `3f7b9b8c8d2fde339c78992bf27bb0c62f102c2cb82926af949b53e87d15facb` |
+
+The [Solidity 0.8.30 compiler](https://binaries.soliditylang.org/wasm/soljson-v0.8.30+commit.73712a01.js)
+has SHA-256 `81475c98b6d2094a821fd9d7b6278556d8095ccc23e0b8a1029b1c08a89cd4b2`.
+Compile each file separately via standard JSON, with its basename as the only
+source name, `language` set to `Solidity` or `Yul` respectively, and these
+settings. Omit the entire `metadata` key for Yul. Other settings are defaults.
+
+```json
+{
+  "optimizer": {"enabled": true, "runs": 200},
+  "evmVersion": "cancun",
+  "metadata": {"appendCBOR": false, "bytecodeHash": "none"},
+  "outputSelection": {"*": {"*": ["evm.bytecode.object", "evm.deployedBytecode.object", "evm.deployedBytecode.immutableReferences", "storageLayout"], "": ["ast"]}}
+}
+```
+
+SHA-256 over decoded hex bytes, before constructor arguments or immutable substitution
+
+| [Fixture](../../core/txpool/framepool/testdata/canonical_paymaster.json) key | Creation code | Runtime template | Immutable offsets (32 bytes each) |
+| --- | --- | --- | --- |
+| `paymaster` | `cbf913937a0704ae13a3fa8ba8ae23cba267d2ea76b6a90f37df56bdb59df49f` | `fdb1c79b1caea2808efb4a8e684de09e6000cd3014e0b41a289920b2ac84c6e7` | `payHelper` 232, 564 and `secp256k1Verifier` 173, 438 |
+| `helper` | `a4f0e752a9516ca3a7136e46ec06d7afb4ab5aa184e46351ff034a7b82a8b51b` | `0dca254fd68acfcfb5b7b6ad080be422e1f90647c9ec5be09ba4680de7b14ee1` | `self` 1 |
+
+Run `go test ./core/txpool/framepool -run TestCanonicalPaymaster` to deploy
+the helper and paymaster from those creation bytes and verify a sponsored prefix.
+The constructor sets the owner in slot 0. The pending withdrawal recipient,
+amount and ready timestamp occupy slots 1, 2 and 3 respectively.
