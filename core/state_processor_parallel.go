@@ -19,7 +19,6 @@ package core
 import (
 	"context"
 	"fmt"
-	"runtime"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -191,7 +190,7 @@ func (p *StateProcessor) processParallel(ctx context.Context, block *types.Block
 	var wg errgroup.Group
 	wg.Go(func() error {
 		start := time.Now()
-		if err := statedb.ApplyBlockAccessList(accessList); err != nil {
+		if err := statedb.ApplyBlockAccessListWithWorkers(accessList, importWorkers(ctx)); err != nil {
 			return err
 		}
 		stateApply = time.Since(start)
@@ -448,10 +447,7 @@ func (p *StateProcessor) executeTransactionsParallel(ctx context.Context, block 
 	for i := range done {
 		done[i] = make(chan struct{})
 	}
-	workers := runtime.GOMAXPROCS(0)
-	if workers > len(txs) {
-		workers = len(txs)
-	}
+	workers := min(importWorkers(ctx), len(txs))
 	var (
 		cursor atomic.Int64
 		spent  cumulativeGas

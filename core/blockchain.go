@@ -2551,10 +2551,11 @@ func (bc *BlockChain) insertChain(ctx context.Context, chain types.Blocks, setHe
 			EnableWitnessStats:      bc.cfg.EnableWitnessStats,
 		}
 		var early *EarlyMiningRequest
+		blockCtx := ctx
 		if bc.earlyMiningCh != nil && len(chain) == 1 && setHead && err == nil {
-			early = bc.requestEarlyMining(parent, block, config)
+			blockCtx, early = bc.requestEarlyMining(ctx, parent, block, config)
 		}
-		res, err := bc.ProcessBlock(ctx, parent.Root, block, config)
+		res, err := bc.ProcessBlock(blockCtx, parent.Root, block, config)
 		if early != nil {
 			early.finish(err == nil && res.status == CanonStatTy)
 		}

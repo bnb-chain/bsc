@@ -231,7 +231,7 @@ func TestBALState(t *testing.T) {
 
 			miner, err := New(base, db)
 			require.NoError(t, err)
-			early, err := miner.NewChildWithBAL(block)
+			early, err := miner.NewChildWithBAL(block, 2)
 			require.NoError(t, err)
 			require.Nil(t, miner.trie)
 			require.False(t, early.Exist(b))

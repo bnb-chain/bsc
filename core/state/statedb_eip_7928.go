@@ -36,10 +36,7 @@ import (
 // ApplyBlockAccessList installs the post-state recorded in a block access list
 // directly into the state, without executing any transactions.
 func (s *StateDB) ApplyBlockAccessList(list *bal.BlockAccessList) error {
-	if list == nil {
-		return nil
-	}
-	return s.applyBlockAccessList(*list, runtime.GOMAXPROCS(0))
+	return s.ApplyBlockAccessListWithWorkers(list, runtime.GOMAXPROCS(0))
 }
 
 type balSlot struct {
@@ -70,13 +67,18 @@ type balApplyContext struct {
 	prefetchMu   sync.Mutex
 }
 
-func (s *StateDB) applyBlockAccessList(list bal.BlockAccessList, threads int) error {
+// ApplyBlockAccessListWithWorkers limits concurrent account updates.
+func (s *StateDB) ApplyBlockAccessListWithWorkers(accessList *bal.BlockAccessList, workers int) error {
+	if accessList == nil {
+		return nil
+	}
+	list := *accessList
 	var (
 		accounts  = make([]*balAccount, 0, len(list))
 		addresses = make([]common.Address, 0, len(list))
 	)
 	for i := range list {
-		access := &(list)[i]
+		access := &list[i]
 		entry := &balAccount{access: access}
 
 		for j := range access.StorageChanges {
@@ -105,7 +107,7 @@ func (s *StateDB) applyBlockAccessList(list bal.BlockAccessList, threads int) er
 	}
 	// Process the accounts by applying the final value of mutated fields.
 	var ba balApplyContext
-	if err := parallelBALApply(len(accounts), threads, func(i int) error {
+	if err := parallelBALApply(len(accounts), workers, func(i int) error {
 		return s.prepareBALAccount(accounts[i], &ba)
 	}); err != nil {
 		return err
@@ -240,11 +242,12 @@ func parallelBALApply(tasks, workers int, apply func(int) error) error {
 // NewChildWithBAL applies the parent BAL to a fresh pre-state and uses it as
 // the read-only base of the child. Do not reuse s or hash the child before
 // UseCommittedReader succeeds.
-func (s *StateDB) NewChildWithBAL(parent *types.Block) (*StateDB, error) {
-	if parent.AccessList() == nil {
+func (s *StateDB) NewChildWithBAL(parent *types.Block, workers int) (*StateDB, error) {
+	list := parent.AccessList()
+	if list == nil {
 		return nil, errors.New("missing parent BAL")
 	}
-	if err := s.ApplyBlockAccessList(parent.AccessList()); err != nil {
+	if err := s.ApplyBlockAccessListWithWorkers(list, workers); err != nil {
 		return nil, err
 	}
 	return NewWithReader(parent.Root(), s.db, &balReader{s.reader, s})

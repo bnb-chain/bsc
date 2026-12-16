@@ -1,19 +1,51 @@
 package core
 
 import (
+	"context"
+	"runtime"
 	"sync"
+	"sync/atomic"
 
+	"github.com/ethereum/go-ethereum/core/state"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/params/forks"
 )
+
+type earlyMiningKey struct{}
 
 // EarlyMiningRequest lets the miner build a child while Parent is being imported.
 // The child can only be reused after Parent becomes canonical.
 type EarlyMiningRequest struct {
 	Parent   *types.Block
+	active   atomic.Bool
 	imported chan struct{}
 	canceled chan struct{}
 	once     sync.Once
+}
+
+// NewChildState starts building on the parent once the miner has accepted it.
+func (r *EarlyMiningRequest) NewChildState(pre *state.StateDB) (*state.StateDB, error) {
+	select {
+	case <-r.canceled:
+		return nil, context.Canceled
+	case <-r.imported:
+		return nil, context.Canceled
+	default:
+	}
+	r.active.Store(true)
+	return pre.NewChildWithBAL(r.Parent, max(1, runtime.GOMAXPROCS(0)/2))
+}
+
+// StopBuilding restores the default limit for subsequent import pools.
+func (r *EarlyMiningRequest) StopBuilding() { r.active.Store(false) }
+
+// Each import pool samples the budget at startup, without waiting for the miner.
+func importWorkers(ctx context.Context) int {
+	workers := runtime.GOMAXPROCS(0)
+	if req, ok := ctx.Value(earlyMiningKey{}).(*EarlyMiningRequest); ok && req.active.Load() {
+		return max(1, workers/3)
+	}
+	return workers
 }
 
 // EnableBALEarlyMining registers the miner before imports start offering work.
@@ -28,15 +60,15 @@ func (bc *BlockChain) EnableBALEarlyMining() <-chan *EarlyMiningRequest {
 	return bc.earlyMiningCh
 }
 
-func (bc *BlockChain) requestEarlyMining(parent *types.Header, block *types.Block, cfg ExecuteConfig) *EarlyMiningRequest {
+func (bc *BlockChain) requestEarlyMining(ctx context.Context, parent *types.Header, block *types.Block, cfg ExecuteConfig) (context.Context, *EarlyMiningRequest) {
 	if !bc.useBALExecution(block, bc.overrideTracerActivation(cfg.EnableTracer), cfg.MakeWitness || cfg.StatelessSelfValidation) {
-		return nil
+		return ctx, nil
 	}
 	if bc.NoTries() || bc.chainConfig.IsUBT(block.Number(), block.Time()) || bc.CurrentBlock().Hash() != block.ParentHash() {
-		return nil
+		return ctx, nil
 	}
 	if bc.chainConfig.LatestFork(parent.Time) != forks.Ptolemy || bc.chainConfig.LatestFork(block.Time()) != forks.Ptolemy {
-		return nil
+		return ctx, nil
 	}
 	r := &EarlyMiningRequest{
 		Parent:   block,
@@ -45,9 +77,9 @@ func (bc *BlockChain) requestEarlyMining(parent *types.Header, block *types.Bloc
 	}
 	select {
 	case bc.earlyMiningCh <- r:
-		return r
+		return context.WithValue(ctx, earlyMiningKey{}, r), r
 	default:
-		return nil
+		return ctx, nil
 	}
 }
 

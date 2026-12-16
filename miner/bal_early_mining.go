@@ -140,6 +140,7 @@ func (w *worker) buildEarlyWork(p *parlia.Parlia, req *core.EarlyMiningRequest) 
 	if generation != w.earlyGeneration.Load() || !w.isRunning() || isClosed(req.Canceled()) || isClosed(req.ParentImported()) {
 		return
 	}
+	defer req.StopBuilding()
 	env, err := w.makeEarlyEnv(e, signer)
 	if err != nil {
 		return
@@ -261,7 +262,7 @@ func (w *worker) makeEarlyEnv(early *earlyWork, coinbase common.Address) (*envir
 	if err != nil {
 		return nil, err
 	}
-	state, err := pre.NewChildWithBAL(early.Parent)
+	state, err := early.NewChildState(pre)
 	if err != nil {
 		return nil, err
 	}
