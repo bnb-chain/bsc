@@ -4533,13 +4533,13 @@ func TestBALEarlyMiningImport(t *testing.T) {
 	chain, err := NewBlockChain(rawdb.NewMemoryDatabase(), genesis, engine, DefaultConfig())
 	require.NoError(t, err)
 	defer chain.Stop()
-	chain.earlyMiningCh = make(chan *EarlyMiningRequest, 1)
+	chain.balEarlyMineCh = make(chan *BALEarlyMineContext, 1)
 	_, err = chain.InsertChain(blocks[:2])
 	require.NoError(t, err)
-	require.Empty(t, chain.earlyMiningCh)
+	require.Empty(t, chain.balEarlyMineCh)
 	_, err = chain.InsertChain(types.Blocks{blocks[2].WithAccessListUnsafe(nil)})
 	require.NoError(t, err)
-	require.Empty(t, chain.earlyMiningCh)
+	require.Empty(t, chain.balEarlyMineCh)
 
 	closed := func(ch <-chan struct{}) bool {
 		select {
@@ -4556,8 +4556,8 @@ func TestBALEarlyMiningImport(t *testing.T) {
 		t.Helper()
 		_, err := chain.InsertChain(types.Blocks{block})
 		require.Equal(t, canonical, err == nil, "import error: %v", err)
-		require.Len(t, chain.earlyMiningCh, 1)
-		req := <-chain.earlyMiningCh
+		require.Len(t, chain.balEarlyMineCh, 1)
+		req := <-chain.balEarlyMineCh
 		require.Equal(t, canonical, closed(req.ParentImported()))
 		require.Equal(t, !canonical, closed(req.Canceled()))
 	}

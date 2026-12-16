@@ -422,10 +422,10 @@ func testEarlyWork(t *testing.T, handover bool) {
 	}
 	p.Authorize(signer, nil, nil)
 	e := &earlyWork{
-		EarlyMiningRequest: &core.EarlyMiningRequest{Parent: block},
-		chain:              p.NewBALEarlyMiningView(chain, parent, signer),
-		finish:             make(chan struct{}),
-		result:             make(chan earlyResult, 1),
+		BALEarlyMineContext: &core.BALEarlyMineContext{Parent: block},
+		chain:               p.NewBALEarlyMiningView(chain, parent, signer),
+		finish:              make(chan struct{}),
+		result:              make(chan earlyResult, 1),
 	}
 	require.NotNil(t, e.chain)
 	early, err := w.makeEarlyEnv(e, signer)

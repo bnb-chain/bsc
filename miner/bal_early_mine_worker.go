@@ -31,7 +31,7 @@ type miningChain interface {
 
 // Each import can produce one early candidate.
 type earlyWork struct {
-	*core.EarlyMiningRequest
+	*core.BALEarlyMineContext
 	chain      *parlia.BALEarlyMiningView
 	generation uint64
 	finish     chan struct{} // Stop filling and hand off the candidate.
@@ -62,7 +62,7 @@ func (env *environment) input() workInput {
 }
 
 // balEarlyMiningLoop handles one request at a time. Imports never queue behind it.
-func (w *worker) balEarlyMiningLoop(p *parlia.Parlia, requests <-chan *core.EarlyMiningRequest) {
+func (w *worker) balEarlyMiningLoop(p *parlia.Parlia, requests <-chan *core.BALEarlyMineContext) {
 	defer w.wg.Done()
 	for {
 		select {
@@ -74,7 +74,7 @@ func (w *worker) balEarlyMiningLoop(p *parlia.Parlia, requests <-chan *core.Earl
 	}
 }
 
-func (w *worker) buildEarlyWork(p *parlia.Parlia, req *core.EarlyMiningRequest) {
+func (w *worker) buildEarlyWork(p *parlia.Parlia, req *core.BALEarlyMineContext) {
 	defer func() {
 		if cause := recover(); cause != nil {
 			log.Error("Early block construction failed", "panic", cause, "stack", string(debug.Stack()))
@@ -100,11 +100,11 @@ func (w *worker) buildEarlyWork(p *parlia.Parlia, req *core.EarlyMiningRequest) 
 	timeout := time.AfterFunc(remaining, req.Cancel)
 	defer timeout.Stop()
 	e := &earlyWork{
-		EarlyMiningRequest: req,
-		chain:              chain,
-		generation:         generation,
-		finish:             make(chan struct{}),
-		result:             make(chan earlyResult),
+		BALEarlyMineContext: req,
+		chain:               chain,
+		generation:          generation,
+		finish:              make(chan struct{}),
+		result:              make(chan earlyResult),
 	}
 	defer close(e.result)
 	w.earlyWork.Store(e)
