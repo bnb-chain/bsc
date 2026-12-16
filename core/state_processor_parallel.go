@@ -19,6 +19,7 @@ package core
 import (
 	"context"
 	"fmt"
+	"runtime"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -190,7 +191,7 @@ func (p *StateProcessor) processParallel(ctx context.Context, block *types.Block
 	var wg errgroup.Group
 	wg.Go(func() error {
 		start := time.Now()
-		if err := statedb.ApplyBlockAccessListWithWorkers(accessList, importWorkers(ctx)); err != nil {
+		if err := statedb.ApplyBlockAccessList(accessList); err != nil {
 			return err
 		}
 		stateApply = time.Since(start)
@@ -447,7 +448,8 @@ func (p *StateProcessor) executeTransactionsParallel(ctx context.Context, block 
 	for i := range done {
 		done[i] = make(chan struct{})
 	}
-	workers := min(importWorkers(ctx), len(txs))
+	workers := runtime.GOMAXPROCS(0)
+	early, _ := ctx.Value(earlyMiningKey{}).(*EarlyMiningRequest)
 	var (
 		cursor atomic.Int64
 		spent  cumulativeGas
@@ -459,7 +461,8 @@ func (p *StateProcessor) executeTransactionsParallel(ctx context.Context, block 
 		root, cancel = context.WithCancel(context.Background())
 		group, gctx  = errgroup.WithContext(root)
 	)
-	for w := 0; w < workers; w++ {
+	for w := 0; w < min(workers, len(txs)); w++ {
+		yieldToMiner := early != nil && workers > 2 && w == workers-1
 		group.Go(func() error {
 			context := NewEVMBlockContext(header, p.chain, nil)
 			evm := vm.NewEVM(context, nil, config, cfg)
@@ -482,6 +485,10 @@ func (p *StateProcessor) executeTransactionsParallel(ctx context.Context, block 
 				execGas, stateGas := spent.load()
 				if execGas > gasLimit || stateGas > gasLimit {
 					return fmt.Errorf("%w: gas limit %d, execution %d, state %d", ErrGasLimitReached, gasLimit, execGas, stateGas)
+				}
+				// Early mining may start after the pool. Leave the next transaction unclaimed.
+				if yieldToMiner && early.active.Load() {
+					return nil
 				}
 				i := int(cursor.Add(1)) - 1
 				if i >= len(txs) {

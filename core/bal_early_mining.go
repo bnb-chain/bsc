@@ -36,17 +36,8 @@ func (r *EarlyMiningRequest) NewChildState(pre *state.StateDB) (*state.StateDB, 
 	return pre.NewChildWithBAL(r.Parent, max(1, runtime.GOMAXPROCS(0)/2))
 }
 
-// StopBuilding restores the default limit for subsequent import pools.
+// StopBuilding signals that early mining is no longer active.
 func (r *EarlyMiningRequest) StopBuilding() { r.active.Store(false) }
-
-// Each import pool samples the budget at startup, without waiting for the miner.
-func importWorkers(ctx context.Context) int {
-	workers := runtime.GOMAXPROCS(0)
-	if req, ok := ctx.Value(earlyMiningKey{}).(*EarlyMiningRequest); ok && req.active.Load() {
-		return max(1, workers/3)
-	}
-	return workers
-}
 
 // EnableBALEarlyMining registers the miner before imports start offering work.
 func (bc *BlockChain) EnableBALEarlyMining() <-chan *EarlyMiningRequest {

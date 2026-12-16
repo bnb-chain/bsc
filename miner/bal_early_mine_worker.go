@@ -11,8 +11,8 @@ import (
 )
 
 const (
-	earlyHandoffBudget  = time.Millisecond
-	earlyRefillInterval = time.Millisecond
+	earlyHandoffBudget = time.Millisecond
+	earlyRefillDelay   = 8 * time.Millisecond
 )
 
 // fillEarlyTransactions keeps a single candidate across parent import.
@@ -50,8 +50,7 @@ func (w *worker) fillEarlyTransactions(e *earlyWork, env *environment) error {
 		defer sub.Unsubscribe()
 	}
 
-	// Refill immediately after idle time and coalesce bursts between snapshots.
-	var nextRefill time.Time
+	// Start one timer per burst. Further arrivals must not postpone the refill.
 	waitForRefill := func() bool {
 		var refill <-chan time.Time
 		for sub != nil && env.guard() {
@@ -68,10 +67,11 @@ func (w *worker) fillEarlyTransactions(e *earlyWork, env *environment) error {
 				return false
 			case <-events:
 				if refill == nil {
-					refill = time.After(time.Until(nextRefill))
+					// Leave time to execute late arrivals without spinning near the deadline.
+					delay := min(earlyRefillDelay, max(time.Millisecond, time.Until(deadline)/2))
+					refill = time.After(delay)
 				}
 			case <-refill:
-				nextRefill = time.Now().Add(earlyRefillInterval)
 				return true
 			}
 		}
