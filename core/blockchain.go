@@ -735,7 +735,11 @@ func (bc *BlockChain) cacheReceipts(hash common.Hash, receipts types.Receipts, b
 		blockBaseFee = big.NewInt(0)
 	}
 	for i, receipt := range receipts {
-		receipt.EffectiveGasPrice = big.NewInt(0).Add(blockBaseFee, txs[i].EffectiveGasTipValue(blockBaseFee))
+		// Frame execution already priced the receipt under this block's rules.
+		// The context-free gas cap uses Amsterdam pricing even before the fork.
+		if txs[i].Type() != types.FrameTxType {
+			receipt.EffectiveGasPrice = big.NewInt(0).Add(blockBaseFee, txs[i].EffectiveGasTipValue(blockBaseFee))
+		}
 		if receipt.Logs == nil {
 			receipt.Logs = []*types.Log{}
 		}

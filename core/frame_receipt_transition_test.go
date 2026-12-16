@@ -18,9 +18,11 @@ package core
 
 import (
 	"context"
+	"math/big"
 	"testing"
 
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/common/lru"
 	"github.com/ethereum/go-ethereum/core/tracing"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/core/vm"
@@ -62,5 +64,33 @@ func TestFrameTransitionReceipt(t *testing.T) {
 		require.Equal(t, receipt.Payer, round.Payer)
 		require.Equal(t, receipt.Bloom, round.Bloom)
 		require.Len(t, round.FrameReceipts[2].Logs, 1)
+	}
+}
+
+// A large zero-filled payload makes the Amsterdam byte floor bind the fee
+// budget, while the PtolemyII token floor still permits the full tip.
+func TestFrameReceiptCachePrice(t *testing.T) {
+	for _, amsterdam := range []bool{false, true} {
+		evm, db, tx, msg := signedFrameSequence(t, amsterdam, []types.Frame{{
+			Mode: types.ModeSender, Data: make([]byte, 32_000), GasLimits: types.Limits{Execution: 100},
+		}})
+		header := &types.Header{Number: evm.Context.BlockNumber, Time: evm.Context.Time, BaseFee: evm.Context.BaseFee}
+		legacy := types.NewTx(&types.LegacyTx{GasPrice: big.NewInt(7)})
+		block := types.NewBlockWithHeader(header).WithBody(types.Body{Transactions: types.Transactions{tx, legacy}})
+		receipt, _, err := ApplyTransactionWithEVM(t.Context(), msg, NewGasPool(60_000_000), db, block.Number(), block.Hash(), block.Time(), tx, evm)
+		require.NoError(t, err)
+		require.Equal(t, types.ReceiptStatusSuccessful, receipt.Status)
+		want := int64(3)
+		if amsterdam {
+			want = 2
+		}
+		require.Equal(t, want, receipt.EffectiveGasPrice.Int64())
+
+		bc := &BlockChain{chainConfig: evm.ChainConfig(), receiptsCache: lru.NewCache[common.Hash, []*types.Receipt](1)}
+		bc.cacheReceipts(block.Hash(), types.Receipts{receipt, {}}, block)
+		cached, err := bc.GetCanonicalReceipt(tx, block.Hash(), block.NumberU64(), 0)
+		require.NoError(t, err)
+		require.Equal(t, want, cached.EffectiveGasPrice.Int64())
+		require.Equal(t, legacy.GasPrice(), bc.GetReceiptsByHash(block.Hash())[1].EffectiveGasPrice)
 	}
 }
