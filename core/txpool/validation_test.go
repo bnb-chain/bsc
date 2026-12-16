@@ -217,3 +217,23 @@ func TestValidateBlobTx_BSCOnlyV0PostOsaka(t *testing.T) {
 		}
 	}
 }
+
+func TestFrameTxAdmissionDisabled(t *testing.T) {
+	tx := types.NewTx(&types.FrameTx{
+		ChainID: uint256.NewInt(56),
+		Frames:  []types.Frame{{Mode: types.ModeSender, Value: new(uint256.Int)}},
+		Fees:    types.Fees{MaxFee: uint256.NewInt(1), MaxPriorityFeePerGas: uint256.NewInt(1)},
+	})
+	signer := types.LatestSignerForChainID(tx.ChainId())
+	if _, err := types.Sender(signer, tx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := core.TransactionToMessage(tx, signer, nil); !errors.Is(err, core.ErrTxTypeNotSupported) {
+		t.Fatalf("unexpected conversion: %v", err)
+	}
+	opts := &ValidationOptions{Accept: 0xff, MaxSize: 32 * 1024, Config: params.BSCChainConfig, MinTip: new(big.Int)}
+	head := &types.Header{Number: big.NewInt(1), Difficulty: big.NewInt(1), GasLimit: 5000000}
+	if err := ValidateTransaction(tx, head, signer, opts); !errors.Is(err, core.ErrTxTypeNotSupported) {
+		t.Fatalf("unexpected admission: %v", err)
+	}
+}

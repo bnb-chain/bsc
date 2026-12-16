@@ -331,6 +331,11 @@ func (msg *Message) SkipExecutionGasCapCheck() *Message {
 
 // TransactionToMessage converts a transaction into a Message.
 func TransactionToMessage(tx *types.Transaction, s types.Signer, baseFee *big.Int) (*Message, error) {
+	// A frame envelope has no top-level recipient. Keep it out of the
+	// contract creation path until frame execution is available.
+	if tx.Type() == types.FrameTxType {
+		return nil, ErrTxTypeNotSupported
+	}
 	from, err := types.Sender(s, tx)
 	if err != nil {
 		return nil, err

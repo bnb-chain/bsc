@@ -41,6 +41,8 @@ type sigCache struct {
 func MakeSigner(config *params.ChainConfig, blockNumber *big.Int, blockTime uint64) Signer {
 	var signer Signer
 	switch {
+	case config.IsPtolemyII(blockNumber, blockTime):
+		signer = newFrameSigner(config.ChainID)
 	case config.IsPrague(blockNumber, blockTime):
 		signer = NewPragueSigner(config.ChainID)
 	case config.IsCancun(blockNumber, blockTime):
@@ -70,6 +72,8 @@ func LatestSigner(config *params.ChainConfig) Signer {
 	var signer Signer
 	if config.ChainID != nil {
 		switch {
+		case config.IsInBSC() && config.PtolemyIITime != nil:
+			signer = newFrameSigner(config.ChainID)
 		case config.PragueTime != nil:
 			signer = NewPragueSigner(config.ChainID)
 		case config.CancunTime != nil:
@@ -99,7 +103,7 @@ func LatestSigner(config *params.ChainConfig) Signer {
 func LatestSignerForChainID(chainID *big.Int) Signer {
 	var signer Signer
 	if chainID != nil {
-		signer = NewPragueSigner(chainID)
+		signer = newFrameSigner(chainID)
 	} else {
 		signer = HomesteadSigner{}
 	}
@@ -133,7 +137,8 @@ func MustSignNewTx(prv *ecdsa.PrivateKey, s Signer, txdata TxData) *Transaction 
 
 // Sender returns the address derived from the signature (V, R, S) using secp256k1
 // elliptic curve and an error if it failed deriving or upon an incorrect
-// signature.
+// signature. For EIP-8141, it returns the explicit sender after checking the
+// type and chain ID. The state transition must separately verify authorization.
 //
 // Sender may cache the address, allowing it to be used regardless of
 // signing method. The cache is invalidated if the cached signer does
@@ -201,7 +206,7 @@ func (v *txtypeSet) has(txType byte) bool {
 	return v[txType/64]&(1<<(txType%64)) != 0
 }
 
-func newModernSigner(chainID *big.Int, fork forks.Fork) Signer {
+func newModernSigner(chainID *big.Int, fork forks.Fork) *modernSigner {
 	if chainID == nil || chainID.Sign() <= 0 {
 		panic(fmt.Sprintf("invalid chainID %v", chainID))
 	}
@@ -262,6 +267,15 @@ func (s *modernSigner) Sender(tx *Transaction) (common.Address, error) {
 	if tx.ChainId().Cmp(s.chainID) != 0 {
 		return common.Address{}, fmt.Errorf("%w: have %d want %d", ErrInvalidChainId, tx.ChainId(), s.chainID)
 	}
+	if tt == FrameTxType {
+		// EIP-8141: The sender is explicit in the transaction payload; the
+		// claims of its proof frames are verified during state transition.
+		sender := tx.FrameSender()
+		if sender == nil {
+			return common.Address{}, ErrInvalidSig
+		}
+		return *sender, nil
+	}
 	// 'modern' txs are defined to use 0 and 1 as their recovery
 	// id, add 27 to become equivalent to unprotected Homestead signatures.
 	V, R, S := tx.RawSignatureValues()
@@ -277,6 +291,9 @@ func (s *modernSigner) SignatureValues(tx *Transaction, sig []byte) (R, S, V *bi
 	if tt == LegacyTxType {
 		return s.legacy.SignatureValues(tx, sig)
 	}
+	if tt == FrameTxType {
+		return nil, nil, nil, ErrTxTypeNotSupported
+	}
 	// Check that chain ID of tx matches the signer. We also accept ID zero here,
 	// because it indicates that the chain ID was not specified in the tx.
 	if tx.inner.chainID().Sign() != 0 && tx.inner.chainID().Cmp(s.chainID) != 0 {
@@ -288,6 +305,14 @@ func (s *modernSigner) SignatureValues(tx *Transaction, sig []byte) (R, S, V *bi
 	}
 	V = big.NewInt(int64(sig[64]))
 	return R, S, V, nil
+}
+
+// newFrameSigner adds sender extraction for EIP-8141. Enabling the type in
+// txtypes also distinguishes this signer in Equal and the sender cache.
+func newFrameSigner(chainID *big.Int) Signer {
+	signer := newModernSigner(chainID, forks.Prague)
+	signer.txtypes.set(FrameTxType)
+	return signer
 }
 
 // NewPragueSigner returns a signer that accepts

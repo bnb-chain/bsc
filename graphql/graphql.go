@@ -600,7 +600,7 @@ func (t *Transaction) AccessList(ctx context.Context) *[]*AccessTuple {
 
 func (t *Transaction) R(ctx context.Context) hexutil.Big {
 	tx, _ := t.resolve(ctx)
-	if tx == nil {
+	if tx == nil || tx.Type() == types.FrameTxType {
 		return hexutil.Big{}
 	}
 	_, r, _ := tx.RawSignatureValues()
@@ -609,7 +609,7 @@ func (t *Transaction) R(ctx context.Context) hexutil.Big {
 
 func (t *Transaction) S(ctx context.Context) hexutil.Big {
 	tx, _ := t.resolve(ctx)
-	if tx == nil {
+	if tx == nil || tx.Type() == types.FrameTxType {
 		return hexutil.Big{}
 	}
 	_, _, s := tx.RawSignatureValues()
@@ -618,7 +618,7 @@ func (t *Transaction) S(ctx context.Context) hexutil.Big {
 
 func (t *Transaction) V(ctx context.Context) hexutil.Big {
 	tx, _ := t.resolve(ctx)
-	if tx == nil {
+	if tx == nil || tx.Type() == types.FrameTxType {
 		return hexutil.Big{}
 	}
 	v, _, _ := tx.RawSignatureValues()
@@ -627,7 +627,7 @@ func (t *Transaction) V(ctx context.Context) hexutil.Big {
 
 func (t *Transaction) YParity(ctx context.Context) (*hexutil.Big, error) {
 	tx, _ := t.resolve(ctx)
-	if tx == nil || tx.Type() == types.LegacyTxType {
+	if tx == nil || tx.Type() == types.LegacyTxType || tx.Type() == types.FrameTxType {
 		return nil, nil
 	}
 	v, _, _ := tx.RawSignatureValues()

@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"errors"
 	"math"
+	"math/big"
 	"reflect"
 	"strings"
 	"testing"
@@ -285,5 +286,239 @@ func TestFrameJSON(t *testing.T) {
 		if err := json.Unmarshal([]byte(`{"value":"`+value+`"}`), &f); err == nil {
 			t.Fatalf("accepted value %s", value)
 		}
+	}
+}
+
+func TestFrameSigner(t *testing.T) {
+	zero, activation, amsterdam := uint64(0), uint64(10), uint64(20)
+	block := big.NewInt(1)
+	cfg := params.ChainConfig{
+		ChainID:       big.NewInt(56),
+		Parlia:        new(params.ParliaConfig),
+		LondonBlock:   new(big.Int),
+		PragueTime:    &zero,
+		PtolemyIITime: &activation,
+		AmsterdamTime: &amsterdam,
+	}
+	before := MakeSigner(&cfg, block, activation-1)
+	at := MakeSigner(&cfg, block, activation)
+	after := MakeSigner(&cfg, block, amsterdam)
+	tx := NewTx(framePayload())
+	if before.Equal(at) || at.Equal(before) || !at.Equal(after) || !at.Equal(LatestSigner(&cfg)) {
+		t.Fatal("frame support missing from signer equality")
+	}
+	// Prime the cache with a permissive signer before checking earlier blocks.
+	for _, signer := range []Signer{LatestSignerForChainID(cfg.ChainID), at, after} {
+		from, err := Sender(signer, tx)
+		if err != nil || from != *tx.FrameSender() {
+			t.Fatalf("explicit sender %v, error %v", from, err)
+		}
+		if _, err := Sender(before, tx); !errors.Is(err, ErrTxTypeNotSupported) {
+			t.Fatalf("pre-fork signer: %v", err)
+		}
+	}
+	cfg.PtolemyIITime = nil
+	for _, signer := range []Signer{MakeSigner(&cfg, block, amsterdam), LatestSigner(&cfg), NewPragueSigner(cfg.ChainID)} {
+		if _, err := Sender(signer, tx); !errors.Is(err, ErrTxTypeNotSupported) {
+			t.Fatalf("signer without PtolemyII: %v", err)
+		}
+	}
+	if _, err := Sender(LatestSignerForChainID(big.NewInt(1)), tx); !errors.Is(err, ErrInvalidChainId) {
+		t.Fatalf("wrong chain: %v", err)
+	}
+	if v, r, s := tx.RawSignatureValues(); v != nil || r != nil || s != nil {
+		t.Fatal("unexpected top-level signature")
+	}
+	if _, err := tx.WithSignature(at, make([]byte, 65)); !errors.Is(err, ErrTxTypeNotSupported) {
+		t.Fatalf("top-level signature: %v", err)
+	}
+}
+
+func TestFrameTxDecodeReusedReceiver(t *testing.T) {
+	tx := NewTx(framePayload())
+	signer := LatestSignerForChainID(tx.ChainId())
+	if _, err := Sender(signer, tx); err != nil {
+		t.Fatal(err)
+	}
+	_ = tx.Hash()
+	_ = tx.Size()
+
+	changed := framePayload()
+	changed.Sender[0]++
+	changed.Frames[0].Data = append(changed.Frames[0].Data, 1)
+	second := NewTx(changed)
+	data, err := json.Marshal(second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(data, tx); err != nil {
+		t.Fatal(err)
+	}
+	if from, err := Sender(signer, tx); err != nil || from != changed.Sender || tx.Hash() != second.Hash() || tx.Size() != second.Size() {
+		t.Fatalf("stale transaction cache, from %v, error %v", from, err)
+	}
+}
+
+func TestFrameTxHashes(t *testing.T) {
+	inner := framePayload()
+	signer := LatestSignerForChainID(inner.ChainID.ToBig())
+	tx := NewTx(inner)
+	signed, id := signer.Hash(tx), tx.Hash()
+	if signed != inner.sigHash(nil) || id != inner.hash() {
+		t.Fatal("unexpected transaction hashes")
+	}
+	for _, tc := range []struct {
+		name   string
+		change func(*FrameTx)
+		stable bool
+	}{
+		{"equal witness length", func(f *FrameTx) { f.Frames[0].Data[64]++ }, true},
+		{"witness length", func(f *FrameTx) { f.Frames[0].Data = append(f.Frames[0].Data, 0) }, false},
+		{"key", func(f *FrameTx) { f.Frames[0].Data[0]++ }, false},
+		{"message", func(f *FrameTx) { f.Frames[0].Data[32]++ }, false},
+		{"sender", func(f *FrameTx) { f.Sender[0]++ }, false},
+		{"nonce", func(f *FrameTx) { f.Nonce++ }, false},
+		{"chain", func(f *FrameTx) { f.ChainID.SetUint64(1) }, false},
+		{"target", func(f *FrameTx) { f.Frames[1].Target = &f.Sender }, false},
+		{"fee", func(f *FrameTx) { f.Fees.MaxFee.Clear() }, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			payload := framePayload()
+			tc.change(payload)
+			changed := NewTx(payload)
+			if (LatestSignerForChainID(changed.ChainId()).Hash(changed) == signed) != tc.stable || changed.Hash() == id {
+				t.Fatal("unexpected change in signature hash or identifying hash")
+			}
+		})
+	}
+	// A structurally decodable short claim still has well-defined hashes.
+	inner.Frames[0].Data = []byte{1}
+	short := NewTx(inner)
+	if short.Hash() == (common.Hash{}) || !errors.Is(short.FrameTxValidateStatic(), ErrFrameTxInvalidFormat) {
+		t.Fatal("invalid short claim handling")
+	}
+}
+
+func TestFrameTxClaims(t *testing.T) {
+	tx := framePayload()
+	second := framePayload().Frames[0]
+	second.Data[32] = 0x42
+	tx.Frames = append([]Frame{second}, tx.Frames...)
+	if err := tx.ValidateStatic(); err != nil {
+		t.Fatal(err)
+	}
+	h := tx.sigHash(nil)
+	claims := FrameTxClaims(tx.Frames, tx.Sender, h)
+	want := Claim{Verifier: AddressClaimKey(*second.Target), Key: AddressClaimKey(tx.Sender), Msg: common.Hash{0x42}}
+	if _, ok := claims[want]; !ok || len(claims) != 2 {
+		t.Fatal("missing explicit message")
+	}
+	want.Msg = h
+	if _, ok := claims[want]; !ok {
+		t.Fatal("missing signature hash substitution")
+	}
+	tx.Frames[0], tx.Frames[1] = tx.Frames[1], tx.Frames[0]
+	if tx.sigHash(nil) == h {
+		t.Fatal("proof order missing from signature hash")
+	}
+	tx.Frames[0] = tx.Frames[1]
+	if got := FrameTxClaims(tx.Frames, tx.Sender, tx.sigHash(nil)); len(got) != 1 {
+		t.Fatal("duplicate claim counted twice")
+	}
+}
+
+func TestFrameTxEnvelope(t *testing.T) {
+	inner := framePayload()
+	tx := NewTx(inner)
+	raw, err := tx.MarshalBinary()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if raw[0] != FrameTxType || tx.Size() != uint64(len(raw)) {
+		t.Fatalf("invalid wire type or size: %x", raw)
+	}
+	var trie bytes.Buffer
+	Transactions{tx}.EncodeIndex(0, &trie)
+	if !bytes.Equal(trie.Bytes(), raw) {
+		t.Fatal("transaction trie must use full wire payload")
+	}
+	if tx.To() != nil || tx.Value().Sign() != 0 || tx.Cost().Cmp(inner.Fees.MaxFee.ToBig()) != 0 || tx.Gas() == 0 || len(tx.Frames()) != 4 {
+		t.Fatal("frame accessors do not match envelope")
+	}
+	encoded, err := rlp.EncodeToBytes(tx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	blob, err := json.Marshal(tx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rpc := bytes.Replace(blob, []byte(`"sender":`), []byte(`"from":`), 1)
+	for _, decode := range []func(*Transaction) error{
+		func(dst *Transaction) error { return dst.UnmarshalBinary(raw) },
+		func(dst *Transaction) error { return rlp.DecodeBytes(encoded, dst) },
+		func(dst *Transaction) error { return json.Unmarshal(blob, dst) },
+		func(dst *Transaction) error { return json.Unmarshal(rpc, dst) },
+	} {
+		var decoded Transaction
+		if err := decode(&decoded); err != nil {
+			t.Fatal(err)
+		}
+		got, err := decoded.MarshalBinary()
+		if err != nil || !bytes.Equal(got, raw) || decoded.Hash() != tx.Hash() {
+			t.Fatalf("round trip failed: %x, %v", got, err)
+		}
+	}
+	for _, field := range []string{`"nonceKeys":["0x1"]`, `"from":"0x0000000000000000000000000000000000000000"`} {
+		invalid := append([]byte("{"+field+","), blob[1:]...)
+		if err := json.Unmarshal(invalid, new(Transaction)); err == nil {
+			t.Fatalf("accepted invalid %s", field)
+		}
+	}
+	inner.BlobVersionedHashes = []common.Hash{{1}}
+	signedBlob := NewTx(inner)
+	if err := signedBlob.FrameTxValidateStaticBSC(params.Rules{IsPtolemyII: true, IsInBSC: true}); !errors.Is(err, ErrFrameTxBlobsNotSupported) {
+		t.Fatalf("blob hash accepted: %v", err)
+	}
+	if signedBlob.BlobGas() != 0 || len(signedBlob.BlobHashes()) != 0 || signedBlob.BlobTxSidecar() != nil {
+		t.Fatal("frame entered blob accounting")
+	}
+	ordinary := NewTx(&LegacyTx{})
+	if ordinary.FrameTxValidateStaticBSC(params.Rules{}) != nil || ordinary.FrameSender() != nil || ordinary.FrameMaxFee() != nil || ordinary.Frames() != nil {
+		t.Fatal("frame fields on ordinary transaction")
+	}
+}
+
+// TestFrameTxFloorGas checks the calldata floor against frames encoded
+// independently: the base cost and every byte of every frame as encoded in
+// the payload, at the floor cost per byte, with no per-frame or value cost.
+func TestFrameTxFloorGas(t *testing.T) {
+	target := common.BytesToAddress([]byte("target"))
+	frames := []Frame{
+		{Mode: ModeProof, Value: new(uint256.Int), GasLimits: Limits{Execution: 5000}, Data: make([]byte, 64+100)},
+		{Mode: ModeVerify, Flags: 1, Value: new(uint256.Int), GasLimits: Limits{Execution: 21000, State: 1000}},
+		{Mode: ModeSender, Target: &target, Value: new(uint256.Int).Lsh(uint256.NewInt(1), 70), GasLimits: Limits{Execution: 1 << 32}, Data: []byte{0xff, 0, 0xff}},
+		{Mode: ModeDefault, Target: &target, Value: new(uint256.Int), Data: []byte{0x01}},
+	}
+	var contentBytes uint64
+	for i := range frames {
+		enc, err := rlp.EncodeToBytes(&frames[i])
+		if err != nil {
+			t.Fatal(err)
+		}
+		contentBytes += uint64(len(enc))
+	}
+	want := params.FrameTxIntrinsicGas + params.FrameTxFloorGasPerByte*contentBytes
+	have, err := FrameTxFloorGas(frames)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if have != want {
+		t.Fatalf("floor %d, want %d (%d content bytes)", have, want, contentBytes)
+	}
+	// Computing the floor materializes no encoding: the one allocation is
+	// the handle of the pooled encoder buffer.
+	if allocs := testing.AllocsPerRun(100, func() { FrameTxFloorGas(frames) }); allocs > 1 {
+		t.Fatalf("floor computation allocates %v times, want at most 1", allocs)
 	}
 }
