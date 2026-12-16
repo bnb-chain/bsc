@@ -243,6 +243,11 @@ func NewEVM(blockCtx BlockContext, statedb StateDB, chainConfig *params.ChainCon
 	default:
 		evm.table = &frontierInstructionSet
 	}
+	if evm.chainRules.IsPtolemyII {
+		table := *evm.table
+		enablePtolemyII(&table)
+		evm.table = &table
+	}
 	var extraEips []int
 	if len(config.ExtraEips) > 0 {
 		evm.table = copyJumpTable(evm.table)

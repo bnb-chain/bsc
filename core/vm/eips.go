@@ -612,3 +612,47 @@ func enable8037And8038(jt *JumpTable) {
 	// SELFDESTRUCT
 	jt[SELFDESTRUCT].dynamicGas = gasSelfdestruct8037And8038
 }
+
+// enable8141 enables the EIP-8141 frame transaction instructions.
+func enable8141(jt *JumpTable) {
+	jt[APPROVE] = &operation{
+		execute:     opApprove,
+		constantGas: 0,
+		dynamicGas:  gasReturn,
+		minStack:    minStack(3, 0),
+		maxStack:    maxStack(3, 0),
+		memorySize:  memoryApprove,
+	}
+	jt[TXPARAM] = &operation{
+		execute:     opTxParam,
+		constantGas: GasQuickStep,
+		minStack:    minStack(1, 1),
+		maxStack:    maxStack(1, 1),
+	}
+	jt[FRAMEDATALOAD] = &operation{
+		execute:     opFrameDataLoad,
+		constantGas: GasFastestStep,
+		minStack:    minStack(2, 1),
+		maxStack:    maxStack(2, 1),
+	}
+	jt[FRAMEDATACOPY] = &operation{
+		execute:     opFrameDataCopy,
+		constantGas: GasFastestStep,
+		dynamicGas:  gasCallDataCopy,
+		minStack:    minStack(4, 0),
+		maxStack:    maxStack(4, 0),
+		memorySize:  memoryFrameDataCopy,
+	}
+	jt[FRAMEPARAM] = &operation{
+		execute:     opFrameParam,
+		constantGas: GasQuickStep,
+		minStack:    minStack(2, 1),
+		maxStack:    maxStack(2, 1),
+	}
+	jt[HASCLAIM] = &operation{
+		execute:     opHasClaim,
+		constantGas: GasFastestStep,
+		minStack:    minStack(3, 1),
+		maxStack:    maxStack(3, 1),
+	}
+}

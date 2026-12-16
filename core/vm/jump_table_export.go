@@ -25,6 +25,14 @@ import (
 // LookupInstructionSet returns the instruction set for the fork configured by
 // the rules.
 func LookupInstructionSet(rules params.Rules) (JumpTable, error) {
+	table, err := baseInstructionSet(rules)
+	if rules.IsPtolemyII {
+		enablePtolemyII(&table)
+	}
+	return table, err
+}
+
+func baseInstructionSet(rules params.Rules) (JumpTable, error) {
 	switch {
 	case rules.IsUBT:
 		return newCancunInstructionSet(), errors.New("verkle-fork not defined yet")
