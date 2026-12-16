@@ -1391,3 +1391,36 @@ func TestFramePoolClearDuringReinjection(t *testing.T) {
 	assertReleased(t, other, *tx.FrameSender())
 	assertFramePoolConsistent(t, pool)
 }
+
+func TestFrameCandidatePricing(t *testing.T) {
+	pool, chain, _ := setupFramePool(t, 10, nil)
+	p, a := uint64(100), uint64(101)
+	chain.config.AmsterdamTime, chain.config.PtolemyIITime = &a, &p
+	tx := signedPoolTx(t, 1, 0, 0, 100, 2, &a, nil)
+	addPoolTx(t, pool, tx, nil)
+	for _, stamp := range []uint64{99, 100, 101, 102, 100} {
+		rules := chain.config.Rules(big.NewInt(2), true, stamp)
+		filter := txpool.PendingFilter{FrameRules: &rules, FrameTime: stamp, BaseFee: uint256.NewInt(10)}
+		got, n := pool.Pending(filter)
+		if stamp < p || stamp > a {
+			if n != 0 {
+				t.Fatalf("unexpected candidate at %d", stamp)
+			}
+			continue
+		}
+		q, err := tx.FrameGasQuote(rules, filter.BaseFee)
+		if err != nil || n != 1 {
+			t.Fatalf("candidate %d: %d, %v", stamp, n, err)
+		}
+		lazy := got[*tx.FrameSender()][0]
+		cap := new(uint256.Int).Div(tx.FrameMaxFee(), uint256.NewInt(q.MaxGas))
+		if !lazy.Frame || lazy.Gas != q.MaxGas || !lazy.GasFeeCap.Eq(cap) || lazy.Resolve() != tx {
+			t.Fatal("candidate quote mismatch")
+		}
+		filter.BaseFee = new(uint256.Int).AddUint64(cap, 1)
+		if _, n := pool.Pending(filter); n != 0 {
+			t.Fatal("base fee too high")
+		}
+	}
+	assertLive(t, pool, tx, true)
+}

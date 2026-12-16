@@ -304,18 +304,37 @@ func (p *FramePool) Pending(filter txpool.PendingFilter) (map[common.Address][]*
 		return nil, 0
 	}
 	pending := make(map[common.Address][]*txpool.LazyTransaction, len(p.txs))
+	head := p.head.Load()
+	current := p.chain.Config().Rules(head.Number, head.Difficulty == nil || head.Difficulty.Sign() == 0, head.Time)
 	for sender, entry := range p.txs {
-		if filter.GasLimitCap != 0 && entry.executionGas > filter.GasLimitCap {
+		// A candidate can already be in Amsterdam while the pool still
+		// reflects the PtolemyII parent. Price before tip filtering and
+		// heap construction, without modifying the pool's eviction keys.
+		execution, maxGas, feeCap := entry.executionGas, entry.maxGas, entry.feeCap
+		if rules := filter.FrameRules; rules != nil {
+			if entry.expiryDeadline != nil && *entry.expiryDeadline < filter.FrameTime {
+				continue
+			}
+			if *rules != current {
+				quote, err := entry.tx.FrameGasQuote(*rules, filter.BaseFee)
+				if err != nil || core.CheckFrameTxBlacklist(*rules, sender, entry.tx.Frames()) != nil {
+					continue
+				}
+				execution, maxGas = quote.Execution, quote.MaxGas
+				feeCap.Div(&entry.maxCost, uint256.NewInt(maxGas))
+			}
+		}
+		if filter.GasLimitCap != 0 && execution > filter.GasLimitCap {
 			continue
 		}
-		if filter.BaseFee != nil && entry.feeCap.Lt(filter.BaseFee) {
+		if filter.BaseFee != nil && feeCap.Lt(filter.BaseFee) {
 			continue
 		}
 		if filter.MinTip != nil {
 			tip := entry.tipCap
 			if filter.BaseFee != nil {
 				var available uint256.Int
-				available.Sub(&entry.feeCap, filter.BaseFee)
+				available.Sub(&feeCap, filter.BaseFee)
 				if available.Lt(&tip) {
 					tip = available
 				}
@@ -326,8 +345,8 @@ func (p *FramePool) Pending(filter txpool.PendingFilter) (map[common.Address][]*
 		}
 		pending[sender] = []*txpool.LazyTransaction{{
 			Pool: p, Hash: entry.tx.Hash(), Time: entry.tx.Time(),
-			GasFeeCap: new(uint256.Int).Set(&entry.feeCap), GasTipCap: new(uint256.Int).Set(&entry.tipCap),
-			Gas: entry.maxGas,
+			GasFeeCap: new(uint256.Int).Set(&feeCap), GasTipCap: new(uint256.Int).Set(&entry.tipCap),
+			Gas: maxGas, Frame: true,
 		}}
 	}
 	return pending, len(pending)
