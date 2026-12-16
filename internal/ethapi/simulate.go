@@ -391,9 +391,13 @@ func (sim *simulator) processBlock(ctx context.Context, block *simBlock, header,
 	if block.BlockOverrides.BlobBaseFee != nil {
 		blockContext.BlobBaseFee = block.BlockOverrides.BlobBaseFee.ToInt()
 	}
-	// Honor explicit prevRandao on BSC despite its non-zero difficulty, as eth_call does.
-	if sim.isBSC() && block.BlockOverrides.PrevRandao != nil {
-		blockContext.Random = block.BlockOverrides.PrevRandao
+	if sim.isBSC() {
+		if block.BlockOverrides.PrevRandao != nil {
+			blockContext.Random = block.BlockOverrides.PrevRandao
+		} else if blockContext.Random != nil {
+			// Keep Merge detection without exposing the millisecond remainder as PREVRANDAO.
+			blockContext.Random = new(common.Hash)
+		}
 	}
 	precompiles := sim.activePrecompiles(header)
 
