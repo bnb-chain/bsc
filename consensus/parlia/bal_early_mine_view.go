@@ -11,9 +11,9 @@ import (
 	"github.com/ethereum/go-ethereum/core/types"
 )
 
-// BALEarlyMiningView extends the executed chain by one header without publishing
+// BALEarlyMineView extends the executed chain by one header without publishing
 // its snapshot. Only the miner building the child uses this view.
-type BALEarlyMiningView struct {
+type BALEarlyMineView struct {
 	consensus.ChainReader
 	engine  *Parlia
 	parent  *types.Header
@@ -21,9 +21,9 @@ type BALEarlyMiningView struct {
 	missing bool
 }
 
-func (p *Parlia) NewBALEarlyMiningView(chain consensus.ChainReader, parent *types.Header, signer common.Address) *BALEarlyMiningView {
+func (p *Parlia) NewBALEarlyMineView(chain consensus.ChainReader, parent *types.Header, signer common.Address) *BALEarlyMineView {
 	base, ok := p.recentSnaps.Peek(parent.ParentHash)
-	if !ok || base.EpochLength == 0 || parent.Number.Uint64()%base.EpochLength == 0 || !p.IsMiningSigner(signer) {
+	if !ok || base.EpochLength == 0 || parent.Number.Uint64()%base.EpochLength == 0 || !p.IsCurrentSigner(signer) {
 		return nil
 	}
 	ancestor := chain.GetHeader(parent.ParentHash, base.Number)
@@ -44,22 +44,22 @@ func (p *Parlia) NewBALEarlyMiningView(chain consensus.ChainReader, parent *type
 		recentSnaps: lru.NewCache[common.Hash, *Snapshot](1),
 	}
 	engine.recentSnaps.Add(snap.Hash, snap)
-	return &BALEarlyMiningView{ChainReader: chain, engine: engine, parent: parent, snap: snap}
+	return &BALEarlyMineView{ChainReader: chain, engine: engine, parent: parent, snap: snap}
 }
 
-func (c *BALEarlyMiningView) IsBreatheBlock(timestamp uint64) bool {
+func (c *BALEarlyMineView) IsBreatheBlock(timestamp uint64) bool {
 	return isBreatheBlock(c.parent.Time, timestamp)
 }
 
-func (c *BALEarlyMiningView) BlockInterval() time.Duration {
+func (c *BALEarlyMineView) BlockInterval() time.Duration {
 	return time.Duration(c.snap.BlockInterval) * time.Millisecond
 }
 
-func (c *BALEarlyMiningView) Engine() consensus.Engine     { return c.engine }
-func (c *BALEarlyMiningView) CurrentHeader() *types.Header { return c.parent }
-func (c *BALEarlyMiningView) MissingAncestor() bool        { return c.missing }
+func (c *BALEarlyMineView) Engine() consensus.Engine     { return c.engine }
+func (c *BALEarlyMineView) CurrentHeader() *types.Header { return c.parent }
+func (c *BALEarlyMineView) MissingAncestor() bool        { return c.missing }
 
-func (c *BALEarlyMiningView) GetHeader(hash common.Hash, number uint64) *types.Header {
+func (c *BALEarlyMineView) GetHeader(hash common.Hash, number uint64) *types.Header {
 	if number == c.snap.Number && hash == c.snap.Hash {
 		return c.parent
 	}
@@ -70,22 +70,22 @@ func (c *BALEarlyMiningView) GetHeader(hash common.Hash, number uint64) *types.H
 	return h
 }
 
-func (c *BALEarlyMiningView) GetHeaderByHash(hash common.Hash) *types.Header {
+func (c *BALEarlyMineView) GetHeaderByHash(hash common.Hash) *types.Header {
 	if hash == c.snap.Hash {
 		return c.parent
 	}
 	return c.ChainReader.GetHeaderByHash(hash)
 }
 
-func (c *BALEarlyMiningView) GetHeaderByNumber(number uint64) *types.Header {
+func (c *BALEarlyMineView) GetHeaderByNumber(number uint64) *types.Header {
 	if number == c.snap.Number {
 		return c.parent
 	}
 	return c.ChainReader.GetHeaderByNumber(number)
 }
 
-// IsMiningSigner checks the validator against concurrent Authorize calls.
-func (p *Parlia) IsMiningSigner(signer common.Address) bool {
+// IsCurrentSigner reports whether signer matches the current local validator address.
+func (p *Parlia) IsCurrentSigner(signer common.Address) bool {
 	p.lock.RLock()
 	defer p.lock.RUnlock()
 	return p.val == signer

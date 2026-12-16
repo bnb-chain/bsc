@@ -553,8 +553,8 @@ func initNetwork(ctx *cli.Context) error {
 
 	// load config
 	var config gethConfig
-	config.Eth.Miner.NormalMining = ethconfig.Defaults.Miner.NormalMining
-	config.Eth.Miner.BALEarlyMining = ethconfig.Defaults.Miner.BALEarlyMining
+	config.Eth.Miner.NormalMine = ethconfig.Defaults.Miner.NormalMine
+	config.Eth.Miner.BALEarlyMine = ethconfig.Defaults.Miner.BALEarlyMine
 	err = loadConfig(cfgFile, &config)
 	if err != nil {
 		return err

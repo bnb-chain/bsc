@@ -364,9 +364,9 @@ func newWorker(config *minerconfig.Config, engine consensus.Engine, eth Backend,
 	go worker.newWorkLoop(recommit)
 	go worker.resultLoop()
 	go worker.taskLoop()
-	if p, ok := engine.(*parlia.Parlia); ok && config.BALEarlyMining && chainConfig.PtolemyTime != nil {
+	if p, ok := engine.(*parlia.Parlia); ok && config.BALEarlyMine && chainConfig.PtolemyTime != nil {
 		worker.wg.Add(1)
-		go worker.balEarlyMiningLoop(p, worker.chain.EnableBALEarlyMining())
+		go worker.balEarlyMineLoop(p, worker.chain.EnableBALEarlyMine())
 	}
 
 	// Subscribed unconditionally: BidBlock acceptance depends on the Pasteur fork
@@ -391,7 +391,7 @@ func (w *worker) setEtherbase(addr common.Address) {
 	w.confMu.Lock()
 	defer w.confMu.Unlock()
 	w.coinbase = addr
-	w.resetEarlyMining()
+	w.resetBALEarlyMine()
 }
 
 // etherbase retrieves the configured etherbase address.
@@ -448,7 +448,7 @@ func (w *worker) setPrioAddresses(prio []common.Address) {
 
 // start sets the running status as 1 and triggers new work submitting.
 func (w *worker) start() {
-	w.resetEarlyMining()
+	w.resetBALEarlyMine()
 	w.running.Store(true)
 	w.startCh <- struct{}{}
 }
@@ -456,7 +456,7 @@ func (w *worker) start() {
 // stop sets the running status as 0.
 func (w *worker) stop() {
 	w.running.Store(false)
-	w.resetEarlyMining()
+	w.resetBALEarlyMine()
 }
 
 // isRunning returns an indicator whether worker is running or not.
@@ -797,7 +797,7 @@ func (w *worker) makeEnv(parent, header *types.Header, coinbase common.Address, 
 	return w.newEnvironment(w.chain, parent, header, coinbase, state, lane), nil
 }
 
-func (w *worker) newEnvironment(chain miningChain, parent, header *types.Header, coinbase common.Address, state *state.StateDB, lane *core.LaneState) *environment {
+func (w *worker) newEnvironment(chain chainView, parent, header *types.Header, coinbase common.Address, state *state.StateDB, lane *core.LaneState) *environment {
 	// Parlia reserves gas for the system txs it applies in FinalizeAndAssemble,
 	// so user txs must leave room for them. Initialise the gas pool at
 	// GasLimit-gasReserved (rather than reserving via SubGas afterwards) so
@@ -1156,7 +1156,7 @@ func (w *worker) prepareWork(genParams *generateParams, witness bool) (*environm
 }
 
 // Caller holds confMu for reading.
-func (w *worker) prepareHeader(chain miningChain, parent *types.Header, genParams *generateParams) (*types.Header, error) {
+func (w *worker) prepareHeader(chain chainView, parent *types.Header, genParams *generateParams) (*types.Header, error) {
 	// Sanity check the timestamp correctness, recap the timestamp
 	// to parent+1 if the mutation is allowed.
 	timestamp := genParams.timestamp
@@ -1182,7 +1182,7 @@ func (w *worker) prepareHeader(chain miningChain, parent *types.Header, genParam
 	// Set the extra field.
 	if len(w.extra) != 0 {
 		header.Extra = w.extra
-		if w.config.BALEarlyMining && w.chainConfig.PtolemyTime != nil {
+		if w.config.BALEarlyMine && w.chainConfig.PtolemyTime != nil {
 			// Parlia appends to Extra while preparing concurrent headers.
 			header.Extra = slices.Clone(w.extra)
 		}
@@ -1443,7 +1443,7 @@ func (w *worker) generateWork(genParam *generateParams, witness bool) *newPayloa
 // For the last block in a validator's turn it caps the budget to BlockInterval/4,
 // giving the next validator enough lead time to avoid producing an empty block.
 // (post-Fermi: 450ms interval, ~120ms one-way p2p delay)
-func (w *worker) delay(chain miningChain, header *types.Header, leftOver *time.Duration) *time.Duration {
+func (w *worker) delay(chain chainView, header *types.Header, leftOver *time.Duration) *time.Duration {
 	d := chain.Engine().Delay(chain, header, leftOver)
 	if d == nil {
 		return nil
@@ -1542,7 +1542,7 @@ LOOP:
 		}
 		workList = append(workList, work)
 
-		if early != nil && !w.config.NormalMining {
+		if early != nil && !w.config.NormalMine {
 			// Keep the canonical inputs for validation, but skip a second fill.
 			select {
 			case candidate := <-early.result:
@@ -1680,7 +1680,7 @@ LOOP:
 			sub.Unsubscribe()
 		}
 	}
-	if early != nil && w.config.NormalMining {
+	if early != nil && w.config.NormalMine {
 		earlyCandidate = w.takeEarlyWork(early, initial, workList[0].header)
 		if earlyCandidate != nil {
 			workList = append(workList, earlyCandidate)

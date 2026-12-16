@@ -4524,7 +4524,7 @@ func (noRewardEngine) Finalize(consensus.ChainHeaderReader, *types.Header, vm.St
 	return nil
 }
 
-func TestBALEarlyMiningImport(t *testing.T) {
+func TestBALEarlyMineImport(t *testing.T) {
 	cfg, genesis, _ := laneGenesis(t, laneTestGasLimit)
 	cfg.PtolemyTime = cfg.JennerTime
 	engine := noRewardEngine{ethash.NewFullFaker()}

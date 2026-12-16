@@ -832,8 +832,8 @@ func (s *Ethereum) handleAdditions(parlia *parlia.Parlia, nonce uint64, register
 // is already running, this method adjust the number of threads allowed to use
 // and updates the minimum price required by the transaction pool.
 func (s *Ethereum) StartMining() error {
-	if !s.config.Miner.NormalMining && !s.config.Miner.BALEarlyMining {
-		return errors.New("enable at least one of miner.normalmining and miner.balearlymining")
+	if !s.config.Miner.NormalMine && !s.config.Miner.BALEarlyMine {
+		return errors.New("enable at least one of miner.normalmine and miner.balearlymine")
 	}
 	// If the miner was not running, initialize it
 	if !s.IsMining() {

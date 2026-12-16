@@ -24,7 +24,7 @@ const (
 	earlyRefillDelay   = 8 * time.Millisecond
 )
 
-type miningChain interface {
+type chainView interface {
 	consensus.ChainReader
 	Engine() consensus.Engine
 }
@@ -32,7 +32,7 @@ type miningChain interface {
 // Each import can produce one early candidate.
 type earlyWork struct {
 	*core.BALEarlyMineContext
-	chain      *parlia.BALEarlyMiningView
+	chain      *parlia.BALEarlyMineView
 	generation uint64
 	finish     chan struct{} // Stop filling and hand off the candidate.
 	result     chan earlyResult
@@ -61,8 +61,8 @@ func (env *environment) input() workInput {
 	}
 }
 
-// balEarlyMiningLoop handles one request at a time. Imports never queue behind it.
-func (w *worker) balEarlyMiningLoop(p *parlia.Parlia, requests <-chan *core.BALEarlyMineContext) {
+// balEarlyMineLoop handles one request at a time. Imports never queue behind it.
+func (w *worker) balEarlyMineLoop(p *parlia.Parlia, requests <-chan *core.BALEarlyMineContext) {
 	defer w.wg.Done()
 	for {
 		select {
@@ -89,7 +89,7 @@ func (w *worker) buildEarlyWork(p *parlia.Parlia, req *core.BALEarlyMineContext)
 		return
 	}
 	parent := req.Parent.Header()
-	chain := p.NewBALEarlyMiningView(w.chain, parent, signer)
+	chain := p.NewBALEarlyMineView(w.chain, parent, signer)
 	if chain == nil {
 		return
 	}
@@ -151,7 +151,7 @@ func (w *worker) buildEarlyWork(p *parlia.Parlia, req *core.BALEarlyMineContext)
 	}
 }
 
-func (w *worker) prepareEarlyHeader(chain miningChain, parent *types.Header, coinbase common.Address) (*types.Header, error) {
+func (w *worker) prepareEarlyHeader(chain chainView, parent *types.Header, coinbase common.Address) (*types.Header, error) {
 	w.confMu.RLock()
 	defer w.confMu.RUnlock()
 	return w.prepareHeader(chain, parent, &generateParams{timestamp: uint64(time.Now().Unix()), coinbase: coinbase})
@@ -380,7 +380,7 @@ func (w *worker) checkEarlyWork(e *earlyWork, result earlyResult, input workInpu
 	expires := slot.Add(e.chain.BlockInterval())
 	env.guard = func() bool {
 		return w.isRunning() && !w.syncing.Load() && w.earlyGeneration.Load() == generation &&
-			p.IsMiningSigner(signer) && time.Now().Before(expires) && w.chain.CurrentBlock().Hash() == parentHash
+			p.IsCurrentSigner(signer) && time.Now().Before(expires) && w.chain.CurrentBlock().Hash() == parentHash
 	}
 	if isClosed(e.Canceled()) || result.input != input || env.header.ParentHash != parentHash ||
 		!time.Now().Before(slot) || !env.guard() {
@@ -391,7 +391,7 @@ func (w *worker) checkEarlyWork(e *earlyWork, result earlyResult, input workInpu
 }
 
 // A miner restart or signer change also invalidates work already handed to the sealer.
-func (w *worker) resetEarlyMining() {
+func (w *worker) resetBALEarlyMine() {
 	w.earlyGeneration.Add(1)
 	w.cancelEarlyWork()
 }

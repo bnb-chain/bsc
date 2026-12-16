@@ -358,7 +358,7 @@ func TestPickBestLocalWork(t *testing.T) {
 	require.Nil(t, fallback)
 }
 
-func TestBALEarlyMiningMatchesCommittedParent(t *testing.T) {
+func TestBALEarlyMineMatchesCommittedParent(t *testing.T) {
 	t.Run("handover", func(t *testing.T) { testEarlyWork(t, true) })
 	t.Run("same validator", func(t *testing.T) { testEarlyWork(t, false) })
 }
@@ -417,13 +417,13 @@ func testEarlyWork(t *testing.T, handover bool) {
 	copy(parent.Extra[len(parent.Extra)-len(sig):], sig)
 	block := types.NewBlockWithHeader(parent).WithAccessList(list)
 	if handover {
-		require.Nil(t, p.NewBALEarlyMiningView(chain, parent, proposer))
-		require.Nil(t, p.NewBALEarlyMiningView(chain, parent, signer))
+		require.Nil(t, p.NewBALEarlyMineView(chain, parent, proposer))
+		require.Nil(t, p.NewBALEarlyMineView(chain, parent, signer))
 	}
 	p.Authorize(signer, nil, nil)
 	e := &earlyWork{
 		BALEarlyMineContext: &core.BALEarlyMineContext{Parent: block},
-		chain:               p.NewBALEarlyMiningView(chain, parent, signer),
+		chain:               p.NewBALEarlyMineView(chain, parent, signer),
 		finish:              make(chan struct{}),
 		result:              make(chan earlyResult, 1),
 	}

@@ -449,7 +449,7 @@ func (p *StateProcessor) executeTransactionsParallel(ctx context.Context, block 
 		done[i] = make(chan struct{})
 	}
 	workers := runtime.GOMAXPROCS(0)
-	early, _ := ctx.Value(earlyMiningKey{}).(*BALEarlyMineContext)
+	early, _ := ctx.Value(balEarlyMineKey{}).(*BALEarlyMineContext)
 	var (
 		cursor atomic.Int64
 		spent  cumulativeGas

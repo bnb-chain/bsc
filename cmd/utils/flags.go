@@ -718,16 +718,16 @@ var (
 		Value:    *ethconfig.Defaults.Miner.Recommit,
 		Category: flags.MinerCategory,
 	}
-	MinerNormalMiningFlag = &cli.BoolFlag{
-		Name:     "miner.normalmining",
+	MinerNormalMineFlag = &cli.BoolFlag{
+		Name:     "miner.normalmine",
 		Usage:    "Pack transactions after import even when BAL early mining is in progress",
-		Value:    ethconfig.Defaults.Miner.NormalMining,
+		Value:    ethconfig.Defaults.Miner.NormalMine,
 		Category: flags.MinerCategory,
 	}
-	MinerBALEarlyMiningFlag = &cli.BoolFlag{
-		Name:     "miner.balearlymining",
+	MinerBALEarlyMineFlag = &cli.BoolFlag{
+		Name:     "miner.balearlymine",
 		Usage:    "Start building the next block from its parent's BAL during import",
-		Value:    ethconfig.Defaults.Miner.BALEarlyMining,
+		Value:    ethconfig.Defaults.Miner.BALEarlyMine,
 		Category: flags.MinerCategory,
 	}
 	MinerDelayLeftoverFlag = &cli.DurationFlag{
@@ -2115,11 +2115,11 @@ func setMiner(ctx *cli.Context, cfg *minerconfig.Config) {
 		recommitIntervalFlag := ctx.Duration(MinerRecommitIntervalFlag.Name)
 		cfg.Recommit = &recommitIntervalFlag
 	}
-	if ctx.IsSet(MinerNormalMiningFlag.Name) {
-		cfg.NormalMining = ctx.Bool(MinerNormalMiningFlag.Name)
+	if ctx.IsSet(MinerNormalMineFlag.Name) {
+		cfg.NormalMine = ctx.Bool(MinerNormalMineFlag.Name)
 	}
-	if ctx.IsSet(MinerBALEarlyMiningFlag.Name) {
-		cfg.BALEarlyMining = ctx.Bool(MinerBALEarlyMiningFlag.Name)
+	if ctx.IsSet(MinerBALEarlyMineFlag.Name) {
+		cfg.BALEarlyMine = ctx.Bool(MinerBALEarlyMineFlag.Name)
 	}
 	if ctx.IsSet(MinerDelayLeftoverFlag.Name) {
 		minerDelayLeftover := ctx.Duration(MinerDelayLeftoverFlag.Name)

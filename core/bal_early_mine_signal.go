@@ -11,7 +11,7 @@ import (
 	"github.com/ethereum/go-ethereum/params/forks"
 )
 
-type earlyMiningKey struct{}
+type balEarlyMineKey struct{}
 
 // BALEarlyMineContext lets the miner build a child while Parent is being imported.
 // The child can only be reused after Parent becomes canonical.
@@ -39,8 +39,8 @@ func (r *BALEarlyMineContext) NewChildState(pre *state.StateDB) (*state.StateDB,
 // StopBuilding signals that early mining is no longer active.
 func (r *BALEarlyMineContext) StopBuilding() { r.active.Store(false) }
 
-// EnableBALEarlyMining registers the miner before imports start offering work.
-func (bc *BlockChain) EnableBALEarlyMining() <-chan *BALEarlyMineContext {
+// EnableBALEarlyMine registers the miner before imports start offering work.
+func (bc *BlockChain) EnableBALEarlyMine() <-chan *BALEarlyMineContext {
 	if !bc.chainmu.TryLock() {
 		return nil
 	}
@@ -68,7 +68,7 @@ func (bc *BlockChain) triggerBALEarlyMine(ctx context.Context, parent *types.Hea
 	}
 	select {
 	case bc.balEarlyMineCh <- r:
-		return context.WithValue(ctx, earlyMiningKey{}, r), r
+		return context.WithValue(ctx, balEarlyMineKey{}, r), r
 	default:
 		return ctx, nil
 	}
