@@ -764,4 +764,8 @@ const (
 	// CodeChangeSystemContractUpgrade is emitted when a system contract's code is updated
 	// during a hardfork.
 	CodeChangeSystemContractUpgrade CodeChangeReason = 7
+
+	// CodeChangeSetSelfDelegate is emitted when a pending EIP-7851 delegation
+	// is written at the end of a successful top-level call.
+	CodeChangeSetSelfDelegate CodeChangeReason = 8
 )
