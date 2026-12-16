@@ -170,7 +170,8 @@ type environment struct {
 	// generalLaneYielded counts drops this env made for the quota.
 	generalLaneYielded int
 
-	guard func() bool // Validity check for early work, updated at handoff.
+	parentBAL *bal.BlockAccessList // Only set while filling an early block.
+	guard     func() bool          // Validity check for early work, updated at handoff.
 }
 
 // discard terminates the background prefetcher go-routine. It should
@@ -1285,11 +1286,15 @@ func (w *worker) fillTransactions(interruptCh chan int32, env *environment, stop
 		pendingBlobTxs = make(map[common.Address][]*txpool.LazyTransaction)
 	}
 
+	if env.parentBAL != nil {
+		// BEP-657 prevents consecutive BSC blocks from both containing blobs.
+		skipConsumedNonces(pendingPlainTxs, *env.parentBAL)
+	}
 	if bidTxs != nil {
 		filterBidTxs := func(commonTxs map[common.Address][]*txpool.LazyTransaction) {
 			for acc, txs := range commonTxs {
 				for i := len(txs) - 1; i >= 0; i-- {
-					if bidTxs.Contains(txs[i].Hash) {
+					if bidTxs.ContainsOne(txs[i].Hash) {
 						if i == len(txs)-1 {
 							delete(commonTxs, acc)
 						} else {

@@ -5,13 +5,12 @@ import (
 	"runtime/debug"
 	"time"
 
-	mapset "github.com/deckarep/golang-set/v2"
-
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/consensus"
 	"github.com/ethereum/go-ethereum/consensus/parlia"
 	"github.com/ethereum/go-ethereum/core"
 	"github.com/ethereum/go-ethereum/core/paymentlane"
+	"github.com/ethereum/go-ethereum/core/txpool"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/core/types/bal"
 	"github.com/ethereum/go-ethereum/log"
@@ -170,14 +169,12 @@ func (w *worker) buildEarlyWork(p *parlia.Parlia, req *core.EarlyMiningRequest) 
 		return !isClosed(req.Canceled())
 	}
 	input := env.input()
-	included := mapset.NewThreadUnsafeSet[common.Hash]()
-	for _, tx := range req.Parent.Transactions() {
-		included.Add(tx.Hash())
-	}
 	if isClosed(req.ParentImported()) || isClosed(req.Canceled()) {
 		return
 	}
-	err = w.fillTransactions(nil, env, timer, included)
+	env.parentBAL = req.Parent.AccessList()
+	err = w.fillTransactions(nil, env, timer, nil)
+	env.parentBAL = nil
 	if err != nil && !errors.Is(err, errBlockInterruptedByTimeout) && !errors.Is(err, errBlockInterruptedByOutOfGas) {
 		return
 	}
@@ -202,6 +199,26 @@ func (w *worker) buildEarlyWork(p *parlia.Parlia, req *core.EarlyMiningRequest) 
 	case e.result <- earlyResult{env: env, input: input}:
 		env = nil // ownership moves to commitWork
 	case <-req.Canceled():
+	}
+}
+
+// The pool can hold replacements with different hashes for the same nonce.
+func skipConsumedNonces(pending map[common.Address][]*txpool.LazyTransaction, parent bal.BlockAccessList) {
+	for i := range parent {
+		acc := &parent[i]
+		if len(acc.NonceChanges) == 0 {
+			continue
+		}
+		nonce := acc.NonceChanges[len(acc.NonceChanges)-1].PostNonce
+		txs := pending[acc.Address]
+		for len(txs) > 0 && txs[0].Tx != nil && txs[0].Tx.Nonce() < nonce {
+			txs = txs[1:]
+		}
+		if len(txs) == 0 {
+			delete(pending, acc.Address)
+		} else {
+			pending[acc.Address] = txs
+		}
 	}
 }
 

@@ -502,6 +502,22 @@ func testEarlyWork(t *testing.T, handover bool) {
 	})
 }
 
+func TestSkipConsumedNonces(t *testing.T) {
+	a, b := common.Address{1}, common.Address{2}
+	changes := bal.NewConstructionBlockAccessList()
+	changes.NonceChange(a, 1, 1)
+	changes.NonceChange(a, 2, 2)
+	changes.NonceChange(b, 3, 1)
+	tx := func(nonce uint64) *txpool.LazyTransaction {
+		return &txpool.LazyTransaction{Tx: types.NewTx(&types.LegacyTx{Nonce: nonce})}
+	}
+	plain := map[common.Address][]*txpool.LazyTransaction{a: {tx(1), tx(2)}, b: {tx(0)}}
+	skipConsumedNonces(plain, *changes.ToEncodingObj())
+	require.NotContains(t, plain, b)
+	require.Len(t, plain[a], 1)
+	require.Equal(t, uint64(2), plain[a][0].Tx.Nonce())
+}
+
 func TestEarlyBALPaymentLane(t *testing.T) {
 	list := bal.NewConstructionBlockAccessList()
 	list.StorageRead(paymentlane.ContractAddress, common.Hash{})
