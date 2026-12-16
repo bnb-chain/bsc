@@ -491,6 +491,10 @@ type (
 		key, prevalue common.Hash
 	}
 
+	transientStorageReset struct {
+		prev transientStorage
+	}
+
 	// Changes to EIP-7851 pending delegations. A zero prev means none.
 	pendingDelegationChange struct {
 		account common.Address
@@ -634,6 +638,18 @@ func (ch transientStorageChange) copy() journalEntry {
 		key:      ch.key,
 		prevalue: ch.prevalue,
 	}
+}
+
+func (ch transientStorageReset) revert(s *StateDB) {
+	s.transientStorage = ch.prev
+}
+
+func (ch transientStorageReset) mutation() (common.Address, journalMutationKind, bool) {
+	return common.Address{}, journalMutationKindNone, false
+}
+
+func (ch transientStorageReset) copy() journalEntry {
+	return transientStorageReset{prev: ch.prev.Copy()}
 }
 
 func (ch pendingDelegationChange) revert(s *StateDB) {

@@ -1580,3 +1580,37 @@ func TestPendingDelegationHooks(t *testing.T) {
 		t.Fatal("unapplied delegation survived finalisation")
 	}
 }
+
+// A frame starts with empty transient storage, but keeps ordinary access-list
+// entries. A batch snapshot may precede more than one such reset.
+func TestClearTransientStorage(t *testing.T) {
+	db, _ := New(types.EmptyRootHash, NewDatabaseForTesting())
+	hooked := NewHookedState(db, nil)
+	addr, slot := common.Address{1}, common.Hash{2}
+	hooked.AddSlotToAccessList(addr, slot)
+	hooked.SetTransientState(addr, slot, common.Hash{3})
+	batch := hooked.Snapshot()
+	hooked.ClearTransientStorage()
+	if got := db.GetTransientState(addr, slot); got != (common.Hash{}) {
+		t.Fatalf("transient state leaked into next frame: %x", got)
+	}
+	if _, warm := db.SlotInAccessList(addr, slot); !warm {
+		t.Fatal("ordinary frame cleared access list")
+	}
+	hooked.SetTransientState(addr, slot, common.Hash{4})
+	inner := hooked.Snapshot()
+	hooked.ClearTransientStorage()
+	hooked.SetTransientState(addr, slot, common.Hash{5})
+	hooked.RevertToSnapshot(inner)
+	if got := db.GetTransientState(addr, slot); got != (common.Hash{4}) {
+		t.Fatalf("inner snapshot restored %x", got)
+	}
+	// A copy's journal must not alias the map retained by the original.
+	clone := db.Copy()
+	clone.RevertToSnapshot(batch)
+	clone.SetTransientState(addr, slot, common.Hash{6})
+	hooked.RevertToSnapshot(batch)
+	if got := db.GetTransientState(addr, slot); got != (common.Hash{3}) {
+		t.Fatalf("outer snapshot restored %x", got)
+	}
+}

@@ -605,6 +605,15 @@ func (s *StateDB) GetTransientState(addr common.Address, key common.Hash) common
 	return s.transientStorage.Get(addr, key)
 }
 
+// ClearTransientStorage starts a new EIP-8141 frame with empty transient
+// storage. Keep the old map for an enclosing atomic batch snapshot.
+func (s *StateDB) ClearTransientStorage() {
+	if len(s.transientStorage) != 0 {
+		s.journal.append(transientStorageReset{prev: s.transientStorage})
+		s.transientStorage = newTransientStorage()
+	}
+}
+
 // GetPendingDelegation returns the pending EIP-7851 target, or zero if unset.
 func (s *StateDB) GetPendingDelegation(addr common.Address) common.Address {
 	return s.pendingDelegations[addr]

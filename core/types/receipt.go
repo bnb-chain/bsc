@@ -93,6 +93,15 @@ type receiptMarshaling struct {
 	TransactionIndex  hexutil.Uint
 }
 
+// FrameReceipt is the execution result of a single EIP-8141 frame.
+// GasUsed and StateGasUsed track execution and state gas separately.
+type FrameReceipt struct {
+	Status       uint64 `json:"status"`
+	GasUsed      uint64 `json:"gasUsed"`
+	StateGasUsed uint64 `json:"stateGasUsed"`
+	Logs         []*Log `json:"logs"`
+}
+
 // receiptRLP is the consensus encoding of a receipt.
 type receiptRLP struct {
 	PostStateOrStatus []byte
