@@ -147,7 +147,14 @@ func (w *worker) buildEarlyWork(p *parlia.Parlia, req *core.BALEarlyMineContext)
 	if err != nil && !errors.Is(err, errBlockInterruptedByTimeout) && !errors.Is(err, errBlockInterruptedByOutOfGas) {
 		return
 	}
-	if isClosed(req.Canceled()) || len(env.txs) == 0 || chain.MissingAncestor() || env.state.Error() != nil {
+	if isClosed(req.Canceled()) || len(env.txs) == 0 {
+		return
+	}
+	if chain.MissingAncestor() {
+		log.Debug("Discarding early work, missing ancestor", "parentNumber", req.Parent.NumberU64(), "parentHash", req.Parent.Hash())
+		return
+	}
+	if env.state.Error() != nil {
 		return
 	}
 
@@ -157,7 +164,11 @@ func (w *worker) buildEarlyWork(p *parlia.Parlia, req *core.BALEarlyMineContext)
 	case <-req.Canceled():
 		return
 	}
-	if w.chain.CurrentBlock().Hash() != req.Parent.Hash() || env.state.UseCommittedReader() != nil {
+	if w.chain.CurrentBlock().Hash() != req.Parent.Hash() {
+		return
+	}
+	if err := env.state.UseCommittedReader(); err != nil {
+		log.Debug("Discarding early work, state handoff failed", "parentNumber", req.Parent.NumberU64(), "parentHash", req.Parent.Hash(), "err", err)
 		return
 	}
 	env.state.GetBalance(consensus.SystemAddress)
