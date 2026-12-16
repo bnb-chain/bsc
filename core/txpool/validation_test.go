@@ -230,8 +230,9 @@ func TestFrameTxAdmissionDisabled(t *testing.T) {
 	if _, err := types.Sender(signer, tx); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := core.TransactionToMessage(tx, signer, nil); !errors.Is(err, core.ErrTxTypeNotSupported) {
-		t.Fatalf("unexpected conversion: %v", err)
+	// Decoding capability does not imply admission at this head.
+	if msg, err := core.TransactionToMessage(tx, signer, nil); err != nil || !msg.IsFrameTx() || msg.IsContractCreation() {
+		t.Fatalf("unexpected frame conversion: %v", err)
 	}
 	opts := &ValidationOptions{Accept: 0xff, MaxSize: 32 * 1024, Config: params.BSCChainConfig, MinTip: new(big.Int)}
 	head := &types.Header{Number: big.NewInt(1), Difficulty: big.NewInt(1), GasLimit: 5000000}

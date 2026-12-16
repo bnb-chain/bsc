@@ -72,6 +72,44 @@ func (st *stateTransition) prepareFrameState(rules params.Rules) {
 	st.state.AddAddressToAccessList(params.LeanSphincsVerifierAddress)
 }
 
+// executeFrameTransaction keeps the state changes and the block gas
+// charge together. Any consensus error invalidates the whole transaction,
+// including a failure after an APPROVE has escrowed the payer's funds.
+func (st *stateTransition) executeFrameTransaction(rules params.Rules) (*ExecutionResult, error) {
+	// Work on a private copy so a rejected sequence cannot leave a legacy
+	// reservation behind. Publish the pool only after successful settlement.
+	pool := st.gp
+	if pool != nil {
+		local := *pool
+		st.gp = &local
+	}
+	if err := st.preCheckFrame(rules); err != nil {
+		return nil, err
+	}
+	st.prepareFrameState(rules)
+	previous := st.evm.TxContext
+	defer func() { st.evm.TxContext = previous }()
+	snapshot := st.state.Snapshot()
+	payer, receipts, err := st.applyFrames()
+	if err != nil {
+		st.state.RevertToSnapshot(snapshot)
+		return nil, err
+	}
+	used, peak, usage, err := st.settleFrameGas(receipts)
+	if err != nil {
+		st.state.RevertToSnapshot(snapshot)
+		return nil, err
+	}
+	if pool != nil {
+		*pool = *st.gp
+		st.gp = pool
+	}
+	return &ExecutionResult{
+		UsedGas: used, MaxUsedGas: peak, GasUsage: usage,
+		FramePayer: payer, FrameReceipts: receipts,
+	}, nil
+}
+
 // Frame receipt status codes (EIP-8141).
 const (
 	frameStatusFailed  uint64 = 0

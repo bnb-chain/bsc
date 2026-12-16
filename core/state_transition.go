@@ -376,10 +376,8 @@ func FrameTransactionToMessage(tx *types.Transaction, signer types.Signer, _ *bi
 
 // TransactionToMessage converts a transaction into a Message.
 func TransactionToMessage(tx *types.Transaction, s types.Signer, baseFee *big.Int) (*Message, error) {
-	// A frame envelope has no top-level recipient. Keep it out of the
-	// contract creation path until frame execution is available.
 	if tx.Type() == types.FrameTxType {
-		return nil, ErrTxTypeNotSupported
+		return FrameTransactionToMessage(tx, s, baseFee)
 	}
 	from, err := types.Sender(s, tx)
 	if err != nil {
@@ -884,9 +882,8 @@ func (st *stateTransition) execute() (*ExecutionResult, error) {
 		contractCreation = msg.IsContractCreation()
 		floorDataGas     uint64
 	)
-	// Keep frame messages out of ordinary execution until settlement is wired.
 	if msg.IsFrameTx() {
-		return nil, ErrTxTypeNotSupported
+		return st.executeFrameTransaction(rules)
 	}
 	if st.evm.ChainConfig().IsNano(st.evm.Context.BlockNumber) {
 		for _, blackListAddr := range types.NanoBlackList {
