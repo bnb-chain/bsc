@@ -141,7 +141,7 @@ func assertSimulations(t *testing.T, p *FramePool, want uint64) {
 	}
 }
 
-func poolKey(t *testing.T, id int) *ecdsa.PrivateKey {
+func poolKey(t testing.TB, id int) *ecdsa.PrivateKey {
 	t.Helper()
 	key, err := crypto.HexToECDSA(fmt.Sprintf("%064x", id))
 	if err != nil {
@@ -149,12 +149,12 @@ func poolKey(t *testing.T, id int) *ecdsa.PrivateKey {
 	}
 	return key
 }
-func poolAddress(t *testing.T, id int) common.Address {
+func poolAddress(t testing.TB, id int) common.Address {
 	t.Helper()
 	return crypto.PubkeyToAddress(poolKey(t, id).PublicKey)
 }
 
-func setupFrameChain(t *testing.T, change func(*state.StateDB)) *testBlockChain {
+func setupFrameChain(t testing.TB, change func(*state.StateDB)) *testBlockChain {
 	t.Helper()
 	config, _ := simulationConfig(true)
 	config.NanoBlock = new(big.Int)
@@ -190,7 +190,7 @@ func setupFramePool(t *testing.T, slots uint64, change func(*state.StateDB)) (*F
 	return pool, chain, tracker.NewHandle(1)
 }
 
-func signedPoolTx(t *testing.T, senderID, payerID int, nonce, fee, tip uint64, deadline *uint64, alter func(*types.FrameTx)) *types.Transaction {
+func signedPoolTx(t testing.TB, senderID, payerID int, nonce, fee, tip uint64, deadline *uint64, alter func(*types.FrameTx)) *types.Transaction {
 	t.Helper()
 	sender := poolAddress(t, senderID)
 	frames := []types.Frame{verifyFrame(types.ApproveExecutionAndPayment)}

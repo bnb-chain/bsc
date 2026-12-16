@@ -96,19 +96,11 @@ func boundary(ctx context.Context, nodes []*ethclient.Client, fork uint64, amste
 }
 
 func ordered(ctx context.Context, dir string, nodes []*ethclient.Client, sender, payer *keystore.Key) error {
-	data, err := os.ReadFile(filepath.Join(dir, "ordered.json"))
+	g, err := readGenesis(dir, "ordered")
 	if err != nil {
 		return err
 	}
-	var g core.Genesis
-	if err := json.Unmarshal(data, &g); err != nil {
-		return err
-	}
 	c := nodes[0]
-	genesis, err := c.HeaderByNumber(ctx, common.Big0)
-	if err != nil || genesis.Hash() != g.ToBlock().Hash() {
-		return fmt.Errorf("genesis mismatch: %v", err)
-	}
 	first, err := signedFrames(0, []*keystore.Key{sender}, "self")
 	if err != nil {
 		return err
@@ -228,4 +220,31 @@ func growth(ctx context.Context, nodes []*ethclient.Client, sender *keystore.Key
 		return fmt.Errorf("empty sender nonce %d after creation: %v", n, err)
 	}
 	return record(o)
+}
+
+func readGenesis(dir, profile string) (*core.Genesis, error) {
+	data, err := os.ReadFile(filepath.Join(dir, profile+".json"))
+	if err != nil {
+		return nil, err
+	}
+	var g core.Genesis
+	if err := json.Unmarshal(data, &g); err != nil {
+		return nil, err
+	}
+	return &g, nil
+}
+
+func checkNetwork(ctx context.Context, dir, profile string, nodes []*ethclient.Client) error {
+	g, err := readGenesis(dir, profile)
+	if err != nil {
+		return err
+	}
+	want := g.ToBlock().Hash()
+	for i, node := range nodes {
+		genesis, err := node.HeaderByNumber(ctx, common.Big0)
+		if err != nil || genesis.Hash() != want {
+			return fmt.Errorf("genesis mismatch on node %d: %v", i, err)
+		}
+	}
+	return nil
 }

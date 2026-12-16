@@ -53,7 +53,7 @@ func waitFor(ctx context.Context, condition func() (bool, error)) error {
 	}
 }
 
-func exercise(dir, profile string, m manifest) error {
+func exercise(dir, profile string, m manifest, post bool) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Minute)
 	defer cancel()
 	var nodes []*ethclient.Client
@@ -99,6 +99,15 @@ func exercise(dir, profile string, m manifest) error {
 	payer, err := loadKey(dir, "payer", m.Payer)
 	if err != nil {
 		return err
+	}
+	if err := checkNetwork(ctx, dir, profile, nodes); err != nil {
+		return err
+	}
+	if post {
+		if err := recoverObserver(ctx, nodes); err != nil {
+			return err
+		}
+		return migration(ctx, dir, profile, nodes, sender)
 	}
 	var results []observation
 	if profile == "ordered" {

@@ -75,6 +75,13 @@ func signedFrames(nonce uint64, keys []*keystore.Key, kind string) (*types.Trans
 	tx.Frames = append(tx.Frames, approval)
 	transfer := types.Frame{Mode: types.ModeSender, Target: &recipient, Value: uint256.NewInt(101), GasLimits: types.Limits{Execution: 50000}}
 	switch kind {
+	case "migrate", "migrate-funded":
+		transfer.Target = nil
+		transfer.Value = new(uint256.Int)
+		transfer.Data = append(append([]byte(nil), types.FrameTxSetDelegateSelector...), recipient[:]...)
+		if kind == "migrate-funded" {
+			transfer.GasLimits.State = 300000
+		}
 	case "slot", "slot-funded":
 		transfer.Target = &slotTarget
 		transfer.Value = new(uint256.Int)

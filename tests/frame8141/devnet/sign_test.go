@@ -22,7 +22,7 @@ func TestSignedFrames(t *testing.T) {
 		keys = append(keys, &keystore.Key{Address: crypto.PubkeyToAddress(key.PublicKey), PrivateKey: key})
 	}
 	rules := params.Rules{IsPtolemyII: true}
-	for _, kind := range []string{"self", "sponsored", "atomic", "prefix", "blob", "nano", "invalid-proof", "slot", "slot-funded", "create", "create-funded"} {
+	for _, kind := range []string{"self", "sponsored", "atomic", "prefix", "blob", "nano", "invalid-proof", "slot", "slot-funded", "create", "create-funded", "migrate", "migrate-funded"} {
 		t.Run(kind, func(t *testing.T) {
 			n := 1
 			if kind == "sponsored" || kind == "create" || kind == "create-funded" {
@@ -39,7 +39,7 @@ func TestSignedFrames(t *testing.T) {
 			} else if err != nil {
 				t.Fatal(err)
 			}
-			if kind == "create-funded" || kind == "slot-funded" {
+			if kind == "create-funded" || kind == "slot-funded" || kind == "migrate-funded" {
 				if _, err := tx.FrameGasQuote(rules, nil); err == nil {
 					t.Fatal("accepted state gas before Amsterdam")
 				}

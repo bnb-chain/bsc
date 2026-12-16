@@ -116,3 +116,31 @@ between forks, and growth of a storage slot and an empty sender with and
 without state gas. Check the boundary hashes in stdout and the per-sample
 receipts in `ordered-report.json`. Restart from a fresh root if node startup
 misses the first boundary.
+
+## Observer recovery and sender migration
+
+Run this last on a disposable `ptolemy-ii` or `ordered` network. Wait for
+the regular samples to finish first. The driver checks the genesis hash and
+chain ID of every node and requires loopback peers. It disconnects only the
+observer, lets the validators finalize 12 more blocks, clears the devnet
+nodes' remembered disconnects, restores static links and checks the finalized
+hash. Reconnection may take more than one dial interval.
+
+```sh
+"$driver" -dir "$root" -exercise ordered -postfork
+```
+
+A type 0x03 transaction must propagate with its original BSC v0 sidecar.
+The next frame transaction writes a 0xef0101 marker to the disposable
+sender, targeting a codeless test address. This permanently disables
+ordinary ECDSA submissions for that sender. The final two samples require
+type 0x00 and 0x03 submissions to fail for that specific reason. The
+validator signing accounts are separate. See `ordered-migration-report.json`.
+Use a fresh chain to repeat.
+
+For deterministic short forks and optional revalidation counts run
+
+```sh
+go test -race -count=1 ./core/txpool/framepool
+go test -run '^TestFramePoolForkRecovery$' -bench '^BenchmarkFramePoolRevalidation$' -benchtime=1x ./core/txpool/framepool
+```

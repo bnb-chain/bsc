@@ -48,8 +48,9 @@ func main() {
 	prepare := flag.Bool("prepare", false, "write the validator manifest and private network settings")
 	template := flag.String("template", "", "optional dev genesis supplying the system contract allocation")
 	profile := flag.String("exercise", "", "exercise a running ptolemy-ii or ordered network")
+	post := flag.Bool("postfork", false, "exercise observer recovery and migrate the disposable sender after the regular run")
 	flag.Parse()
-	if flag.NArg() != 0 || *dir == "" || (*prepare && *template != "") || (*profile != "" && ((*profile != "ptolemy-ii" && *profile != "ordered") || *prepare || *template != "")) {
+	if flag.NArg() != 0 || (*post && *profile == "") || *dir == "" || (*prepare && *template != "") || (*profile != "" && ((*profile != "ptolemy-ii" && *profile != "ordered") || *prepare || *template != "")) {
 		flag.Usage()
 		os.Exit(2)
 	}
@@ -58,7 +59,7 @@ func main() {
 		log.Fatal(err)
 	}
 	if *profile != "" {
-		err = exercise(*dir, *profile, m)
+		err = exercise(*dir, *profile, m, *post)
 	} else if *prepare {
 		err = prepareNetwork(*dir, m)
 	} else {
