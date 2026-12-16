@@ -684,15 +684,7 @@ func (w *worker) resultLoop() {
 				receipt.BlockNumber = block.Number()
 				receipt.TransactionIndex = uint(i)
 
-				// Update the block hash in all logs since it is now available and not when the
-				// receipt/log of individual transactions were created.
-				receipt.Logs = make([]*types.Log, len(taskReceipt.Logs))
-				for i, taskLog := range taskReceipt.Logs {
-					log := new(types.Log)
-					receipt.Logs[i] = log
-					*log = *taskLog
-					log.BlockHash = hash
-				}
+				setSealedLogs(receipt, hash)
 				logs = append(logs, receipt.Logs...)
 			}
 
@@ -718,6 +710,29 @@ func (w *worker) resultLoop() {
 		case <-w.exitCh:
 			return
 		}
+	}
+}
+
+// setSealedLogs replaces the candidate logs on a shallow receipt copy.
+// The flattened logs and the frame views must refer to the same sealed logs.
+// More than one sealed block can use the same pending task.
+func setSealedLogs(receipt *types.Receipt, hash common.Hash) {
+	logs := make([]*types.Log, len(receipt.Logs))
+	for i, source := range receipt.Logs {
+		entry := *source
+		entry.BlockHash = hash
+		logs[i] = &entry
+	}
+	receipt.Logs = logs
+	if len(receipt.FrameReceipts) == 0 {
+		return
+	}
+	receipt.FrameReceipts = slices.Clone(receipt.FrameReceipts)
+	for i := range receipt.FrameReceipts {
+		frame := &receipt.FrameReceipts[i]
+		n := len(frame.Logs)
+		frame.Logs = logs[:n:n]
+		logs = logs[n:]
 	}
 }
 

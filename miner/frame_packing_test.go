@@ -117,3 +117,24 @@ func TestFramePacking(t *testing.T) {
 		})
 	}
 }
+
+func TestSealedFrameLogs(t *testing.T) {
+	original := common.Hash{1}
+	logs := []*types.Log{{BlockHash: original, Index: 7}, {BlockHash: original, Index: 8}, {BlockHash: original, Index: 9}}
+	task := types.Receipt{Type: types.FrameTxType, Logs: logs, FrameReceipts: []types.FrameReceipt{
+		{Logs: logs[:1]}, {Logs: []*types.Log{}}, {Logs: logs[1:]},
+	}}
+	first, second := task, task
+	setSealedLogs(&first, common.Hash{2})
+	setSealedLogs(&second, common.Hash{3})
+	for i, r := range []*types.Receipt{&task, &first, &second} {
+		require.Same(t, r.Logs[0], r.FrameReceipts[0].Logs[0])
+		require.Empty(t, r.FrameReceipts[1].Logs)
+		require.Same(t, r.Logs[1], r.FrameReceipts[2].Logs[0])
+		require.Same(t, r.Logs[2], r.FrameReceipts[2].Logs[1])
+		for j, l := range r.Logs {
+			require.Equal(t, common.Hash{byte(i + 1)}, l.BlockHash)
+			require.Equal(t, uint(7+j), l.Index)
+		}
+	}
+}
