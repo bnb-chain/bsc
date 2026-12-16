@@ -479,6 +479,10 @@ func ApplyMessage(evm *vm.EVM, msg *Message, gp *GasPool) (*ExecutionResult, err
 //  5. Run Script section
 //  6. Derive new state root
 type stateTransition struct {
+	prefixOnly   bool
+	prefixEnd    int
+	prefixResult FramePrefixResult
+
 	gp           *GasPool
 	msg          *Message
 	gasRemaining vm.GasBudget
@@ -683,6 +687,14 @@ func (st *stateTransition) preCheckFrame(rules params.Rules) error {
 		return fmt.Errorf("invalid baseFee: %v", baseFee)
 	}
 	quote, err := tx.FrameGasQuote(rules, uint256.MustFromBig(baseFee))
+	// Pool simulation may retain a transaction below the current base
+	// fee. Its payer must cover the whole signed spending limit.
+	if st.prefixOnly && errors.Is(err, types.ErrGasFeeCapTooLow) {
+		quote, err = tx.FrameGasQuote(rules, nil)
+		if err == nil {
+			quote.GasPrice.Set(uint256.MustFromBig(baseFee))
+		}
+	}
 	if errors.Is(err, types.ErrGasFeeCapTooLow) {
 		return fmt.Errorf("%w: address %v, maxFee: %s, baseFee: %v", ErrFeeCapTooLow, msg.From, msg.FrameMaxFee, baseFee)
 	}
@@ -697,6 +709,9 @@ func (st *stateTransition) preCheckFrame(rules params.Rules) error {
 	}
 	st.frameQuote = quote
 	st.frameMaxCost = &st.frameQuote.MaxCost
+	if st.prefixOnly {
+		st.frameMaxCost = msg.FrameMaxFee
+	}
 	msg.GasLimit = quote.MaxGas
 	msg.GasFeeCap = new(uint256.Int).Div(msg.FrameMaxFee, uint256.NewInt(quote.MaxGas))
 	msg.GasPrice = &st.frameQuote.GasPrice

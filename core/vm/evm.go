@@ -392,7 +392,8 @@ func (evm *EVM) Call(caller common.Address, addr common.Address, input []byte, g
 	// Perform the value transfer only in non-syscall mode.
 	// Calling this is required even for zero-value transfers,
 	// to ensure the state clearing mechanism is applied.
-	if !syscall {
+	// A zero-value frame must not touch ENTRY_POINT in the block access list.
+	if !syscall && (evm.FrameContext == nil || evm.depth > 0 || !value.IsZero()) {
 		evm.Context.Transfer(evm.StateDB, caller, addr, value, &evm.chainRules)
 	}
 
