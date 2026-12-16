@@ -23,6 +23,7 @@ import (
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/tracing"
+	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/params"
 )
 
@@ -567,6 +568,57 @@ func enable7702(jt *JumpTable) {
 	jt[CALLCODE].dynamicGas = gasCallCodeEIP7702
 	jt[STATICCALL].dynamicGas = gasStaticCallEIP7702
 	jt[DELEGATECALL].dynamicGas = gasDelegateCallEIP7702
+}
+
+// checkSelfDelegate examines the authority's stored indicator, not the
+// implementation code that is currently executing on its behalf.
+func checkSelfDelegate(evm *EVM, addr, target common.Address) ([]byte, error) {
+	if evm.readOnly {
+		return nil, ErrWriteProtection
+	}
+	code := evm.StateDB.GetCode(addr)
+	if _, ok := types.ParseDelegationForFork(code, evm.chainRules.IsPtolemyII); !ok {
+		return nil, ErrSelfDelegateNoDelegation
+	}
+	if target == (common.Address{}) {
+		return nil, ErrSelfDelegateZeroTarget
+	}
+	return code, nil
+}
+
+func gasSetSelfDelegate(evm *EVM, contract *Contract, stack *Stack, _ *Memory, _ uint64) (GasCosts, error) {
+	addr := contract.Address()
+	target := common.Address(stack.peek().Bytes20())
+	code, err := checkSelfDelegate(evm, addr, target)
+	if err != nil {
+		// The execution function reports the specific exceptional halt.
+		return GasCosts{}, nil
+	}
+	pending := evm.StateDB.GetPendingDelegation(addr)
+	return GasCosts{ExecutionGas: types.SetSelfDelegateWriteGas(evm.chainRules, code, pending, target)}, nil
+}
+
+// opSetSelfDelegate successfully ends this call with empty return data. The
+// pending delegation only becomes visible after the top-level frame succeeds.
+func opSetSelfDelegate(_ *uint64, evm *EVM, scope *ScopeContext) ([]byte, error) {
+	addr := scope.Contract.Address()
+	target := common.Address(scope.Stack.peek().Bytes20())
+	if _, err := checkSelfDelegate(evm, addr, target); err != nil {
+		return nil, err
+	}
+	scope.Stack.pop()
+	evm.StateDB.SetPendingDelegation(addr, target)
+	return nil, errStopToken
+}
+
+func enable7851(jt *JumpTable) {
+	jt[SETSELFDELEGATE] = &operation{
+		execute:     opSetSelfDelegate,
+		constantGas: params.WarmStorageReadCostEIP2929,
+		dynamicGas:  gasSetSelfDelegate,
+		minStack:    minStack(1, 0),
+		maxStack:    maxStack(1, 0),
+	}
 }
 
 // opSlotNum enables the SLOTNUM opcode

@@ -809,6 +809,10 @@ func (st *stateTransition) execute() (*ExecutionResult, error) {
 	} else {
 		ret, vmerr = st.executeCall(rules, value)
 	}
+	// A failed top-level call has already rolled back its pending delegations.
+	if rules.IsPtolemyII && vmerr == nil {
+		st.state.ApplyPendingDelegations()
+	}
 
 	// Settle down the gas usage and refund the ETH back if any remaining
 	gasUsed, peakUsed, usage, err := st.settleGas(rules, floorDataGas)
@@ -938,7 +942,7 @@ func (st *stateTransition) executeCall(rules params.Rules, value *uint256.Int) (
 		// the account was deployed during this transaction. To handle correctly,
 		// simply wait until the final state of delegations is determined before
 		// performing the resolution and warming.
-		if addr, ok := types.ParseDelegation(st.state.GetCode(*msg.To)); ok {
+		if addr, ok := types.ParseDelegationForFork(st.state.GetCode(*msg.To), rules.IsPtolemyII); ok && !st.evm.IsProtocolVerifier(*msg.To) {
 			st.state.AddAddressToAccessList(addr)
 		}
 	}
@@ -1029,7 +1033,7 @@ func (st *stateTransition) chargeRuntimeGas(cost vm.GasCosts) bool {
 //   - if the recipient is EIP-161 empty and the transaction carries value,
 //     the durable state growth of the new account;
 //
-//   - if the recipient is an EIP-7702 delegated account, resolving the
+//   - if the recipient is a delegated account, resolving the
 //     delegation loads the target's code: a cold account access, or a warm
 //     access if the target is already warm.
 //
@@ -1047,7 +1051,7 @@ func (st *stateTransition) chargeCallRecipientEIP2780(value *uint256.Int) bool {
 			return false
 		}
 	}
-	if target, delegated := types.ParseDelegation(st.state.GetCode(to)); delegated {
+	if target, delegated := types.ParseDelegationForFork(st.state.GetCode(to), st.evm.GetRules().IsPtolemyII); delegated && !st.evm.IsProtocolVerifier(to) {
 		// Pay the delegation-target access before the target is warmed and
 		// its code resolved (loaded).
 		cost := vm.GasCosts{ExecutionGas: params.ColdAccountAccessAmsterdam}

@@ -213,6 +213,9 @@ const (
 	LOG4
 )
 
+// EIP-7851 delegation operation.
+const SETSELFDELEGATE OpCode = 0xa7
+
 // EIP-8141 frame transaction operations.
 const (
 	APPROVE       OpCode = 0xaa
@@ -428,6 +431,8 @@ var opCodeToString = [256]string{
 	LOG3: "LOG3",
 	LOG4: "LOG4",
 
+	SETSELFDELEGATE: "SETSELFDELEGATE",
+
 	APPROVE:       "APPROVE",
 	TXPARAM:       "TXPARAM",
 	FRAMEDATALOAD: "FRAMEDATALOAD",
@@ -624,6 +629,7 @@ var stringToOp = map[string]OpCode{
 	"LOG2":            LOG2,
 	"LOG3":            LOG3,
 	"LOG4":            LOG4,
+	"SETSELFDELEGATE": SETSELFDELEGATE,
 	"APPROVE":         APPROVE,
 	"TXPARAM":         TXPARAM,
 	"FRAMEDATALOAD":   FRAMEDATALOAD,
