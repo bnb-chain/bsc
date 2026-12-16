@@ -153,7 +153,7 @@ def main():
     entries = fixtures(archive)
     vectors = [project(i, entries[i]) for i in sorted(entries)]
     with tempfile.TemporaryDirectory() as d:
-        temp = Path(d)
+        temp = Path(d).resolve()
         (temp / "input.json").write_text(json.dumps(vectors))
         # Archive exactly the pinned commit without checking out another branch.
         eth = temp / "geth"
