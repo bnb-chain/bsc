@@ -31,6 +31,10 @@ const (
 	MaxTxGas             uint64 = 1 << 24            // Maximum transaction gas limit after eip-7825 (16,777,216).
 	MaxTxTotalGas        uint64 = 1<<32 - 1          // Maximum total transaction gas limit after eip-8037 (4,294,967,295).
 
+	FrameTxMaxFrames     = 64 // Maximum number of frames in an EIP-8141 frame transaction.
+	FrameTxExpiryDataLen = 8  // Required calldata length of an expiry verifier frame (EIP-8141).
+	FrameTxClaimLength   = 64 // Length of the claim, key || msg, leading a PROOF frame's data (EIP-8141).
+
 	MaximumExtraDataSize  uint64 = 32 // Maximum size extra data may be after Genesis.
 	ForkIDSize            uint64 = 4  // The length of fork id
 	ExpByteGas            uint64 = 10 // Times ceil(log256(exponent)) for the EXP instruction.
