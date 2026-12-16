@@ -581,6 +581,9 @@ func activePrecompiledContracts(rules params.Rules) *PrecompiledContracts {
 		return &PrecompiledContractsVerkle
 	case rules.IsBogota:
 		return &PrecompiledContractsOsaka
+	// TODO: Revisit the Amsterdam gate once the BSC fork schedule is final.
+	// If Ptolemy activates BAL alone, use a separate precompile set for it
+	// so cached 0x68 results cannot cross the fork boundary.
 	case rules.IsJenner && rules.IsAmsterdam:
 		return &PrecompiledContractsAmsterdam
 	case rules.IsJenner:
@@ -2254,8 +2257,9 @@ func (c *verifyDoubleSignEvidence) Run(input []byte) ([]byte, error) {
 		return nil, errInvalidEvidence
 	}
 
-	// Before Amsterdam the signing payload ignored both optional fields,
-	// even when present in calldata. These headers are local to this call.
+	// Clear inactive fields before SealHash includes them in the signing payload.
+	// TODO: Gate the fields independently if their activation forks differ.
+	// During a BAL-only fork, keep BlockAccessListHash and clear only SlotNumber.
 	if !c.amsterdam {
 		header1.BlockAccessListHash, header1.SlotNumber = nil, nil
 		header2.BlockAccessListHash, header2.SlotNumber = nil, nil
