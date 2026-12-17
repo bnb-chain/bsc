@@ -997,6 +997,21 @@ func (context *ChainContext) GetHeaderByHash(hash common.Hash) *types.Header {
 	return header
 }
 
+// makeHeaderFor applies the block overrides to a copy of header, keeping the
+// BSC-specific header semantics of MakeHeaderFor. Overriding the block number
+// to n+1 is the usual way to preview a call for the next block, so in that case
+// the copy is also linked to header as its parent. Without this, BLOCKHASH(n)
+// resolves to zero or to the hash of block n-1, and a contract can detect that
+// it is being simulated.
+func makeHeaderFor(config *params.ChainConfig, header *types.Header, o *override.BlockOverrides) (h *types.Header, isChild bool) {
+	h = o.MakeHeaderFor(config, header)
+	if o != nil && o.Number != nil && o.Number.ToInt().Cmp(new(big.Int).Add(header.Number, common.Big1)) == 0 {
+		h.ParentHash = header.Hash()
+		isChild = true
+	}
+	return h, isChild
+}
+
 func doCall(ctx context.Context, b Backend, args TransactionArgs, state *state.StateDB, header *types.Header, overrides *override.StateOverride, blockOverrides *override.BlockOverrides, timeout time.Duration, globalGasCap uint64) (*core.ExecutionResult, error) {
 	blockCtx := core.NewEVMBlockContext(header, NewChainContext(ctx, b), nil)
 	if blockOverrides != nil {
@@ -1006,7 +1021,11 @@ func doCall(ctx context.Context, b Backend, args TransactionArgs, state *state.S
 		// Override the header so callers that compute gas price from 1559 fee
 		// fields see the overridden basefee. Otherwise GASPRICE/effectiveTip
 		// would be derived from the pre-override basefee.
-		header = blockOverrides.MakeHeaderFor(b.ChainConfig(), header)
+		var isChild bool
+		header, isChild = makeHeaderFor(b.ChainConfig(), header, blockOverrides)
+		if isChild {
+			blockCtx.GetHash = core.GetHashFn(header, NewChainContext(ctx, b))
+		}
 	}
 	rules := b.ChainConfig().Rules(blockCtx.BlockNumber, blockCtx.Random != nil, blockCtx.Time)
 	precompiles := vm.ActivePrecompiledContracts(rules)
@@ -1192,7 +1211,7 @@ func DoEstimateGas(ctx context.Context, b Backend, args TransactionArgs, blockNr
 			return 0, err
 		}
 		// gasestimator rebuilds the block context from the header.
-		header = blockOverrides.MakeHeaderFor(b.ChainConfig(), header)
+		header, _ = makeHeaderFor(b.ChainConfig(), header, blockOverrides)
 	}
 	rules := b.ChainConfig().Rules(blockCtx.BlockNumber, blockCtx.Random != nil, blockCtx.Time)
 	precompiles := vm.ActivePrecompiledContracts(rules)
