@@ -1,5 +1,29 @@
 # Changelog
 
+## v1.8.3
+
+v1.8.3 schedules the Hooke hardfork on BSC Chapel testnet (chain ID 97) for **2026-12-21 06:30:00 UTC** (`1797834600`). Mainnet activation is not scheduled in this release.
+
+### Key Changes (Hard Fork Required)
+
+- [BEP-736](https://github.com/bnb-chain/BEPs/pull/743): adds ML-DSA-65 signature verification at `0x71` (9,000 gas) and SLH-DSA-SHA2-128s signature verification at `0x72` (30,000 gas). [#3927](https://github.com/bnb-chain/bsc/pull/3927)
+
+### Other Changes
+
+- MEV builder admission can sync builder keys from the on-chain registry or delegate admission to a sentry. [#3861](https://github.com/bnb-chain/bsc/pull/3861)
+
+## MetaInfo
+
+Mandatory Update Required: Yes, for BSC Chapel testnet
+
+Target Audience: BSC Chapel testnet node operators, including validators, MEV builders, and sentry operators
+
+Procedure: replace the binary and restart before activation. For nodes with MEV enabled, configure the builder registry contract address for local admission or explicitly delegate admission to a sentry.
+
+Schedule(Timeline): BSC Chapel testnet — 2026-12-21 06:30:00 UTC (14:30:00 UTC+8), Unix timestamp `1797834600`.
+
+Companion Client: Reth-BSC v1.0.1 for Chapel. [Reth-BSC #687](https://github.com/bnb-chain/reth-bsc/pull/687)
+
 ## v1.8.2
 
 v1.8.2 schedules the BSC Mainnet [Jenner hardfork](https://github.com/bnb-chain/BEPs/blob/master/BEPs/BEP-718.md) for **2026-12-08 02:30:00 UTC** (`1796697000`). All mainnet node operators must upgrade before activation.
