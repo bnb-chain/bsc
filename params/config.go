@@ -1459,6 +1459,9 @@ func (c *ChainConfig) CheckConfigForkOrder() error {
 	var lastFork fork
 	var forkOrder []fork
 	if c.IsInBSC() {
+		if c.AmsterdamTime != nil && c.PtolemyTime == nil {
+			return errors.New("amsterdamTime requires ptolemyTime on BSC chains")
+		}
 		forkOrder = []fork{
 			{name: "mirrorSyncBlock", block: c.MirrorSyncBlock},
 			{name: "brunoBlock", block: c.BrunoBlock},

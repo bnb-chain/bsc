@@ -92,11 +92,17 @@ func TestPtolemyFork(t *testing.T) {
 	}
 	amsterdam := activation + 20
 	cfg.AmsterdamTime = &amsterdam
+	if err := cfg.CheckConfigForkOrder(); err != nil {
+		t.Fatal(err)
+	}
 	if rules := cfg.Rules(number, false, amsterdam); !rules.IsAmsterdam || !rules.IsBALEnabled() {
 		t.Fatal("Ptolemy must remain active at Amsterdam")
 	}
 	amsterdamOnly := base
 	amsterdamOnly.AmsterdamTime = &amsterdam
+	if err := amsterdamOnly.CheckConfigForkOrder(); err == nil {
+		t.Fatal("Amsterdam must require Ptolemy on BSC")
+	}
 	if amsterdamOnly.IsBALEnabled(number, amsterdam) || amsterdamOnly.Rules(number, false, amsterdam).IsBALEnabled() {
 		t.Fatal("Amsterdam must not enable BAL on BSC")
 	}
