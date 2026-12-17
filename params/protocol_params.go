@@ -245,6 +245,8 @@ const (
 	SystemMaxSStoresPerCall   = 16
 )
 
+const SystemTxsGasOutOfTurnReserve uint64 = 5000000 // Additional gas reserved for system transactions on out-of-turn blocks (Parlia consensus only)
+
 var (
 	// fermiBlockInterval                        = 0.45
 	MinTimeDurationForBlobRequests     uint64 = uint64(float64(24*3600) * 18.2)                        // it keeps blob data available for 18.2 days in local
