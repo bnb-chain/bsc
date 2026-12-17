@@ -336,6 +336,10 @@ func NewSystemTxStateDB(statedb vm.StateDB, accessList *bal.ConstructionBlockAcc
 	return &systemTxStateDB{StateDB: statedb, accessList: accessList}
 }
 
+func (s *systemTxStateDB) TracerView() tracing.StateDB {
+	return state.NewTracerView(s.StateDB)
+}
+
 func (s *systemTxStateDB) Finalise(rules params.Rules) *bal.ConstructionBlockAccessList {
 	list := s.StateDB.Finalise(rules)
 	s.accessList.Merge(list)
