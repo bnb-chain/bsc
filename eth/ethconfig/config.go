@@ -259,6 +259,9 @@ type Config struct {
 	// OverrideJenner (TODO: remove after the fork)
 	OverrideJenner *uint64 `toml:",omitempty"`
 
+	// OverrideHooke (TODO: remove after the fork)
+	OverrideHooke *uint64 `toml:",omitempty"`
+
 	// OverrideBPO1 (TODO: remove after the fork)
 	OverrideBPO1 *uint64 `toml:",omitempty"`
 

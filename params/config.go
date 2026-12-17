@@ -309,6 +309,7 @@ var (
 		MendelTime:          newUint64(1774319400), // 2026-03-24 02:30:00 AM UTC
 		PasteurTime:         newUint64(1784601000), // 2026-07-21 02:30:00 AM UTC
 		JennerTime:          newUint64(1793241000), // 2026-10-29 02:30:00 AM UTC
+		HookeTime:           newUint64(1797834600), // 2026-12-21 06:30:00 AM UTC
 		BPO1Time:            nil,                   // will be skipped in BSC
 		BPO2Time:            nil,                   // will be skipped in BSC
 		AmsterdamTime:       nil,
@@ -727,6 +728,7 @@ type ChainConfig struct {
 	MendelTime     *uint64 `json:"mendelTime,omitempty"`     // Mendel switch time (nil = no fork, 0 = already on mendel)
 	PasteurTime    *uint64 `json:"pasteurTime,omitempty"`    // Pasteur switch time (nil = no fork, 0 = already on pasteur)
 	JennerTime     *uint64 `json:"jennerTime,omitempty"`     // Jenner switch time (nil = no fork, 0 = already on jenner)
+	HookeTime      *uint64 `json:"hookeTime,omitempty"`      // Hooke switch time (nil = no fork, otherwise after Jenner)
 	BPO1Time       *uint64 `json:"bpo1Time,omitempty"`       // BPO1 switch time (nil = no fork, 0 = already on bpo1)
 	BPO2Time       *uint64 `json:"bpo2Time,omitempty"`       // BPO2 switch time (nil = no fork, 0 = already on bpo2)
 	BPO3Time       *uint64 `json:"bpo3Time,omitempty"`       // BPO3 switch time (nil = no fork, 0 = already on bpo3)
@@ -929,6 +931,11 @@ func (c *ChainConfig) String() string {
 		JennerTime = big.NewInt(0).SetUint64(*c.JennerTime)
 	}
 
+	var HookeTime *big.Int
+	if c.HookeTime != nil {
+		HookeTime = new(big.Int).SetUint64(*c.HookeTime)
+	}
+
 	var BPO1Time *big.Int
 	if c.BPO1Time != nil {
 		BPO1Time = big.NewInt(0).SetUint64(*c.BPO1Time)
@@ -942,7 +949,7 @@ func (c *ChainConfig) String() string {
 	return fmt.Sprintf("{ChainID: %v, Engine: %v, Homestead: %v DAO: %v DAOSupport: %v EIP150: %v EIP155: %v EIP158: %v Byzantium: %v Constantinople: %v Petersburg: %v Istanbul: %v, Muir Glacier: %v, Ramanujan: %v, Niels: %v, "+
 		"MirrorSync: %v, Bruno: %v, Berlin: %v, YOLO v3: %v, CatalystBlock: %v, London: %v, ArrowGlacier: %v, MergeFork:%v, Euler: %v, Gibbs: %v, Nano: %v, Moran: %v, Planck: %v,Luban: %v, Plato: %v, Hertz: %v, Hertzfix: %v, "+
 		"ShanghaiTime: %v, KeplerTime: %v, FeynmanTime: %v, FeynmanFixTime: %v, CancunTime: %v, HaberTime: %v, HaberFixTime: %v, BohrTime: %v, PascalTime: %v, PragueTime: %v, LorentzTime: %v, MaxwellTime: %v, FermiTime: %v, "+
-		"OsakaTime: %v, MendelTime: %v, PasteurTime: %v, JennerTime: %v, BPO1Time: %v, BPO2Time: %v}",
+		"OsakaTime: %v, MendelTime: %v, PasteurTime: %v, JennerTime: %v, HookeTime: %v, BPO1Time: %v, BPO2Time: %v}",
 		c.ChainID,
 		engine,
 		c.HomesteadBlock,
@@ -992,6 +999,7 @@ func (c *ChainConfig) String() string {
 		MendelTime,
 		PasteurTime,
 		JennerTime,
+		HookeTime,
 		BPO1Time,
 		BPO2Time,
 	)
@@ -1489,6 +1497,11 @@ func (c *ChainConfig) IsOnJenner(currentBlockNumber *big.Int, lastBlockTime uint
 	return !c.IsJenner(lastBlockNumber, lastBlockTime) && c.IsJenner(currentBlockNumber, currentBlockTime)
 }
 
+// IsHooke reports whether the BSC Hooke fork is active.
+func (c *ChainConfig) IsHooke(num *big.Int, time uint64) bool {
+	return c.IsJenner(num, time) && isTimestampForked(c.HookeTime, time) && *c.JennerTime < *c.HookeTime
+}
+
 // IsBPO1 returns whether time is either equal to the BPO1 fork time or greater.
 func (c *ChainConfig) IsBPO1(num *big.Int, time uint64) bool {
 	return c.IsLondon(num) && isTimestampForked(c.BPO1Time, time)
@@ -1571,9 +1584,15 @@ func (c *ChainConfig) CheckCompatible(newcfg *ChainConfig, height uint64, time u
 // CheckConfigForkOrder checks that we don't "skip" any forks, geth isn't pluggable enough
 // to guarantee that forks can be implemented in a different order than on official networks
 func (c *ChainConfig) CheckConfigForkOrder() error {
-	// skip checking for non-Parlia egine
+	// Skip BSC fork ordering on non-Parlia chains.
 	if c.IsNotInBSC() {
+		if c.HookeTime != nil {
+			return errors.New("hookeTime is only supported on BSC chains")
+		}
 		return nil
+	}
+	if c.HookeTime != nil && (c.JennerTime == nil || *c.HookeTime <= *c.JennerTime) {
+		return errors.New("hookeTime must be after jennerTime")
 	}
 	type fork struct {
 		name      string
@@ -1608,6 +1627,7 @@ func (c *ChainConfig) CheckConfigForkOrder() error {
 		{name: "mendelTime", timestamp: c.MendelTime},
 		{name: "pasteurTime", timestamp: c.PasteurTime},
 		{name: "jennerTime", timestamp: c.JennerTime, optional: true},
+		{name: "hookeTime", timestamp: c.HookeTime, optional: true},
 		{name: "ubtTime", timestamp: c.UBTTime, optional: true},
 		{name: "bpo1", timestamp: c.BPO1Time, optional: true},
 		{name: "bpo2", timestamp: c.BPO2Time, optional: true},
@@ -1842,6 +1862,9 @@ func (c *ChainConfig) checkCompatible(newcfg *ChainConfig, headNumber *big.Int, 
 	if isForkTimestampIncompatible(c.JennerTime, newcfg.JennerTime, headTimestamp) {
 		return newTimestampCompatError("Jenner fork timestamp", c.JennerTime, newcfg.JennerTime)
 	}
+	if isForkTimestampIncompatible(c.HookeTime, newcfg.HookeTime, headTimestamp) {
+		return newTimestampCompatError("Hooke fork timestamp", c.HookeTime, newcfg.HookeTime)
+	}
 	if isForkTimestampIncompatible(c.UBTTime, newcfg.UBTTime, headTimestamp) {
 		return newTimestampCompatError("UBT fork timestamp", c.UBTTime, newcfg.UBTTime)
 	}
@@ -1877,7 +1900,6 @@ func (c *ChainConfig) ElasticityMultiplier() uint64 {
 }
 
 // LatestFork returns the latest time-based fork that would be active for the given time.
-// only include forks from ethereum
 func (c *ChainConfig) LatestFork(time uint64) forks.Fork {
 	// Assume last non-time-based fork has passed.
 	london := c.LondonBlock
@@ -1895,6 +1917,8 @@ func (c *ChainConfig) LatestFork(time uint64) forks.Fork {
 		return forks.BPO2
 	case c.IsBPO1(london, time):
 		return forks.BPO1
+	case c.IsHooke(london, time):
+		return forks.Hooke
 	// Jenner (BEP-706) is the BSC fork right after Pasteur, before the
 	// (far-future, upstream) BPO/Amsterdam forks.
 	case c.IsJenner(london, time):
@@ -1935,7 +1959,7 @@ func (c *ChainConfig) BlobConfig(fork forks.Fork) *BlobConfig {
 		return c.BlobScheduleConfig.BPO2
 	case forks.BPO1:
 		return c.BlobScheduleConfig.BPO1
-	case forks.Jenner, forks.Pasteur, forks.Mendel, forks.Osaka:
+	case forks.Hooke, forks.Jenner, forks.Pasteur, forks.Mendel, forks.Osaka:
 		return c.BlobScheduleConfig.Osaka
 	case forks.Fermi, forks.Maxwell, forks.Lorentz, forks.Prague:
 		return c.BlobScheduleConfig.Prague
@@ -1988,6 +2012,8 @@ func (c *ChainConfig) Timestamp(fork forks.Fork) *uint64 {
 		return c.BPO2Time
 	case fork == forks.BPO1:
 		return c.BPO1Time
+	case fork == forks.Hooke:
+		return c.HookeTime
 	case fork == forks.Jenner:
 		return c.JennerTime
 	case fork == forks.Pasteur:
@@ -2164,7 +2190,7 @@ type Rules struct {
 	IsBohr, IsPascal, IsPrague, IsLorentz, IsMaxwell        bool
 	IsFermi, IsOsaka, IsMendel                              bool
 	IsPasteur, IsAmsterdam, IsUBT                           bool
-	IsJenner                                                bool
+	IsJenner, IsHooke                                       bool
 	// IsInBSC is true when Parlia is configured (BSC chains). core/vm uses it to
 	// select the BSC precompile set (…ForBSC); non-BSC chains (e.g. the standard
 	// state / execution-spec tests) get the standard upstream set.
@@ -2215,6 +2241,7 @@ func (c *ChainConfig) Rules(num *big.Int, isMerge bool, timestamp uint64) Rules 
 		// (fork names shared with upstream ethereum), Jenner is a BSC-only fork
 		// and IsJenner() itself embeds the IsInBSC() gate.
 		IsJenner:  c.IsJenner(num, timestamp),
+		IsHooke:   c.IsHooke(num, timestamp),
 		IsUBT:     isUBT,
 		IsEIP4762: isUBT,
 		IsInBSC:   c.IsInBSC(),

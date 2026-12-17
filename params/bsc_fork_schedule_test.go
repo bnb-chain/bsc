@@ -94,3 +94,37 @@ func TestBSCAmsterdamIsNotSchedulable(t *testing.T) {
 		}
 	}
 }
+
+func TestHookeFork(t *testing.T) {
+	base := *BSCChainConfig
+	base.HookeTime = nil
+	cfg := base
+	activation := *cfg.JennerTime + 10
+	cfg.HookeTime = &activation
+	number := cfg.LondonBlock
+
+	if err := cfg.CheckConfigForkOrder(); err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Rules(number, false, activation-1).IsHooke ||
+		!cfg.Rules(number, false, activation).IsHooke {
+		t.Fatal("Hooke must activate independently at its configured timestamp")
+	}
+	if err := cfg.CheckCompatible(&base, number.Uint64(), activation); err == nil || err.RewindToTime != activation-1 {
+		t.Fatalf("incompatible activation: got %v, want rewind to %d", err, activation-1)
+	}
+
+	for _, jennerTime := range []*uint64{nil, &activation} {
+		invalid := cfg
+		invalid.JennerTime = jennerTime
+		if invalid.IsHooke(number, activation) || invalid.CheckConfigForkOrder() == nil {
+			t.Fatal("Hooke must be scheduled after Jenner")
+		}
+	}
+
+	ethereum := *MainnetChainConfig
+	ethereum.HookeTime = &activation
+	if ethereum.IsHooke(ethereum.LondonBlock, activation) || ethereum.CheckConfigForkOrder() == nil {
+		t.Fatal("Ethereum must not activate or schedule Hooke")
+	}
+}

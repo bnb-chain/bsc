@@ -278,6 +278,10 @@ func New(stack *node.Node, config *ethconfig.Config) (*Ethereum, error) {
 		chainConfig.JennerTime = config.OverrideJenner
 		overrides.OverrideJenner = config.OverrideJenner
 	}
+	if config.OverrideHooke != nil {
+		chainConfig.HookeTime = config.OverrideHooke
+		overrides.OverrideHooke = config.OverrideHooke
+	}
 	if config.OverrideBPO1 != nil {
 		chainConfig.BPO1Time = config.OverrideBPO1
 		overrides.OverrideBPO1 = config.OverrideBPO1

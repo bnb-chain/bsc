@@ -99,7 +99,7 @@ func TestCustomGenesis(t *testing.T) {
 	}
 }
 
-func TestLoadConfigJennerOverride(t *testing.T) {
+func TestLoadConfigForkOverrides(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		toml string
@@ -107,8 +107,8 @@ func TestLoadConfigJennerOverride(t *testing.T) {
 		want uint64
 	}{
 		{name: "unset", toml: "[Eth]\n"},
-		{name: "zero", toml: "[Eth]\nOverrideJenner = 0\n", set: true},
-		{name: "timestamp", toml: "[Eth]\nOverrideJenner = 1800000000\n", set: true, want: 1800000000},
+		{name: "zero", toml: "[Eth]\nOverrideJenner = 0\nOverrideHooke = 0\n", set: true},
+		{name: "timestamp", toml: "[Eth]\nOverrideJenner = 1800000000\nOverrideHooke = 1800000000\n", set: true, want: 1800000000},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "config.toml")
@@ -119,12 +119,16 @@ func TestLoadConfigJennerOverride(t *testing.T) {
 			if err := loadConfig(path, &cfg); err != nil {
 				t.Fatal(err)
 			}
-			got := cfg.Eth.OverrideJenner
-			if (got != nil) != tc.set {
-				t.Fatalf("OverrideJenner set = %t, want %t", got != nil, tc.set)
-			}
-			if got != nil && *got != tc.want {
-				t.Fatalf("OverrideJenner = %d, want %d", *got, tc.want)
+			for fork, got := range map[string]*uint64{
+				"Jenner": cfg.Eth.OverrideJenner,
+				"Hooke":  cfg.Eth.OverrideHooke,
+			} {
+				if (got != nil) != tc.set {
+					t.Fatalf("Override%s set = %t, want %t", fork, got != nil, tc.set)
+				}
+				if got != nil && *got != tc.want {
+					t.Fatalf("Override%s = %d, want %d", fork, *got, tc.want)
+				}
 			}
 		})
 	}
