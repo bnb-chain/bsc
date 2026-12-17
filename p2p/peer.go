@@ -152,6 +152,13 @@ func NewPeer(id enode.ID, name string, caps []Cap) *Peer {
 	return peer
 }
 
+// NewInboundPeer returns an inbound peer for testing purposes.
+func NewInboundPeer(id enode.ID, name string, caps []Cap) *Peer {
+	p := NewPeer(id, name, caps)
+	p.rw.set(inboundConn, true)
+	return p
+}
+
 // NewPeerPipe creates a peer for testing purposes.
 // The message pipe given as the last parameter is closed when
 // Disconnect is called on the peer.
