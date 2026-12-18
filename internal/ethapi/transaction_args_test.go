@@ -568,7 +568,7 @@ func (b *backendMock) GetBidBlockPermission(builder common.Address) buildertypes
 func (b *backendMock) MevParams() *buildertypes.MevParams {
 	return &buildertypes.MevParams{}
 }
-func (b *backendMock) StartMev()                                                  {}
+func (b *backendMock) StartMev() error                                            { return nil }
 func (b *backendMock) StopMev()                                                   {}
 func (b *backendMock) AddBuilder(builder common.Address, builderUrl string) error { return nil }
 func (b *backendMock) RemoveBuilder(builder common.Address) error                 { return nil }

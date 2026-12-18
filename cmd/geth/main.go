@@ -73,6 +73,7 @@ var (
 		utils.OverrideMendel,
 		utils.OverridePasteur,
 		utils.OverrideJenner,
+		utils.OverrideHooke,
 		utils.OverridePtolemy,
 		utils.OverrideBPO1,
 		utils.OverrideBPO2,

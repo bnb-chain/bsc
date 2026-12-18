@@ -2052,6 +2052,60 @@ func TestAdd(t *testing.T) {
 	}
 }
 
+func TestResetAnnouncesPromotedBlob(t *testing.T) {
+	key, err := crypto.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sender := crypto.PubkeyToAddress(key.PublicKey)
+	db, err := state.New(types.EmptyRootHash, state.NewDatabaseForTesting())
+	if err != nil {
+		t.Fatal(err)
+	}
+	db.AddBalance(sender, uint256.NewInt(10_000_000), tracing.BalanceChangeUnspecified)
+	db.SetNonce(sender, 10, tracing.NonceChangeUnspecified)
+	chain := &testBlockChain{
+		config:  params.MainnetChainConfig,
+		basefee: uint256.NewInt(1),
+		blobfee: uint256.NewInt(1),
+		statedb: db,
+	}
+	oldHead := chain.CurrentBlock()
+	pool := New(Config{Datadir: t.TempDir()}, chain, nil)
+	if err := pool.Init(1, oldHead, newReserver()); err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+
+	tx := makeTx(11, 1, 2, 2, key)
+	if err := pool.Add([]*types.Transaction{tx}, true)[0]; err != nil {
+		t.Fatal(err)
+	}
+	if got := pool.Status(tx.Hash()); got != txpool.TxStatusQueued {
+		t.Fatalf("status before reset = %v, want queued", got)
+	}
+	discovered, inserted := make(chan core.NewTxsEvent, 1), make(chan core.NewTxsEvent, 1)
+	defer pool.SubscribeTransactions(discovered, false).Unsubscribe()
+	defer pool.SubscribeTransactions(inserted, true).Unsubscribe()
+
+	db.SetNonce(sender, 11, tracing.NonceChangeUnspecified)
+	newHead := types.CopyHeader(oldHead)
+	newHead.ParentHash = oldHead.Hash()
+	newHead.Number.Add(newHead.Number, common.Big1)
+	pool.Reset(oldHead, newHead)
+
+	for _, ch := range []chan core.NewTxsEvent{discovered, inserted} {
+		select {
+		case got := <-ch:
+			if len(got.Txs) != 1 || got.Txs[0].Hash() != tx.Hash() || got.Txs[0].BlobTxSidecar() != nil {
+				t.Fatalf("wrong promoted transactions: %v", got.Txs)
+			}
+		default:
+			t.Fatal("promoted blob transaction was not announced")
+		}
+	}
+}
+
 func TestGetBlobs(t *testing.T) {
 	//log.SetDefault(log.NewLogger(log.NewTerminalHandlerWithLevel(os.Stderr, log.LevelTrace, true)))
 

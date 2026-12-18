@@ -115,7 +115,7 @@ type Backend interface {
 	// MevParams returns the static params of mev
 	MevParams() *buildertypes.MevParams
 	// StartMev starts mev
-	StartMev()
+	StartMev() error
 	// StopMev stops mev
 	StopMev()
 	// AddBuilder adds a builder to the bid simulator.
