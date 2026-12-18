@@ -94,66 +94,57 @@ func TestHandleGetBlocksByRange(t *testing.T) {
 	db := rawdb.NewMemoryDatabase()
 	defer db.Close()
 	config := *params.MergedTestChainConfig
-	config.AmsterdamTime = new(uint64)
 	chain, err := core.NewBlockChain(db, &core.Genesis{Config: &config, Difficulty: common.Big0}, beacon.NewFaker(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer chain.Stop()
 
-	// The child has an encoded empty BAL. Its parent has only the commitment.
-	parent := chain.Genesis()
-	header := parent.Header()
+	// Ptolemy activates at block 1. Keep its empty BAL only in the block cache.
+	genesis := chain.Genesis()
+	header := genesis.Header()
 	header.Number = big.NewInt(1)
-	header.Time = parent.Time() + 1
-	header.ParentHash = parent.Hash()
-	child := types.NewBlockWithHeader(header).WithAccessListUnsafe(new(bal.BlockAccessList))
-	rawdb.WriteBlock(db, child)
+	header.Time = genesis.Time() + 1
+	header.ParentHash = genesis.Hash()
+	header.BlockAccessListHash = &types.EmptyBlockAccessListHash
+	chain.Config().Parlia = &params.ParliaConfig{}
+	chain.Config().PtolemyTime = &header.Time
+	parent := types.NewBlockWithHeader(header).WithAccessListUnsafe(new(bal.BlockAccessList))
+	rawdb.WriteBlock(db, parent)
+	chain.GetBlockByHash(parent.Hash())
 	rawdb.DeleteAccessList(db, parent.Hash(), parent.NumberU64())
+
+	// Block 2 commits to a non-empty BAL that was never downloaded.
+	childHeader := parent.Header()
+	childHeader.Number = big.NewInt(2)
+	childHeader.Time = parent.Time() + 1
+	childHeader.ParentHash = parent.Hash()
+	balHash := (&bal.BlockAccessList{{Address: common.Address{1}}}).Hash()
+	childHeader.BlockAccessListHash = &balHash
+	child := types.NewBlockWithHeader(childHeader)
+	rawdb.WriteBlock(db, child)
 
 	backend := &mockBackend{chain: chain}
 	peer := newMockPeer().Peer
 	peer.version = Bsc2
-	req := &mockMsg{data: &GetBlocksByRangePacket{RequestId: 1, Count: 2, StartBlockHash: child.Hash()}}
-	chain.Config().Parlia = &params.ParliaConfig{}
-	for _, tc := range []struct {
-		ptolemy   *uint64
-		finalized uint64
-		want      int
-	}{
-		{nil, 0, 2},
-		{new(uint64), 0, 1},
-		{new(uint64), 1_344_000, 1},
-		{new(uint64), 1_344_001, 2},
-		{&header.Time, 1_344_000, 2},
-	} {
-		chain.Config().PtolemyTime = tc.ptolemy
-		if tc.finalized != 0 {
-			chain.SetFinalized(&types.Header{Number: new(big.Int).SetUint64(tc.finalized)})
-		}
-		reply := new(rangeReply)
-		peer.rw = reply
-		if err := handleGetBlocksByRange(backend, req, peer); err != nil {
-			t.Fatal(err)
-		}
-		blocks := reply.packet.Blocks
-		if len(blocks) != tc.want || blocks[0].Header.Hash() != child.Hash() {
-			t.Fatalf("unexpected range response for finalized height %d: %v", tc.finalized, blocks)
-		}
-		var wantBAL []byte
-		if tc.ptolemy != nil {
-			wantBAL = rlp.EmptyList
-		}
-		if !bytes.Equal(blocks[0].BlockAccessList, wantBAL) {
-			t.Fatalf("unexpected child attachment: %x", blocks[0].BlockAccessList)
-		}
-		if tc.want == 2 && (blocks[1].Header.Hash() != parent.Hash() || len(blocks[1].BlockAccessList) != 0) {
-			t.Fatal("expected parent without a BAL attachment")
-		}
-		if tc.ptolemy != nil && tc.finalized == 0 {
-			// Later requests must serve the child's BAL from the cache.
-			rawdb.DeleteAccessList(db, child.Hash(), child.NumberU64())
-		}
+	reply := new(rangeReply)
+	peer.rw = reply
+	req := &mockMsg{data: &GetBlocksByRangePacket{RequestId: 1, Count: 3, StartBlockHash: child.Hash()}}
+	if err := handleGetBlocksByRange(backend, req, peer); err != nil {
+		t.Fatal(err)
+	}
+	blocks := reply.packet.Blocks
+	if len(blocks) != 3 {
+		t.Fatalf("got %d blocks, want 3", len(blocks))
+	}
+	if blocks[0].Header.Hash() != child.Hash() || len(blocks[0].BlockAccessList) != 0 {
+		t.Fatal("expected child without a BAL attachment")
+	}
+	if blocks[1].Header.Hash() != parent.Hash() || !bytes.Equal(blocks[1].BlockAccessList, rlp.EmptyList) {
+		t.Fatal("expected parent with its cached empty BAL")
+	}
+	if blocks[2].Header.Hash() != genesis.Hash() || len(blocks[2].BlockAccessList) != 0 {
+		t.Fatal("expected pre-Ptolemy genesis without a BAL attachment")
 	}
 	if err := handleGetBlocksByRange(backend, &mockMsg{data: &GetBlocksByRangePacket{}}, peer); err == nil {
 		t.Fatal("accepted zero count")

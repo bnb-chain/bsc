@@ -2,14 +2,12 @@ package bsc
 
 import (
 	"fmt"
-	"sync"
 	"time"
 
 	"github.com/ethereum/go-ethereum/log"
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core"
-	"github.com/ethereum/go-ethereum/core/rawdb"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/metrics"
 	"github.com/ethereum/go-ethereum/p2p"
@@ -209,7 +207,6 @@ func handleGetBlocksByRange(backend Backend, msg Decoder, peer *Peer) error {
 		return fmt.Errorf("msg %v, cannot get start block: %v, %v", GetBlocksByRangeMsg, req.StartBlockHeight, req.StartBlockHash)
 	}
 	responseSize := 0
-	finalized := sync.OnceValue(backend.Chain().CurrentFinalBlock)
 	for i := uint64(0); i < req.Count; i++ {
 		if i > 0 {
 			if peer.IsOverBlockServeLimit() {
@@ -226,11 +223,6 @@ func handleGetBlocksByRange(backend Backend, msg Decoder, peer *Peer) error {
 				break
 			}
 			data.BlockAccessList = backend.Chain().GetAccessListRLPForBlock(block)
-			if len(data.BlockAccessList) == 0 {
-				if head := finalized(); head == nil || block.NumberU64() >= rawdb.BALRetentionFloor(head.Number.Uint64()) {
-					break
-				}
-			}
 		}
 		enc, cost, err := encodeRangeBlock(data, req.RequestId)
 		peer.ChargeBlockServe(cost)

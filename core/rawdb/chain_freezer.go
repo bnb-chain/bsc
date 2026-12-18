@@ -39,8 +39,8 @@ const (
 	// storage.
 	freezerRecheckInterval = time.Minute
 
-	// balRetentionBlocks is the finalized-height window for BAL pruning and range
-	// serving, sized for seven days at BSC's 450 ms block interval.
+	// balRetentionBlocks is the BAL pruning window below the finalized height,
+	// sized for seven days at BSC's 450 ms block interval.
 	balRetentionBlocks = 1_344_000
 
 	// For BSC, freezing 30,000 blocks at once will seriously affect performance near the chain head.
