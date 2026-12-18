@@ -349,3 +349,17 @@ func TestBinaryGenesisCommit(t *testing.T) {
 		t.Fatal("could not find node")
 	}
 }
+
+func TestChainOverridesHooke(t *testing.T) {
+	config := jennerTestChainConfig(100)
+	hookeTime := uint64(200)
+	if err := (&ChainOverrides{OverrideHooke: &hookeTime}).apply(config); err != nil {
+		t.Fatal(err)
+	}
+	if config.HookeTime == nil || *config.HookeTime != hookeTime {
+		t.Fatalf("HookeTime = %v, want %d", config.HookeTime, hookeTime)
+	}
+	if err := (&ChainOverrides{OverrideHooke: config.JennerTime}).apply(config); err == nil {
+		t.Fatal("apply must reject a Hooke override at Jenner")
+	}
+}

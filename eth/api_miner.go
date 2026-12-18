@@ -85,8 +85,8 @@ func (api *MinerAPI) MevRunning() bool {
 }
 
 // StartMev starts mev. It notifies the miner to start to receive bids.
-func (api *MinerAPI) StartMev() {
-	api.e.APIBackend.StartMev()
+func (api *MinerAPI) StartMev() error {
+	return api.e.APIBackend.StartMev()
 }
 
 // StopMev stops mev. It notifies the miner to stop receiving bids from this moment,

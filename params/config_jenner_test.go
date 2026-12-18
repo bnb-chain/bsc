@@ -107,31 +107,30 @@ func TestLatestFork_Jenner(t *testing.T) {
 func TestVerifyForkOrdering_JennerAfterPasteur(t *testing.T) {
 	// Chapel has PasteurTime scheduled; use it as the reference fork.
 	pasteur := *ChapelChainConfig.PasteurTime
+	c := *ChapelChainConfig
+	c.HookeTime = newUint64(pasteur + 2)
 
 	// Earlier than Pasteur: must be rejected.
-	c := *ChapelChainConfig
 	c.JennerTime = newUint64(pasteur - 1)
 	if err := c.CheckConfigForkOrder(); err == nil {
 		t.Fatalf("CheckConfigForkOrder must reject JennerTime earlier than PasteurTime")
 	}
 
 	// Equal to Pasteur is explicitly allowed.
-	c = *ChapelChainConfig
 	c.JennerTime = newUint64(pasteur)
 	if err := c.CheckConfigForkOrder(); err != nil {
 		t.Fatalf("CheckConfigForkOrder must accept JennerTime equal to PasteurTime: %v", err)
 	}
 
-	// Later than Pasteur is allowed.
-	c = *ChapelChainConfig
-	c.JennerTime = newUint64(testJennerTime)
+	// Jenner can be strictly between Pasteur and Hooke.
+	c.JennerTime = newUint64(pasteur + 1)
 	if err := c.CheckConfigForkOrder(); err != nil {
 		t.Fatalf("CheckConfigForkOrder must accept JennerTime later than PasteurTime: %v", err)
 	}
 
-	// Unset (nil) is allowed: the fork is optional until scheduled.
-	c = *ChapelChainConfig
+	// Jenner can be omitted when Hooke is also unscheduled.
 	c.JennerTime = nil
+	c.HookeTime = nil
 	if err := c.CheckConfigForkOrder(); err != nil {
 		t.Fatalf("CheckConfigForkOrder must accept a nil JennerTime: %v", err)
 	}
