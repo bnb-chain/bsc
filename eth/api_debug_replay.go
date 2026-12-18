@@ -219,7 +219,7 @@ func (api *DebugAPI) replayBuild(ctx context.Context, block *types.Block, stated
 	if config.IsInBSC() {
 		gasUsed := gp.Used()
 		var finalizeState vm.StateDB = statedb
-		if config.IsAmsterdam(header.Number, header.Time) {
+		if config.IsPtolemy(header.Number, header.Time) {
 			finalizeState = core.NewSystemTxStateDB(statedb, blockAL)
 		}
 		body := &types.Body{Transactions: commonTxs, Uncles: block.Uncles(), Withdrawals: block.Withdrawals()}

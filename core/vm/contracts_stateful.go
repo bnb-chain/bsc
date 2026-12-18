@@ -171,7 +171,7 @@ func runStatefulPrecompiledContract(evm *EVM, p StatefulPrecompiledContract, cal
 		evm.Config.Tracer.EmitGasChange(prior.AsTracing(), gas.AsTracing(), tracing.GasChangeCallPrecompiledContract)
 	}
 	// Mirror the access-list touch performed for plain precompiles.
-	if evm.chainRules.IsAmsterdam {
+	if evm.chainRules.IsBALEnabled() {
 		evm.StateDB.Touch(self)
 	}
 	ctx := &PrecompileContext{

@@ -35,15 +35,15 @@ type bidBlockTaskInfo struct {
 
 var errInvalidBidBlockBlobTx = errors.New("BidBlock blob validation failed")
 
-func validateBidBlockAccessList(header *types.Header, accessList *bal.BlockAccessList, txCount int, amsterdam bool) error {
-	if !amsterdam {
+func validateBidBlockAccessList(header *types.Header, accessList *bal.BlockAccessList, txCount int, balActive bool) error {
+	if !balActive {
 		if accessList != nil || header.BlockAccessListHash != nil {
-			return errors.New("block had access list before Amsterdam")
+			return errors.New("block had access list before Ptolemy")
 		}
 		return nil
 	}
 	if accessList == nil || header.BlockAccessListHash == nil {
-		return errors.New("missing block access list or hash after Amsterdam")
+		return errors.New("missing block access list or hash after Ptolemy")
 	}
 	if err := accessList.Validate(header.GasLimit, txCount); err != nil {
 		return fmt.Errorf("invalid block access list: %w", err)

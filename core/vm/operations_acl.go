@@ -327,7 +327,7 @@ func makeSelfdestructGasFn(refundsEnabled bool) gasFunc {
 // recordDelegationAccess records the EIP-7702 delegated target in the block
 // access list (EIP-7928).
 func recordDelegationAccess(evm *EVM, target common.Address) {
-	if evm.chainRules.IsAmsterdam {
+	if evm.chainRules.IsBALEnabled() {
 		evm.StateDB.GetCode(target)
 	}
 }

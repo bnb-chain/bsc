@@ -42,9 +42,10 @@ type tracerView struct {
 func NewTracerView(db tracing.StateDB) tracing.StateDB {
 	v := &tracerView{db: db}
 
-	// Every state implementation able to record an access list must be listed
-	// here. Others have no access list to protect.
+	// Wrappers can supply a tracer view that reaches the state recording the BAL.
 	switch s := db.(type) {
+	case interface{ TracerView() tracing.StateDB }:
+		return s.TracerView()
 	case *StateDB:
 		v.inner = s
 	case *hookedStateDB:
