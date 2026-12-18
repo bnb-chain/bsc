@@ -59,7 +59,7 @@ const (
 	// across all simulated blocks in a single request.
 	maxSimulateTotalCalls = 10000
 
-	// timestampIncrement is the default increment between block timestamps.
+	// timestampIncrement is the default increment in seconds for non-BSC chains.
 	timestampIncrement = 12
 )
 
@@ -68,6 +68,8 @@ type simBlock struct {
 	BlockOverrides *override.BlockOverrides
 	StateOverrides *override.StateOverride
 	Calls          []TransactionArgs
+
+	millisecondRemainder uint64
 }
 
 // UnmarshalJSON rejects block and account override keys that are not defined.
@@ -385,18 +387,17 @@ func (sim *simulator) processBlock(ctx context.Context, block *simBlock, header,
 		}
 		header.ExcessBlobGas = &excess
 	}
-	// NewEVMBlockContext already derives MilliTimestamp from
-	// header.MilliTimestamp() (BEP-520/BEP-706): on BSC the synthetic header's
-	// MixDigest is the millisecond remainder — zero, or a prevRandao override
-	// validated to be < 1000 in sanitizeChain — so the BEP-706 precompile reads
-	// the exact millisecond timestamp with no extra fix-up here.
 	blockContext := core.NewEVMBlockContext(header, sim.newSimulatedChainContext(ctx, headers), nil)
 	if block.BlockOverrides.BlobBaseFee != nil {
 		blockContext.BlobBaseFee = block.BlockOverrides.BlobBaseFee.ToInt()
 	}
-	// Honor explicit prevRandao on BSC despite its non-zero difficulty, as eth_call does.
-	if sim.isBSC() && block.BlockOverrides.PrevRandao != nil {
-		blockContext.Random = block.BlockOverrides.PrevRandao
+	if sim.isBSC() {
+		if block.BlockOverrides.PrevRandao != nil {
+			blockContext.Random = block.BlockOverrides.PrevRandao
+		} else if blockContext.Random != nil {
+			// Keep Merge detection without exposing the millisecond remainder as PREVRANDAO.
+			blockContext.Random = new(common.Hash)
+		}
 	}
 	precompiles := sim.activePrecompiles(header)
 
@@ -620,83 +621,128 @@ func (sim *simulator) sanitizeChain(blocks []simBlock) ([]simBlock, error) {
 		base          = sim.base
 		prevNumber    = base.Number
 		prevTimestamp = base.Time
+		prevRemainder uint64
 	)
-	for _, block := range blocks {
-		if block.BlockOverrides == nil {
-			block.BlockOverrides = new(override.BlockOverrides)
+	if sim.isBSC() {
+		prevRemainder = base.MixDigest.Big().Uint64()
+	}
+	for _, requested := range blocks {
+		if requested.BlockOverrides == nil {
+			requested.BlockOverrides = new(override.BlockOverrides)
 		}
-		if block.BlockOverrides.Number == nil {
-			n := new(big.Int).Add(prevNumber, big.NewInt(1))
-			block.BlockOverrides.Number = (*hexutil.Big)(n)
+		overrides := requested.BlockOverrides
+		next := new(big.Int).Add(prevNumber, common.Big1)
+		if overrides.Number == nil {
+			overrides.Number = (*hexutil.Big)(next)
 		}
-		var remainder uint64
-		if sim.isBSC() && block.BlockOverrides.PrevRandao != nil {
-			var err error
-			remainder, err = override.BSCMilliRemainder(block.BlockOverrides.PrevRandao)
+		if sim.isBSC() && overrides.PrevRandao != nil {
+			remainder, err := override.BSCMilliRemainder(overrides.PrevRandao)
 			if err != nil {
 				return nil, err
 			}
+			requested.millisecondRemainder = remainder
 		}
-		if block.BlockOverrides.Withdrawals == nil {
-			block.BlockOverrides.Withdrawals = &types.Withdrawals{}
+		number := overrides.Number.ToInt()
+		if number.Cmp(prevNumber) <= 0 {
+			return nil, &invalidBlockNumberError{fmt.Sprintf("block numbers must be in order: %d <= %d", number.Uint64(), prevNumber)}
 		}
-		diff := new(big.Int).Sub(block.BlockOverrides.Number.ToInt(), prevNumber)
-		if diff.Cmp(common.Big0) <= 0 {
-			return nil, &invalidBlockNumberError{fmt.Sprintf("block numbers must be in order: %d <= %d", block.BlockOverrides.Number.ToInt().Uint64(), prevNumber)}
-		}
-		if total := new(big.Int).Sub(block.BlockOverrides.Number.ToInt(), base.Number); total.Cmp(big.NewInt(maxSimulateBlocks)) > 0 {
+		if total := new(big.Int).Sub(number, base.Number); total.Cmp(big.NewInt(maxSimulateBlocks)) > 0 {
 			return nil, &clientLimitExceededError{message: "too many blocks"}
 		}
-		if diff.Cmp(big.NewInt(1)) > 0 {
-			// Fill the gap with empty blocks.
-			gap := new(big.Int).Sub(diff, big.NewInt(1))
-			// Assign block number to the empty blocks.
-			for i := uint64(0); i < gap.Uint64(); i++ {
-				if sim.isBSC() && prevTimestamp > math.MaxUint64-timestampIncrement {
-					return nil, &invalidBlockTimestampError{fmt.Sprintf("block timestamps overflow at %d", prevTimestamp)}
-				}
-				n := new(big.Int).Add(prevNumber, big.NewInt(int64(i+1)))
-				t := prevTimestamp + timestampIncrement
-				b := simBlock{
-					BlockOverrides: &override.BlockOverrides{
-						Number:      (*hexutil.Big)(n),
-						Time:        (*hexutil.Uint64)(&t),
-						Withdrawals: &types.Withdrawals{},
-					},
-				}
-				if sim.isBSC() {
-					if _, err := override.BSCMilliTimestamp(t, 0); err != nil {
-						return nil, &invalidBlockTimestampError{err.Error()}
-					}
-				}
-				prevTimestamp = t
-				res = append(res, b)
+		for {
+			block := requested
+			fillGap := next.Cmp(number) < 0
+			if fillGap {
+				block = simBlock{BlockOverrides: &override.BlockOverrides{Number: (*hexutil.Big)(next)}}
 			}
+			if err := sim.sanitizeBlockTime(&block, prevNumber, prevTimestamp, prevRemainder); err != nil {
+				return nil, err
+			}
+			if block.BlockOverrides.Withdrawals == nil {
+				block.BlockOverrides.Withdrawals = &types.Withdrawals{}
+			}
+			prevNumber, prevTimestamp = next, uint64(*block.BlockOverrides.Time)
+			prevRemainder = block.millisecondRemainder
+			res = append(res, block)
+			if !fillGap {
+				break
+			}
+			next = new(big.Int).Add(next, common.Big1)
 		}
-		// Only append block after filling a potential gap.
-		prevNumber = block.BlockOverrides.Number.ToInt()
-		var t uint64
-		if block.BlockOverrides.Time == nil {
-			if sim.isBSC() && prevTimestamp > math.MaxUint64-timestampIncrement {
-				return nil, &invalidBlockTimestampError{fmt.Sprintf("block timestamps overflow at %d", prevTimestamp)}
-			}
-			t = prevTimestamp + timestampIncrement
-			block.BlockOverrides.Time = (*hexutil.Uint64)(&t)
-		} else {
-			t = uint64(*block.BlockOverrides.Time)
-			if t <= prevTimestamp {
-				return nil, &invalidBlockTimestampError{fmt.Sprintf("block timestamps must be in order: %d <= %d", t, prevTimestamp)}
-			}
-		}
-		prevTimestamp = t
-		if sim.isBSC() {
-			if _, err := override.BSCMilliTimestamp(t, remainder); err != nil {
-				return nil, &invalidBlockTimestampError{err.Error()}
-			}
-		}
-		res = append(res, block)
 	}
 	return res, nil
+}
+
+func (sim *simulator) sanitizeBlockTime(block *simBlock, parentNumber *big.Int, parentTime, parentRemainder uint64) error {
+	overrides := block.BlockOverrides
+	if !sim.isBSC() {
+		if overrides.Time == nil {
+			timestamp := parentTime + timestampIncrement
+			overrides.Time = (*hexutil.Uint64)(&timestamp)
+		} else if timestamp := uint64(*overrides.Time); timestamp <= parentTime {
+			return &invalidBlockTimestampError{fmt.Sprintf("block timestamps must be in order: %d <= %d", timestamp, parentTime)}
+		}
+		return nil
+	}
+
+	const millisecondsPerSecond = 1000
+	parentMillis, err := override.BSCMilliTimestamp(parentTime, parentRemainder)
+	if err != nil {
+		return &invalidBlockTimestampError{err.Error()}
+	}
+	remainder := block.millisecondRemainder
+
+	var timestamp uint64
+	number := overrides.Number.ToInt()
+	if overrides.Time != nil {
+		timestamp = uint64(*overrides.Time)
+	} else {
+		interval := sim.bscBlockInterval(parentNumber, parentTime)
+		if parentMillis > math.MaxUint64-interval {
+			return &invalidBlockTimestampError{fmt.Sprintf("block timestamps overflow at %d ms", parentMillis)}
+		}
+		next := parentMillis + interval
+		timestamp = next / millisecondsPerSecond
+		switch {
+		case overrides.PrevRandao == nil && sim.chainConfig.IsLorentz(number, timestamp):
+			remainder = next % millisecondsPerSecond
+		case overrides.PrevRandao != nil && remainder < next%millisecondsPerSecond:
+			// Keep the explicit remainder at or after the default time.
+			timestamp++
+		}
+	}
+
+	millis, err := override.BSCMilliTimestamp(timestamp, remainder)
+	if err != nil {
+		return &invalidBlockTimestampError{err.Error()}
+	}
+	if timestamp == parentTime && !sim.chainConfig.IsLorentz(number, timestamp) {
+		return &invalidBlockTimestampError{fmt.Sprintf("block timestamps must be in order: %d <= %d", timestamp, parentTime)}
+	}
+	if millis <= parentMillis {
+		return &invalidBlockTimestampError{fmt.Sprintf("block timestamps must be in order: %d <= %d ms", millis, parentMillis)}
+	}
+	overrides.Time = (*hexutil.Uint64)(&timestamp)
+	block.millisecondRemainder = remainder
+	return nil
+}
+
+// bscBlockInterval mirrors Parlia's nominal interval in milliseconds for simulated parents.
+func (sim *simulator) bscBlockInterval(parentNumber *big.Int, parentTime uint64) uint64 {
+	const initialInterval = 3000
+	config := sim.chainConfig
+	switch {
+	case parentNumber.Sign() == 0:
+		return initialInterval
+	case config.IsFermi(parentNumber, parentTime):
+		return 450
+	case config.IsMaxwell(parentNumber, parentTime):
+		return 750
+	case config.IsLorentz(parentNumber, parentTime):
+		return 1500
+	default:
+		return initialInterval
+	}
 }
 
 // makeHeaders makes header object with preliminary fields based on a simulated block.
@@ -760,6 +806,9 @@ func (sim *simulator) makeHeaders(blocks []simBlock) ([]*types.Header, error) {
 			ParentBeaconRoot: parentBeaconRoot,
 			SlotNumber:       slotNumber,
 		})
+		if overrides.PrevRandao == nil && block.millisecondRemainder != 0 {
+			header.SetMilliseconds(block.millisecondRemainder)
+		}
 		res[bi] = header
 	}
 	return res, nil
