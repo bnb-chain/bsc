@@ -24,6 +24,7 @@ import (
 	"github.com/ethereum/go-ethereum/core/systemcontracts"
 	"github.com/ethereum/go-ethereum/core/tracing"
 	"github.com/ethereum/go-ethereum/core/types"
+	"github.com/ethereum/go-ethereum/core/types/bal"
 	"github.com/ethereum/go-ethereum/core/vm"
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/crypto/kzg4844"
@@ -697,6 +698,55 @@ func TestIsSystemTransaction(t *testing.T) {
 			got, err := engine.IsSystemTransaction(tx, header)
 			if got != tc.want || (err != nil) != tc.wantErr {
 				t.Fatalf("IsSystemTransaction = (%v, %v), want (%v, error=%v)", got, err, tc.want, tc.wantErr)
+			}
+		})
+	}
+}
+
+func TestVerifyUnsealedHeaderTurnLength(t *testing.T) {
+	bohrTime := uint64(10)
+	config := &params.ChainConfig{
+		ChainID: big.NewInt(56), Parlia: &params.ParliaConfig{},
+		LondonBlock: new(big.Int), LubanBlock: new(big.Int), BohrTime: &bohrTime,
+	}
+	engine := New(config, nil, nil, common.Hash{})
+	baseFee := big.NewInt(params.InitialBaseFeeForBSC)
+	for _, tc := range []struct {
+		name         string
+		number, time uint64
+		turnLength   uint8
+		want         error
+	}{
+		{"checkpoint before Bohr", defaultEpochLength, bohrTime - 1, 0, nil},
+		{"ordinary block after Bohr", defaultEpochLength + 1, bohrTime + 1, 0, nil},
+		{"valid checkpoint at Bohr", defaultEpochLength, bohrTime, 1, nil},
+		{"valid checkpoint after Bohr", defaultEpochLength, bohrTime + 1, 16, nil},
+		{"zero at Bohr", defaultEpochLength, bohrTime, 0, errInvalidTurnLength},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			parent := &types.Header{Number: new(big.Int).SetUint64(tc.number - 1), Time: tc.time - 3, GasLimit: 30_000_000, BaseFee: baseFee}
+			parentHash := parent.Hash()
+			chain := &finalizedHeaderChain{cfg: config, byHash: map[common.Hash]*types.Header{parentHash: parent}}
+			engine.recentSnaps.Add(parentHash, newSnapshot(config.Parlia, engine.signatures, tc.number-1, parentHash, []common.Address{testAddr}, nil, nil))
+			header := &types.Header{
+				ParentHash: parentHash, Number: new(big.Int).SetUint64(tc.number), Time: tc.time,
+				Coinbase: testAddr, Difficulty: new(big.Int).Set(diffInTurn), UncleHash: types.EmptyUncleHash,
+				GasLimit: parent.GasLimit, BaseFee: baseFee,
+				Extra: make([]byte, extraVanity),
+			}
+			if tc.number == defaultEpochLength {
+				header.Extra = append(header.Extra, 1)
+				header.Extra = append(header.Extra, make([]byte, validatorBytesLength)...)
+				if tc.time >= bohrTime {
+					header.Extra = append(header.Extra, tc.turnLength)
+				}
+			}
+			header.Extra = append(header.Extra, make([]byte, extraSeal)...)
+			if tc.time >= bohrTime {
+				header.ParentBeaconRoot = new(common.Hash)
+			}
+			if err := engine.VerifyUnsealedHeader(chain, header, nil); err != tc.want {
+				t.Fatalf("VerifyUnsealedHeader returned %v, want %v", err, tc.want)
 			}
 		})
 	}
@@ -1453,17 +1503,17 @@ func (c *mockParlia) VerifyHeaders(chain consensus.ChainHeaderReader, headers []
 	return abort, results
 }
 
-func (c *mockParlia) Finalize(chain consensus.ChainHeaderReader, header *types.Header, state vm.StateDB, _ *[]*types.Transaction, uncles []*types.Header, withdrawals []*types.Withdrawal,
+func (c *mockParlia) Finalize(chain consensus.ChainHeaderReader, header *types.Header, state vm.StateDB, body *types.Body,
 	_ *[]*types.Receipt, _ *[]*types.Transaction, _ *uint64, tracer *tracing.Hooks) (err error) {
 	return
 }
 
-func (c *mockParlia) FinalizeAndAssemble(chain consensus.ChainHeaderReader, header *types.Header, state *state.StateDB, body *types.Body, receipts []*types.Receipt, tracer *tracing.Hooks) (*types.Block, []*types.Receipt, error) {
+func (c *mockParlia) FinalizeAndAssemble(chain consensus.ChainHeaderReader, header *types.Header, state *state.StateDB, body *types.Body, receipts []*types.Receipt, tracer *tracing.Hooks, _ ...*bal.ConstructionBlockAccessList) (*types.Block, []*types.Receipt, error) {
 	// Finalize block
-	c.Finalize(chain, header, state, &body.Transactions, body.Uncles, body.Withdrawals, nil, nil, nil, tracer)
+	c.Finalize(chain, header, state, body, nil, nil, nil, tracer)
 
 	// Assign the final state root to header.
-	header.Root = state.IntermediateRoot(chain.Config().IsEIP158(header.Number))
+	header.Root = state.IntermediateRoot(chain.Config().Rules(header.Number, false, header.Time))
 
 	// Header seems complete, assemble into a block and return
 	return types.NewBlock(header, body, receipts, trie.NewStackTrie(nil)), receipts, nil

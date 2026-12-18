@@ -17,8 +17,10 @@
 package params
 
 import (
-	"strings"
+	"math/big"
 	"testing"
+
+	"github.com/ethereum/go-ethereum/params/forks"
 )
 
 var bscConfigs = []struct {
@@ -30,11 +32,6 @@ var bscConfigs = []struct {
 	{"rialto", RialtoChainConfig},
 }
 
-// TestBSCForksAreSchedulable pins that every timestamp fork BSC is ready to ship
-// can actually be scheduled. CheckConfigForkOrder refuses a configuration that
-// sets a fork's timestamp without a blobSchedule entry for it, so a missing entry
-// does not surface until a node is started with that fork enabled — at which
-// point it is a fatal error at service registration, not a test failure.
 func TestBSCForksAreSchedulable(t *testing.T) {
 	ts := uint64(1) << 40
 
@@ -56,42 +53,52 @@ func TestBSCForksAreSchedulable(t *testing.T) {
 	}
 }
 
-// TestBSCAmsterdamIsNotSchedulable is a tripwire, not an invariant we want to
-// keep. Amsterdam brings EIP-7928 block access lists, and this tree carries only
-// the scaffolding: headers are validated for BlockAccessListHash but never built
-// with one. Scheduling Amsterdam therefore halts block production at the fork
-// block — the first Amsterdam block is rejected by its own peers with
-//
-//	rlp: input string too short for common.Hash, decoding into
-//	(types.Header).BlockAccessListHash
-//
-// and sealing stops with "unknown ancestor". The missing blobSchedule entry is
-// what currently stands between an operator and that halt, so it stays missing
-// until BAL block production is wired up.
-//
-// If this test starts failing, the entry has been added. That is the right move
-// once headers carry a real BlockAccessListHash — verify that they do, then
-// delete this test rather than working around it.
-func TestBSCAmsterdamIsNotSchedulable(t *testing.T) {
-	ts := uint64(1) << 40
-
+// Keep Amsterdam disabled in the BSC network presets until block production
+// generates complete BALs.
+func TestBSCAmsterdamIsNotScheduled(t *testing.T) {
 	for _, tc := range bscConfigs {
-		cfg := *tc.cfg
-		for _, f := range []*(*uint64){
-			&cfg.FermiTime, &cfg.OsakaTime, &cfg.MendelTime, &cfg.PasteurTime,
-			&cfg.AmsterdamTime,
-		} {
-			if *f == nil {
-				*f = &ts
-			}
+		if tc.cfg.AmsterdamTime != nil {
+			t.Errorf("%s: Amsterdam is scheduled before BSC BAL block production is ready", tc.name)
 		}
-		// Assert on the reason, not just on failure: an ordering error would let
-		// this pass while Amsterdam was in fact schedulable.
-		err := cfg.CheckConfigForkOrder()
-		if err == nil || !strings.Contains(err.Error(), `missing entry for fork "amsterdam" in blobSchedule`) {
-			t.Errorf("%s: Amsterdam is now schedulable (err = %v) — confirm block "+
-				"production fills in header.BlockAccessListHash before allowing it", tc.name, err)
-		}
+	}
+}
+
+func TestPtolemyFork(t *testing.T) {
+	base := *BSCChainConfig
+	base.PtolemyTime = nil
+	base.AmsterdamTime = nil
+	cfg := base
+	number := new(big.Int).SetUint64(100_000_000)
+	activation := *cfg.JennerTime + 10
+	cfg.PtolemyTime = &activation
+	if err := cfg.CheckConfigForkOrder(); err != nil {
+		t.Fatal(err)
+	}
+	if got := cfg.LatestFork(activation - 1); got != forks.Jenner {
+		t.Fatalf("fork before activation = %v, want Jenner", got)
+	}
+	if got := cfg.LatestFork(activation); got != forks.Ptolemy || cfg.Timestamp(got) != cfg.PtolemyTime {
+		t.Fatalf("fork at activation = %v, want Ptolemy at %d", got, activation)
+	}
+	if !cfg.IsOnPtolemy(number, activation-1, activation) || cfg.IsOnPtolemy(number, activation, activation+1) {
+		t.Fatal("IsOnPtolemy must identify only the activation block")
+	}
+	if rules := cfg.Rules(number, false, activation); !rules.IsPtolemy || rules.IsAmsterdam {
+		t.Fatalf("activation rules: Ptolemy=%t, Amsterdam=%t", rules.IsPtolemy, rules.IsAmsterdam)
+	}
+	if err := cfg.CheckCompatible(&base, number.Uint64(), activation); err == nil || err.RewindToTime != activation-1 {
+		t.Fatalf("incompatible activation: got %v, want rewind to %d", err, activation-1)
+	}
+	early := *cfg.JennerTime - 1
+	cfg.PtolemyTime = &early
+	if err := cfg.CheckConfigForkOrder(); err == nil {
+		t.Fatal("Ptolemy must not be scheduled before Jenner")
+	}
+
+	ethereum := *MainnetChainConfig
+	ethereum.PtolemyTime = &activation
+	if ethereum.IsPtolemy(number, activation) || ethereum.CheckConfigForkOrder() == nil {
+		t.Fatal("Ethereum must not activate or schedule Ptolemy")
 	}
 }
 
@@ -112,6 +119,19 @@ func TestHookeFork(t *testing.T) {
 	}
 	if err := cfg.CheckCompatible(&base, number.Uint64(), activation); err == nil || err.RewindToTime != activation-1 {
 		t.Fatalf("incompatible activation: got %v, want rewind to %d", err, activation-1)
+	}
+
+	ptolemy := activation + 10
+	both := cfg
+	both.PtolemyTime = &ptolemy
+	if err := both.CheckConfigForkOrder(); err != nil {
+		t.Fatal(err)
+	}
+	if got := both.LatestFork(activation); got != forks.Hooke {
+		t.Fatalf("latest fork during Hooke = %v, want Hooke", got)
+	}
+	if got := both.LatestFork(ptolemy); got != forks.Ptolemy || !both.Rules(number, false, ptolemy).IsHooke {
+		t.Fatalf("Ptolemy must retain Hooke rules, latest fork = %v", got)
 	}
 
 	for _, jennerTime := range []*uint64{nil, &activation} {
