@@ -19,6 +19,7 @@ package legacypool
 
 import (
 	"errors"
+	"fmt"
 	"maps"
 	"math"
 	"math/big"
@@ -548,6 +549,10 @@ func (pool *LegacyPool) Pending(filter txpool.PendingFilter) (map[common.Address
 // This check is meant as an early check which only needs to be performed once,
 // and does not require the pool mutex to be held.
 func (pool *LegacyPool) ValidateTxBasics(tx *types.Transaction) error {
+	if size := tx.Size(); size > txMaxSize {
+		return fmt.Errorf("%w: transaction size %v, limit %v", txpool.ErrOversizedData, size, txMaxSize)
+	}
+
 	sender, err := types.Sender(pool.signer, tx)
 	if err != nil {
 		return err
