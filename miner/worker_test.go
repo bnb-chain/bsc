@@ -20,6 +20,7 @@ import (
 	"bytes"
 	"math/big"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/ethereum/go-ethereum/accounts"
@@ -29,7 +30,10 @@ import (
 	"github.com/ethereum/go-ethereum/consensus/ethash"
 	"github.com/ethereum/go-ethereum/consensus/parlia"
 	"github.com/ethereum/go-ethereum/core"
+	"github.com/ethereum/go-ethereum/core/paymentlane"
 	"github.com/ethereum/go-ethereum/core/rawdb"
+	"github.com/ethereum/go-ethereum/core/state"
+	"github.com/ethereum/go-ethereum/core/tracing"
 	"github.com/ethereum/go-ethereum/core/txpool"
 	"github.com/ethereum/go-ethereum/core/txpool/legacypool"
 	"github.com/ethereum/go-ethereum/core/types"
@@ -43,6 +47,7 @@ import (
 	"github.com/ethereum/go-ethereum/params"
 	"github.com/ethereum/go-ethereum/trie"
 	"github.com/holiman/uint256"
+	"github.com/stretchr/testify/require"
 )
 
 const (
@@ -328,6 +333,218 @@ func TestBidBlockAccessListValidation(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestPickBestLocalWork(t *testing.T) {
+	db := state.NewDatabaseForTesting()
+	work := func(reward uint64) *environment {
+		s, err := state.New(types.EmptyRootHash, db)
+		require.NoError(t, err)
+		s.SetBalance(consensus.SystemAddress, uint256.NewInt(reward), tracing.BalanceChangeUnspecified)
+		return &environment{state: s}
+	}
+	early, normal := work(3), work(2)
+	best, fallback, reward := pickBestLocalWork([]*environment{early, work(1), normal}, early)
+	require.Same(t, early, best)
+	require.Same(t, normal, fallback)
+	require.Equal(t, uint64(3), reward.Uint64())
+
+	tied := work(3)
+	best, fallback, _ = pickBestLocalWork([]*environment{early, tied}, early)
+	require.Same(t, tied, best)
+	require.Nil(t, fallback)
+	best, fallback, _ = pickBestLocalWork([]*environment{early}, early)
+	require.Same(t, early, best)
+	require.Nil(t, fallback)
+}
+
+func TestBALEarlyMineMatchesCommittedParent(t *testing.T) {
+	t.Run("handover", func(t *testing.T) { testEarlyWork(t, true) })
+	t.Run("same validator", func(t *testing.T) { testEarlyWork(t, false) })
+}
+
+func testEarlyWork(t *testing.T, handover bool) {
+	genesis, key := laneMinerGenesis(t, false)
+	sender := crypto.PubkeyToAddress(key.PublicKey)
+	parentKey, proposer, signer := key, sender, sender
+	if handover {
+		other, err := crypto.GenerateKey()
+		require.NoError(t, err)
+		signer = crypto.PubkeyToAddress(other.PublicKey)
+		if signer.Cmp(proposer) < 0 {
+			parentKey, proposer, signer = other, signer, proposer
+		}
+	}
+	config := genesis.Config
+	config.PtolemyTime = config.JennerTime
+	// Use a fixed future slot so both calls to Prepare choose the same time.
+	genesis.Timestamp = 4102444800
+	validators := []common.Address{proposer}
+	if handover {
+		validators = append(validators, signer)
+	}
+	extra := append(make([]byte, 32), byte(len(validators)))
+	for _, addr := range validators {
+		extra = append(extra, addr[:]...)
+		extra = append(extra, make([]byte, len(types.BLSPublicKey{}))...)
+	}
+	genesis.ExtraData = append(append(extra, 2), make([]byte, crypto.SignatureLength)...)
+	disk := rawdb.NewMemoryDatabase()
+	defer disk.Close()
+	p := parlia.New(config, disk, nil, genesis.ToBlock().Hash())
+	defer p.Close()
+	p.Authorize(proposer, nil, nil)
+	chain, err := core.NewBlockChain(disk, genesis, p, core.DefaultConfig())
+	require.NoError(t, err)
+	defer chain.Stop()
+	w := &worker{chain: chain, chainConfig: config, engine: p, config: &minerconfig.Config{GasCeil: genesis.GasLimit}, coinbase: signer}
+	w.running.Store(true)
+	first, err := w.prepareWork(&generateParams{coinbase: proposer}, false)
+	require.NoError(t, err)
+	defer first.discard()
+	parent := first.header
+	changes := bal.NewConstructionBlockAccessList()
+	changes.NonceChange(sender, 1, 1)
+	list := changes.ToEncodingObj()
+	s, err := chain.State()
+	require.NoError(t, err)
+	require.NoError(t, s.ApplyBlockAccessList(list))
+	parent.Root = s.IntermediateRoot(config.Rules(parent.Number, false, parent.Time))
+	hash := list.Hash()
+	parent.BlockAccessListHash = &hash
+	sig, err := crypto.Sign(types.SealHash(parent, config.ChainID).Bytes(), parentKey)
+	require.NoError(t, err)
+	copy(parent.Extra[len(parent.Extra)-len(sig):], sig)
+	block := types.NewBlockWithHeader(parent).WithAccessList(list)
+	if handover {
+		require.Nil(t, p.NewBALEarlyMineView(chain, parent, proposer))
+		require.Nil(t, p.NewBALEarlyMineView(chain, parent, signer))
+	}
+	p.Authorize(signer, nil, nil)
+	e := &earlyWork{
+		BALEarlyMineContext: &core.BALEarlyMineContext{Parent: block},
+		chain:               p.NewBALEarlyMineView(chain, parent, signer),
+		finish:              make(chan struct{}),
+		result:              make(chan earlyResult, 1),
+	}
+	require.NotNil(t, e.chain)
+	early, err := w.makeEarlyEnv(e, signer)
+	require.NoError(t, err)
+	defer early.discard()
+	require.Equal(t, block.Hash(), early.evm.Context.GetHash(1))
+	require.Equal(t, parent.ParentHash, early.evm.Context.GetHash(0))
+	require.NotNil(t, e.chain.Engine().Delay(e.chain, early.header, new(time.Duration)))
+	require.Nil(t, chain.GetHeaderByHash(block.Hash()))
+	_, err = p.NextInTurnValidator(chain, parent)
+	require.Error(t, err, "candidate snapshot leaked into the canonical cache")
+	input := early.input()
+	tx := func(nonce uint64) *types.Transaction {
+		return types.MustSignNewTx(key, early.signer, &types.LegacyTx{Nonce: nonce, Gas: 30000, GasPrice: big.NewInt(1_000_000_000), To: &common.Address{1}, Value: common.Big1})
+	}
+	firstTx, nextTx := tx(1), tx(2)
+	pool, err := txpool.New(testTxPoolConfig.PriceLimit, chain, []txpool.SubPool{legacypool.New(testTxPoolConfig, chain)})
+	require.NoError(t, err)
+	defer pool.Close()
+	w.eth = &testWorkerBackend{chain: chain, txPool: pool}
+	w.tip = uint256.NewInt(1)
+	w.config.DelayLeftOver = new(time.Duration)
+	require.Equal(t, []error{nil, nil}, pool.Add(types.Transactions{tx(0), firstTx}, true))
+	// Queue the next nonce after the first pool snapshot, then request handoff during the refill.
+	early.evm.Config.Tracer = &tracing.Hooks{OnTxEnd: func(receipt *types.Receipt, err error) {
+		require.NoError(t, err)
+		if receipt.TxHash == firstTx.Hash() {
+			require.NoError(t, pool.Add(types.Transactions{nextTx}, true)[0])
+		} else {
+			close(e.finish)
+		}
+	}}
+	require.NoError(t, w.fillEarlyTransactions(e, early))
+	require.Len(t, early.txs, 2)
+	status, err := chain.WriteBlockAndSetHead(block, nil, nil, s, nil)
+	require.NoError(t, err)
+	require.Equal(t, core.CanonStatTy, status)
+	require.NotNil(t, w.delay(early.header, new(time.Duration)))
+	require.NoError(t, early.state.UseCommittedReader())
+	normal, err := w.prepareWork(&generateParams{coinbase: signer}, false)
+	require.NoError(t, err)
+	defer normal.discard()
+	e.result <- earlyResult{env: early, input: input}
+	require.Same(t, early, w.takeEarlyWork(e, normal.input(), normal.header))
+	for i, tx := range []*types.Transaction{firstTx, nextTx} {
+		normal.state.SetTxContext(tx.Hash(), i, uint32(i+1))
+		_, err := w.commitTransaction(normal, tx)
+		require.NoError(t, err)
+	}
+	require.Equal(t, normal.header.GasUsed, early.header.GasUsed)
+	require.Equal(t, normal.receipts, early.receipts)
+	require.Equal(t, normal.bal.ToEncodingObj(), early.bal.ToEncodingObj())
+	rules := early.evm.GetRules()
+	require.Equal(t, normal.state.IntermediateRoot(rules), early.state.IntermediateRoot(rules))
+	require.True(t, early.guard())
+	require.NoError(t, early.state.Error())
+	synctest.Test(t, func(t *testing.T) {
+		var signed int
+		var stopOnSign chan struct{}
+		p.Authorize(signer, func(accounts.Account, string, []byte) ([]byte, error) {
+			signed++
+			if stopOnSign != nil {
+				close(stopOnSign)
+			}
+			w.setGasTip(big.NewInt(1)) // A new tip only affects future work.
+			return make([]byte, crypto.SignatureLength), nil
+		}, nil)
+		w.resultCh = make(chan *types.Block, 1)
+		h := types.CopyHeader(early.header)
+		seal := func(stop chan struct{}) {
+			h.Time = uint64(time.Now().Unix()) + 1
+			task := &task{block: types.NewBlockWithHeader(h), guard: early.guard}
+			require.NoError(t, w.sealTask(task, stop))
+			synctest.Wait()
+		}
+		seal(nil)
+		time.Sleep(2 * time.Second)
+		require.Len(t, w.resultCh, 1)
+		<-w.resultCh
+
+		stopOnSign = make(chan struct{})
+		seal(stopOnSign)
+		time.Sleep(2 * time.Second)
+		synctest.Wait()
+		require.Equal(t, 2, signed)
+		require.Empty(t, w.resultCh)
+
+		stopOnSign = nil
+		seal(nil)
+		w.stop()
+		time.Sleep(2 * time.Second)
+		synctest.Wait()
+		require.Equal(t, 2, signed)
+		require.Empty(t, w.resultCh)
+	})
+}
+
+func TestSkipConsumedNonces(t *testing.T) {
+	a, b := common.Address{1}, common.Address{2}
+	changes := bal.NewConstructionBlockAccessList()
+	changes.NonceChange(a, 1, 1)
+	changes.NonceChange(a, 2, 2)
+	changes.NonceChange(b, 3, 1)
+	tx := func(nonce uint64) *txpool.LazyTransaction {
+		return &txpool.LazyTransaction{Tx: types.NewTx(&types.LegacyTx{Nonce: nonce})}
+	}
+	plain := map[common.Address][]*txpool.LazyTransaction{a: {tx(1), tx(2)}, b: {tx(0)}}
+	skipConsumedNonces(plain, *changes.ToEncodingObj())
+	require.NotContains(t, plain, b)
+	require.Len(t, plain[a], 1)
+	require.Equal(t, uint64(2), plain[a][0].Tx.Nonce())
+}
+
+func TestEarlyBALPaymentLane(t *testing.T) {
+	list := bal.NewConstructionBlockAccessList()
+	list.StorageRead(paymentlane.ContractAddress, common.Hash{})
+	require.True(t, canApplyEarlyBAL(list.ToEncodingObj()))
+	list.StorageWrite(1, paymentlane.ContractAddress, common.Hash{}, common.Hash{1})
+	require.False(t, canApplyEarlyBAL(list.ToEncodingObj()))
 }
 
 func TestEmptyWorkEthash(t *testing.T) {

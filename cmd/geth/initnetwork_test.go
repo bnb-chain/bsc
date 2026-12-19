@@ -69,6 +69,9 @@ func testInitNetwork(t *testing.T, size, basePort int, ipStr, configPath, genesi
 			if err != nil {
 				t.Fatalf("failed to load config.toml : %v", err)
 			}
+			if !config.Eth.Miner.NormalMine || !config.Eth.Miner.BALEarlyMine {
+				t.Fatal("init-network disabled mining defaults")
+			}
 			if ipStr == "" {
 				verifyConfigFileLocalhost(t, &config, i, basePort, size)
 			} else {

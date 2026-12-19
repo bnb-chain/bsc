@@ -20,8 +20,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// laneMinerChain builds an Ethash-driven BSC lane harness and preallocates 0x2007.
-func laneMinerChain(t *testing.T, corruptRatio bool) (*worker, *params.ChainConfig, *types.Header, *types.Header, *ecdsa.PrivateKey) {
+func laneMinerGenesis(t *testing.T, corruptRatio bool) (*core.Genesis, *ecdsa.PrivateKey) {
 	t.Helper()
 
 	code, err := hex.DecodeString(strings.TrimSpace(jenner.RialtoPaymentLaneContract))
@@ -62,6 +61,14 @@ func laneMinerChain(t *testing.T, corruptRatio bool) (*worker, *params.ChainConf
 			crypto.PubkeyToAddress(key.PublicKey): {Balance: new(big.Int).Mul(big.NewInt(1e18), big.NewInt(1e6))},
 		},
 	}
+	return gspec, key
+}
+
+// laneMinerChain builds an Ethash-driven BSC lane harness and preallocates 0x2007.
+func laneMinerChain(t *testing.T, corruptRatio bool) (*worker, *params.ChainConfig, *types.Header, *types.Header, *ecdsa.PrivateKey) {
+	t.Helper()
+	gspec, key := laneMinerGenesis(t, corruptRatio)
+	config := gspec.Config
 	db, blocks, _ := core.GenerateChainWithGenesis(gspec, ethash.NewFullFaker(), 2, nil)
 	chain, err := core.NewBlockChain(db, gspec, ethash.NewFullFaker(), core.DefaultConfig())
 	require.NoError(t, err)
@@ -73,7 +80,7 @@ func laneMinerChain(t *testing.T, corruptRatio bool) (*worker, *params.ChainConf
 	require.True(t, config.IsJenner(parent.Number, parent.Time),
 		"the candidate must be a lane block, or every assertion built on it is vacuous")
 
-	return &worker{chain: chain, chainConfig: &config, engine: ethash.NewFullFaker()}, &config, parent, &types.Header{
+	return &worker{chain: chain, chainConfig: config, engine: ethash.NewFullFaker()}, config, parent, &types.Header{
 		ParentHash: parent.Hash(),
 		Number:     new(big.Int).Add(parent.Number, common.Big1),
 		GasLimit:   parent.GasLimit,

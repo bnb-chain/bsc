@@ -449,9 +449,7 @@ func (p *StateProcessor) executeTransactionsParallel(ctx context.Context, block 
 		done[i] = make(chan struct{})
 	}
 	workers := runtime.GOMAXPROCS(0)
-	if workers > len(txs) {
-		workers = len(txs)
-	}
+	early, _ := ctx.Value(balEarlyMineKey{}).(*BALEarlyMineContext)
 	var (
 		cursor atomic.Int64
 		spent  cumulativeGas
@@ -463,7 +461,8 @@ func (p *StateProcessor) executeTransactionsParallel(ctx context.Context, block 
 		root, cancel = context.WithCancel(context.Background())
 		group, gctx  = errgroup.WithContext(root)
 	)
-	for w := 0; w < workers; w++ {
+	for w := 0; w < min(workers, len(txs)); w++ {
+		yieldToMiner := early != nil && workers > 2 && w == workers-1
 		group.Go(func() error {
 			context := NewEVMBlockContext(header, p.chain, nil)
 			evm := vm.NewEVM(context, nil, config, cfg)
@@ -486,6 +485,10 @@ func (p *StateProcessor) executeTransactionsParallel(ctx context.Context, block 
 				execGas, stateGas := spent.load()
 				if execGas > gasLimit || stateGas > gasLimit {
 					return fmt.Errorf("%w: gas limit %d, execution %d, state %d", ErrGasLimitReached, gasLimit, execGas, stateGas)
+				}
+				// Early mining may start after the pool. Leave the next transaction unclaimed.
+				if yieldToMiner && early.active.Load() {
+					return nil
 				}
 				i := int(cursor.Add(1)) - 1
 				if i >= len(txs) {

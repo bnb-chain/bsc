@@ -4517,6 +4517,56 @@ func testChainReorgSnapSync(t *testing.T, ancientLimit uint64) {
 	}
 }
 
+// The Ethash reward is not recorded in a BSC BAL.
+type noRewardEngine struct{ *ethash.Ethash }
+
+func (noRewardEngine) Finalize(consensus.ChainHeaderReader, *types.Header, vm.StateDB, *types.Body, *[]*types.Receipt, *[]*types.Transaction, *uint64, *tracing.Hooks) error {
+	return nil
+}
+
+func TestBALEarlyMineImport(t *testing.T) {
+	cfg, genesis, _ := laneGenesis(t, laneTestGasLimit)
+	cfg.PtolemyTime = cfg.JennerTime
+	engine := noRewardEngine{ethash.NewFullFaker()}
+	db, blocks, _ := GenerateChainWithGenesis(genesis, engine, 4, nil)
+	defer db.Close()
+	chain, err := NewBlockChain(rawdb.NewMemoryDatabase(), genesis, engine, DefaultConfig())
+	require.NoError(t, err)
+	defer chain.Stop()
+	chain.balEarlyMineCh = make(chan *BALEarlyMineContext, 1)
+	_, err = chain.InsertChain(blocks[:2])
+	require.NoError(t, err)
+	require.Empty(t, chain.balEarlyMineCh)
+	_, err = chain.InsertChain(types.Blocks{blocks[2].WithAccessListUnsafe(nil)})
+	require.NoError(t, err)
+	require.Empty(t, chain.balEarlyMineCh)
+
+	closed := func(ch <-chan struct{}) bool {
+		select {
+		case <-ch:
+			return true
+		default:
+			return false
+		}
+	}
+	badRoot, badReceipts := blocks[3].Header(), blocks[3].Header()
+	badRoot.Root[0] ^= 1
+	badReceipts.ReceiptHash[0] ^= 1
+	check := func(block *types.Block, canonical bool) {
+		t.Helper()
+		_, err := chain.InsertChain(types.Blocks{block})
+		require.Equal(t, canonical, err == nil, "import error: %v", err)
+		require.Len(t, chain.balEarlyMineCh, 1)
+		req := <-chain.balEarlyMineCh
+		require.Equal(t, canonical, closed(req.ParentImported()))
+		require.Equal(t, !canonical, closed(req.Canceled()))
+	}
+	check(blocks[3].WithSeal(badRoot), false)
+	check(blocks[3].WithSeal(badReceipts), false)
+	check(blocks[3], true)
+	require.Equal(t, blocks[3].Hash(), chain.CurrentBlock().Hash())
+}
+
 // Tests the scenario that all the inserted chain segment are with the configured
 // chain cutoff point. In this case the chain segment before the cutoff should
 // be persisted without the receipts and bodies; chain after should be persisted

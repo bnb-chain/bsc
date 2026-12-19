@@ -61,6 +61,20 @@ func (c *metaCache) loadOrStore(key metaCacheKey, load func() (*Meta, error)) (*
 	return meta, err
 }
 
+// CachedMeta never runs a getter or joins an in-flight load.
+func CachedMeta(statedb *state.StateDB) *Meta {
+	key := metaCacheKeyFromStateDB(statedb)
+	if statedb.Error() != nil {
+		return nil
+	}
+	loadMetaCache.lock.Lock()
+	defer loadMetaCache.lock.Unlock()
+	if loadMetaCache.lastKey != key {
+		return nil
+	}
+	return loadMetaCache.last
+}
+
 func canCacheMeta(statedb *state.StateDB) bool {
 	return statedb.Witness() == nil && !statedb.NoTries() && statedb.Database().Type().Is(state.TypeMPT)
 }
