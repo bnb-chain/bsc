@@ -2,22 +2,17 @@ package parlia
 
 import (
 	"container/heap"
-	"context"
 	"errors"
-	"math"
 	"math/big"
 
 	"github.com/ethereum/go-ethereum/common"
-	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/ethereum/go-ethereum/core"
 	"github.com/ethereum/go-ethereum/core/systemcontracts"
 	"github.com/ethereum/go-ethereum/core/tracing"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/core/vm"
-	"github.com/ethereum/go-ethereum/internal/ethapi"
 	"github.com/ethereum/go-ethereum/log"
 	"github.com/ethereum/go-ethereum/params"
-	"github.com/ethereum/go-ethereum/rpc"
 )
 
 // the params should be two blocks' time(timestamp)
@@ -104,16 +99,15 @@ func (h *ValidatorHeap) Pop() interface{} {
 	return x
 }
 
-func (p *Parlia) updateValidatorSetV2(state vm.StateDB, header *types.Header, chain core.ChainContext,
+func (p *Parlia) updateValidatorSetV2(state vm.StateDB, header *types.Header, parent queryParent, chain core.ChainContext,
 	txs *[]*types.Transaction, receipts *[]*types.Receipt, receivedTxs *[]*types.Transaction, usedGas *uint64, mode systemTxMode, tracer *tracing.Hooks,
 ) error {
 	// 1. get all validators and its voting power
-	blockNr := rpc.BlockNumberOrHashWithHash(header.ParentHash, false)
-	validatorItems, err := p.getValidatorElectionInfo(blockNr)
+	validatorItems, err := p.getValidatorElectionInfo(parent)
 	if err != nil {
 		return err
 	}
-	maxElectedValidators, err := p.getMaxElectedValidators(blockNr)
+	maxElectedValidators, err := p.getMaxElectedValidators(parent)
 	if err != nil {
 		return err
 	}
@@ -135,26 +129,14 @@ func (p *Parlia) updateValidatorSetV2(state vm.StateDB, header *types.Header, ch
 	return p.applyTransaction(msg, state, header, chain, txs, receipts, receivedTxs, usedGas, mode, tracer)
 }
 
-func (p *Parlia) getValidatorElectionInfo(blockNr rpc.BlockNumberOrHash) ([]ValidatorItem, error) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
+func (p *Parlia) getValidatorElectionInfo(parent queryParent) ([]ValidatorItem, error) {
 	method := "getValidatorElectionInfo"
-	toAddress := common.HexToAddress(systemcontracts.StakeHubContract)
-	gas := (hexutil.Uint64)(uint64(math.MaxUint64 / 2))
-
 	data, err := p.stakeHubABI.Pack(method, big.NewInt(0), big.NewInt(0))
 	if err != nil {
 		log.Error("Unable to pack tx for getValidatorElectionInfo", "error", err)
 		return nil, err
 	}
-	msgData := (hexutil.Bytes)(data)
-
-	result, err := p.ethAPI.Call(ctx, ethapi.TransactionArgs{
-		Gas:  &gas,
-		To:   &toAddress,
-		Data: &msgData,
-	}, &blockNr, nil, nil)
+	result, err := p.callSystemContract(parent, systemcontracts.StakeHubContract, data)
 	if err != nil {
 		return nil, err
 	}
@@ -182,26 +164,14 @@ func (p *Parlia) getValidatorElectionInfo(blockNr rpc.BlockNumberOrHash) ([]Vali
 	return validatorItems, nil
 }
 
-func (p *Parlia) getMaxElectedValidators(blockNr rpc.BlockNumberOrHash) (maxElectedValidators *big.Int, err error) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
+func (p *Parlia) getMaxElectedValidators(parent queryParent) (maxElectedValidators *big.Int, err error) {
 	method := "maxElectedValidators"
-	toAddress := common.HexToAddress(systemcontracts.StakeHubContract)
-	gas := (hexutil.Uint64)(uint64(math.MaxUint64 / 2))
-
 	data, err := p.stakeHubABI.Pack(method)
 	if err != nil {
 		log.Error("Unable to pack tx for maxElectedValidators", "error", err)
 		return nil, err
 	}
-	msgData := (hexutil.Bytes)(data)
-
-	result, err := p.ethAPI.Call(ctx, ethapi.TransactionArgs{
-		Gas:  &gas,
-		To:   &toAddress,
-		Data: &msgData,
-	}, &blockNr, nil, nil)
+	result, err := p.callSystemContract(parent, systemcontracts.StakeHubContract, data)
 	if err != nil {
 		return nil, err
 	}

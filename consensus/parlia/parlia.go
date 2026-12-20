@@ -1014,7 +1014,7 @@ func (p *Parlia) prepareValidators(chain consensus.ChainHeaderReader, header *ty
 		return nil
 	}
 
-	newValidators, voteAddressMap, err := p.getCurrentValidators(header.ParentHash, new(big.Int).Sub(header.Number, big.NewInt(1)))
+	newValidators, voteAddressMap, err := p.getCurrentValidators(queryParent{header: chain.GetHeaderByHash(header.ParentHash)})
 	if err != nil {
 		return err
 	}
@@ -1283,7 +1283,7 @@ func (p *Parlia) verifyValidators(chain consensus.ChainHeaderReader, header *typ
 		return nil
 	}
 
-	newValidators, voteAddressMap, err := p.getCurrentValidators(header.ParentHash, new(big.Int).Sub(header.Number, big.NewInt(1)))
+	newValidators, voteAddressMap, err := p.getCurrentValidators(queryParent{header: chain.GetHeaderByHash(header.ParentHash)})
 	if err != nil {
 		return err
 	}
@@ -1550,7 +1550,7 @@ func (p *Parlia) Finalize(chain consensus.ChainHeaderReader, header *types.Heade
 	}
 
 	if p.updatesValidatorSet(header, parent) {
-		if err := p.updateValidatorSetV2(state, header, cx, txs, receipts, systemTxs, usedGas, systemTxImporting, tracer); err != nil {
+		if err := p.updateValidatorSetV2(state, header, queryParent{header: parent}, cx, txs, receipts, systemTxs, usedGas, systemTxImporting, tracer); err != nil {
 			return err
 		}
 	}
@@ -1676,7 +1676,7 @@ func (p *Parlia) finalizeAndAssemble(chain consensus.ChainHeaderReader, header *
 	}
 
 	if p.updatesValidatorSet(header, parent) {
-		if err := p.updateValidatorSetV2(finalizeState, header, cx, &body.Transactions, &receipts, nil, &header.GasUsed, mode, tracer); err != nil {
+		if err := p.updateValidatorSetV2(finalizeState, header, queryParent{header: parent}, cx, &body.Transactions, &receipts, nil, &header.GasUsed, mode, tracer); err != nil {
 			return nil, nil, err
 		}
 	}
@@ -2057,36 +2057,41 @@ func (p *Parlia) Close() error {
 
 // ==========================  interaction with contract/account =========
 
-// getCurrentValidators get current validators
-func (p *Parlia) getCurrentValidators(blockHash common.Hash, blockNum *big.Int) ([]common.Address, map[common.Address]*types.BLSPublicKey, error) {
-	// block
-	blockNr := rpc.BlockNumberOrHashWithHash(blockHash, false)
+// queryParent binds system contract reads to the parent of the block being built.
+// A nil postState selects the imported state by hash.
+type queryParent struct {
+	header    *types.Header
+	postState *state.StateDB
+}
 
-	if !p.chainConfig.IsLuban(blockNum) {
-		validators, err := p.getCurrentValidatorsBeforeLuban(blockHash, blockNum)
+func (p *Parlia) callSystemContract(parent queryParent, contract string, data hexutil.Bytes) ([]byte, error) {
+	to := common.HexToAddress(contract)
+	gas := hexutil.Uint64(math.MaxUint64 / 2)
+	args := ethapi.TransactionArgs{Gas: &gas, To: &to, Data: &data}
+	ctx := context.Background()
+	if parent.postState != nil {
+		return ethapi.CallWithState(ctx, p.ethAPI, args, parent.header, parent.postState)
+	}
+	block := rpc.BlockNumberOrHashWithHash(parent.header.Hash(), false)
+	return p.ethAPI.Call(ctx, args, &block, nil, nil)
+}
+
+func (p *Parlia) getCurrentValidators(parent queryParent) ([]common.Address, map[common.Address]*types.BLSPublicKey, error) {
+	if parent.header == nil {
+		return nil, nil, consensus.ErrUnknownAncestor
+	}
+	if !p.chainConfig.IsLuban(parent.header.Number) {
+		validators, err := p.getCurrentValidatorsBeforeLuban(parent.header.Hash(), parent.header.Number)
 		return validators, nil, err
 	}
 
-	// method
 	method := "getMiningValidators"
-
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel() // cancel when we are finished consuming integers
-
 	data, err := p.validatorSetABI.Pack(method)
 	if err != nil {
 		log.Error("Unable to pack tx for getMiningValidators", "error", err)
 		return nil, nil, err
 	}
-	// call
-	msgData := (hexutil.Bytes)(data)
-	toAddress := common.HexToAddress(systemcontracts.ValidatorContract)
-	gas := (hexutil.Uint64)(uint64(math.MaxUint64 / 2))
-	result, err := p.ethAPI.Call(ctx, ethapi.TransactionArgs{
-		Gas:  &gas,
-		To:   &toAddress,
-		Data: &msgData,
-	}, &blockNr, nil, nil)
+	result, err := p.callSystemContract(parent, systemcontracts.ValidatorContract, data)
 	if err != nil {
 		return nil, nil, err
 	}
