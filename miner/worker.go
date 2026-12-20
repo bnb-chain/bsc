@@ -1311,7 +1311,7 @@ func (w *worker) prepareWork(genParams *generateParams, witness bool) (*environm
 		if !ok {
 			return nil, errors.New("building on an unimported parent requires Parlia")
 		}
-		if err := engine.PrepareOnUnimportedParent(parentCtx.chain, header); err != nil {
+		if err := engine.PrepareOnUnimportedParent(parentCtx.chain, header, parentCtx.candidateState); err != nil {
 			return nil, err
 		}
 	} else if err := w.engine.Prepare(parentCtx.chain, header); err != nil {
@@ -2073,7 +2073,8 @@ func (w *worker) commit(env *environment, interval func(), start time.Time) (*ta
 			if !ok {
 				return nil, errors.New("building on an unimported parent requires Parlia")
 			}
-			block, receipts, err = engine.FinalizeAndAssembleWithoutStateRoot(env.parent.chain, header, env.state, &body, env.receipts, nil, env.bal)
+			block, receipts, err = engine.FinalizeAndAssembleWithoutStateRoot(env.parent.chain, header,
+				env.parent.candidateState, env.state, &body, env.receipts, nil, env.bal)
 		} else {
 			block, receipts, err = core.AssembleBlock(w.engine, env.parent.chain, header, env.state, &body, env.receipts, env.bal)
 		}

@@ -252,7 +252,8 @@ func testParliaSystemTransactionBAL(t *testing.T, amsterdam bool) {
 	})
 	for _, mode := range []string{"mining", "bid", "deferred-root"} {
 		t.Run(mode, func(t *testing.T) {
-			miningState, _ := state.New(parent.Root, state.NewDatabase(tdb, nil))
+			parentState, _ := state.New(parent.Root, state.NewDatabase(tdb, nil))
+			miningState := parentState.Copy()
 			miningHeader := types.CopyHeader(header)
 			miningHeader.GasUsed, miningHeader.BlockAccessListHash = 0, nil
 			evm := vm.NewEVM(core.NewEVMBlockContext(miningHeader, chain, nil), miningState, &config, vm.Config{})
@@ -274,7 +275,7 @@ func testParliaSystemTransactionBAL(t *testing.T, amsterdam bool) {
 			case "bid":
 				packed, _, err = engine.FinalizeAndAssembleBidBlock(chain, miningHeader, miningState, body, []*types.Receipt{receipt}, nil, blockBAL)
 			case "deferred-root":
-				packed, _, err = engine.FinalizeAndAssembleWithoutStateRoot(chain, miningHeader, miningState, body, []*types.Receipt{receipt}, nil, blockBAL)
+				packed, _, err = engine.FinalizeAndAssembleWithoutStateRoot(chain, miningHeader, parentState, miningState, body, []*types.Receipt{receipt}, nil, blockBAL)
 			}
 			if err != nil {
 				t.Fatal(err)
@@ -352,7 +353,7 @@ func testParliaSystemTransactionBAL(t *testing.T, amsterdam bool) {
 			receipts := []*types.Receipt{receipt}
 			var packed *types.Block
 			if deferRoot {
-				packed, receipts, err = engine.FinalizeAndAssembleWithoutStateRoot(view, child, statedb, body, receipts, nil, blockBAL)
+				packed, receipts, err = engine.FinalizeAndAssembleWithoutStateRoot(view, child, overlay, statedb, body, receipts, nil, blockBAL)
 			} else {
 				packed, receipts, err = core.AssembleBlock(engine, view, child, statedb, body, receipts, blockBAL)
 			}

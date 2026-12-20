@@ -1,6 +1,7 @@
 package parlia
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"math/big"
@@ -49,6 +50,7 @@ func (b *queryBackend) GetEVM(_ context.Context, db *state.StateDB, _ *types.Hea
 
 func TestSystemContractQueriesOnParentPostState(t *testing.T) {
 	parent := &types.Header{Number: big.NewInt(7), Time: 100, Difficulty: big.NewInt(2), BaseFee: common.Big0, GasLimit: 30_000_000}
+	parent.ExcessBlobGas, parent.BlobGasUsed = new(uint64), new(uint64)
 	backend := &queryBackend{header: parent}
 	config := *params.ParliaTestChainConfig
 	config.BohrTime, config.PtolemyTime = new(uint64), new(uint64)
@@ -94,6 +96,14 @@ func TestSystemContractQueriesOnParentPostState(t *testing.T) {
 		require.Equal(t, &vote, votes[validator])
 	})
 
+	// An invalid candidate must not fall back to the imported state.
+	invalid, err := p.validatorSetABI.Methods["getMiningValidators"].Outputs.Pack([]common.Address{validator}, [][]byte{})
+	require.NoError(t, err)
+	bad := backend.imported.Copy()
+	bad.SetCode(common.HexToAddress(systemcontracts.ValidatorContract), program.New().ReturnViaCodeCopy(invalid).Bytes(), tracing.CodeChangeUnspecified)
+	_, _, err = p.getCurrentValidators(queryParent{header: parent, postState: bad})
+	require.ErrorContains(t, err, "mismatched validator and vote address counts")
+
 	power := big.NewInt(42)
 	election, err := p.stakeHubABI.Methods["getValidatorElectionInfo"].Outputs.Pack([]common.Address{validator}, []*big.Int{power}, [][]byte{vote[:]}, common.Big1)
 	require.NoError(t, err)
@@ -120,4 +130,35 @@ func TestSystemContractQueriesOnParentPostState(t *testing.T) {
 		_, err := p.getMaxElectedValidators(q)
 		require.ErrorContains(t, err, vm.ErrExecutionReverted.Error())
 	})
+}
+
+func validatorParentState(t *testing.T, p *Parlia) (*state.StateDB, []byte) {
+	t.Helper()
+	list := bal.NewConstructionBlockAccessList()
+	// Both contracts return a list for one selector and slot 0 for the scalar
+	// query. Writes must persist only for the child's updateValidatorSetV2.
+	addContract := func(addr string, selector, result []byte, value byte) {
+		scalar := program.New().Push(0).Op(vm.SLOAD).Push(0).Op(vm.MSTORE).Sstore(0, 99).Return(0, 32)
+		code := program.New().Push(0).Op(vm.CALLDATALOAD).Push(224).Op(vm.SHR).Push(selector).Op(vm.EQ)
+		code.Push(code.Size() + 3 + scalar.Size()).Op(vm.JUMPI).Append(scalar.Bytes()) // PUSH1 + JUMPI
+		code.Op(vm.JUMPDEST).Sstore(0, 99).ReturnViaCodeCopy(result)
+		list.CodeChange(common.HexToAddress(addr), 1, code.Bytes())
+		list.StorageWrite(1, common.HexToAddress(addr), common.Hash{}, common.Hash{31: value})
+	}
+	first, second := common.Address{1}, common.Address{2}
+	key1, key2 := types.BLSPublicKey{1}, types.BLSPublicKey{2}
+	mining := p.validatorSetABI.Methods["getMiningValidators"]
+	validators, err := mining.Outputs.Pack([]common.Address{second, first}, [][]byte{key2[:], key1[:]})
+	require.NoError(t, err)
+	addContract(systemcontracts.ValidatorContract, mining.ID, validators, 3)
+	election := p.stakeHubABI.Methods["getValidatorElectionInfo"]
+	items, err := election.Outputs.Pack([]common.Address{first, second}, []*big.Int{big.NewInt(1e10), big.NewInt(2e10)}, [][]byte{key1[:], key2[:]}, big.NewInt(2))
+	require.NoError(t, err)
+	addContract(systemcontracts.StakeHubContract, election.ID, items, 1)
+
+	candidate, err := state.New(types.EmptyRootHash, state.NewDatabaseForTesting())
+	require.NoError(t, err)
+	require.NoError(t, candidate.ApplyBlockAccessList(list.ToEncodingObj()))
+	// Count, sorted validator/key pairs and turn length from slot 0.
+	return candidate, bytes.Join([][]byte{{2}, first[:], key1[:], second[:], key2[:], {3}}, nil)
 }

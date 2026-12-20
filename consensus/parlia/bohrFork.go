@@ -5,22 +5,20 @@ import (
 	"math/big"
 	mrand "math/rand"
 
-	"github.com/ethereum/go-ethereum/consensus"
 	"github.com/ethereum/go-ethereum/core/systemcontracts"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/log"
 	"github.com/ethereum/go-ethereum/params"
 )
 
-func (p *Parlia) getTurnLength(chain consensus.ChainHeaderReader, header *types.Header) (*uint8, error) {
-	parent := chain.GetHeaderByHash(header.ParentHash)
-	if parent == nil {
+func (p *Parlia) getTurnLength(parent queryParent) (*uint8, error) {
+	if parent.header == nil {
 		return nil, errors.New("parent not found")
 	}
 
 	var turnLength uint8
-	if p.chainConfig.IsBohr(parent.Number, parent.Time) {
-		turnLengthFromContract, err := p.getTurnLengthFromContract(queryParent{header: parent})
+	if p.chainConfig.IsBohr(parent.header.Number, parent.header.Time) {
+		turnLengthFromContract, err := p.getTurnLengthFromContract(parent)
 		if err != nil {
 			return nil, err
 		}

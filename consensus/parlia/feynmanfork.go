@@ -4,6 +4,7 @@ import (
 	"container/heap"
 	"errors"
 	"math/big"
+	"strconv"
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core"
@@ -110,6 +111,11 @@ func (p *Parlia) updateValidatorSetV2(state vm.StateDB, header *types.Header, pa
 	maxElectedValidators, err := p.getMaxElectedValidators(parent)
 	if err != nil {
 		return err
+	}
+
+	// The candidate BAL is unverified. Check the limit before converting it to a slice length.
+	if parent.postState != nil && maxElectedValidators.BitLen() >= strconv.IntSize {
+		return errors.New("invalid maxElectedValidators in candidate parent state")
 	}
 
 	// 2. sort by voting power

@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"crypto/ecdsa"
 	"crypto/rand"
-	"errors"
 	"fmt"
 	"math/big"
 	mrand "math/rand"
@@ -31,11 +30,13 @@ import (
 	"github.com/ethereum/go-ethereum/core/vm"
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/crypto/kzg4844"
+	"github.com/ethereum/go-ethereum/internal/ethapi"
 	"github.com/ethereum/go-ethereum/params"
 	"github.com/ethereum/go-ethereum/rlp"
 	"github.com/ethereum/go-ethereum/trie"
 	"github.com/ethereum/go-ethereum/triedb"
 	"github.com/holiman/uint256"
+	"github.com/stretchr/testify/require"
 	"golang.org/x/crypto/sha3"
 )
 
@@ -1243,30 +1244,38 @@ func TestParliaFinalizeAndAssembleBidBlockRewardsHeaderCoinbase(t *testing.T) {
 
 func TestPrepareOnUnimportedParent(t *testing.T) {
 	config := *params.ParliaTestChainConfig
-	config.FeynmanTime = new(uint64)
+	config.FeynmanTime, config.BohrTime, config.PtolemyTime = new(uint64), new(uint64), new(uint64)
 	dayBoundary := (uint64(time.Now().Unix())/params.BreatheBlockInterval + 1) * params.BreatheBlockInterval
 	genesis := &types.Header{Number: common.Big0}
 	db := rawdb.NewMemoryDatabase()
 	defer db.Close()
-	engine := New(&config, db, nil, genesis.Hash())
+	backend := new(queryBackend)
+	engine := New(&config, db, ethapi.NewBlockChainAPI(backend), genesis.Hash())
+	backend.engine = engine
 	defer engine.Close()
-	engine.Authorize(testAddr, nil, nil)
+	engine.Authorize(testAddr, nil, func(_ accounts.Account, tx *types.Transaction, _ *big.Int) (*types.Transaction, error) {
+		return types.SignTx(tx, engine.signer, testKey)
+	})
+	parentState, epochExtra := validatorParentState(t, engine)
 
 	for _, tc := range []struct {
 		name         string
 		parentNumber uint64
 		parentTime   uint64
-		needsState   bool
+		election     bool
 	}{
-		{"ordinary", maxwellEpochLength, dayBoundary + 60, false},
-		{"epoch", maxwellEpochLength - 1, dayBoundary + 60, true},
-		{"breathe", maxwellEpochLength, dayBoundary - 1, true},
+		{"ordinary", lorentzEpochLength, dayBoundary + 60, false},
+		{"epoch", lorentzEpochLength - 1, dayBoundary + 60, false},
+		{"epoch with election", lorentzEpochLength - 1, dayBoundary - 1, true},
+		{"breathe", lorentzEpochLength, dayBoundary - 1, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			parent := &types.Header{Number: new(big.Int).SetUint64(tc.parentNumber), Time: tc.parentTime}
+			parent := &types.Header{Number: new(big.Int).SetUint64(tc.parentNumber), Time: tc.parentTime, Difficulty: diffInTurn, BaseFee: common.Big0, GasLimit: 30_000_000}
+			parent.ExcessBlobGas, parent.BlobGasUsed = new(uint64), new(uint64)
+			backend.header, backend.imported, backend.lookups = parent, nil, 0
 			parentHash := parent.Hash()
 			snap := newSnapshot(config.Parlia, engine.signatures, tc.parentNumber, parentHash, []common.Address{testAddr}, nil, nil)
-			snap.EpochLength, snap.BlockInterval = maxwellEpochLength, 2000
+			snap.EpochLength, snap.BlockInterval = lorentzEpochLength, 2000
 			engine.recentSnaps.Add(parentHash, snap)
 			chain := &finalizedHeaderChain{
 				cfg:      &config,
@@ -1275,18 +1284,43 @@ func TestPrepareOnUnimportedParent(t *testing.T) {
 			}
 			// The input timestamp is the parent's. Prepare must check the
 			// timestamp it computes, which crosses midnight in the breathe case.
-			child := &types.Header{ParentHash: parentHash, Number: new(big.Int).SetUint64(tc.parentNumber + 1), Time: tc.parentTime}
-			var wantErr error
-			if tc.needsState {
-				wantErr = ErrParentNotImported
+			child := &types.Header{ParentHash: parentHash, Number: new(big.Int).SetUint64(tc.parentNumber + 1), Time: tc.parentTime, GasLimit: parent.GasLimit, BaseFee: common.Big0}
+			child.ExcessBlobGas, child.BlobGasUsed = new(uint64), new(uint64)
+			normal, candidate := types.CopyHeader(child), parentState.Copy()
+			require.ErrorIs(t, engine.PrepareOnUnimportedParent(chain, child, nil), ErrParentNotImported)
+			require.NoError(t, engine.PrepareOnUnimportedParent(chain, child, candidate))
+			if child.Number.Uint64() == snap.EpochLength {
+				require.Equal(t, epochExtra, child.Extra[extraVanity:len(child.Extra)-extraSeal])
 			}
-			if err := engine.PrepareOnUnimportedParent(chain, child); !errors.Is(err, wantErr) {
-				t.Fatalf("preparation error = %v; want %v", err, wantErr)
+			// A child-side change to StakeHub must not affect either election query.
+			childState := candidate.Copy()
+			childState.SetCode(common.HexToAddress(systemcontracts.StakeHubContract), nil, tracing.CodeChangeUnspecified)
+			rules := config.Rules(child.Number, false, child.Time)
+			childState.Finalise(rules)
+			normalState := childState.Copy()
+			block, receipts, err := engine.FinalizeAndAssembleWithoutStateRoot(chain, child, candidate, childState, &types.Body{}, nil, nil, bal.NewConstructionBlockAccessList())
+			require.NoError(t, err)
+			require.Zero(t, backend.lookups)
+			require.Zero(t, block.Root())
+			require.NotNil(t, block.AccessList())
+			addr := common.HexToAddress(systemcontracts.ValidatorContract)
+			require.Equal(t, common.Hash{31: 3}, candidate.GetState(addr, common.Hash{}))
+			if tc.election {
+				require.Len(t, block.Transactions(), 1)
+				require.Equal(t, common.Hash{31: 99}, childState.GetState(addr, common.Hash{}))
+			} else {
+				require.Empty(t, *block.AccessList(), "parent queries must not enter the child BAL")
 			}
-			needed, err := engine.RequiresParentState(chain, child)
-			if err != nil || needed != tc.needsState {
-				t.Fatalf("parent state required = %v, err = %v; want %v", needed, err, tc.needsState)
-			}
+
+			backend.imported = parentState
+			require.NoError(t, engine.Prepare(chain, normal))
+			want, wantReceipts, err := engine.FinalizeAndAssemble(chain, normal, normalState, &types.Body{}, nil, nil, bal.NewConstructionBlockAccessList())
+			require.NoError(t, err)
+			completed := block.Header()
+			completed.Root = childState.IntermediateRoot(rules)
+			require.Equal(t, want.Header(), completed)
+			require.Equal(t, wantReceipts, receipts)
+			require.Equal(t, want.AccessList(), block.AccessList())
 		})
 	}
 }
