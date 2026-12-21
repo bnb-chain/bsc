@@ -22,12 +22,64 @@ package eth
 import (
 	"crypto/rand"
 	"testing"
+	"testing/synctest"
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/p2p"
 	"github.com/ethereum/go-ethereum/p2p/enode"
 )
+
+func TestBlockRangeWriterExit(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		local, remote := p2p.MsgPipe()
+		peer := &Peer{
+			version:     ETH70,
+			rw:          local,
+			term:        make(chan struct{}),
+			rangeNotify: make(chan struct{}, 1),
+		}
+		defer close(peer.term)
+		done := make(chan struct{})
+		go func() {
+			peer.broadcastBlockRangeUpdates()
+			close(done)
+		}()
+		peer.AsyncSendBlockRangeUpdate(BlockRangeUpdatePacket{LatestBlock: 32})
+		synctest.Wait()
+		remote.Close()
+		synctest.Wait()
+		select {
+		case <-done:
+		default:
+			t.Fatal("range writer did not exit on write failure")
+		}
+	})
+}
+
+func TestBlockRangePeerLifecycle(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		legacy := NewPeer(ETH68, p2p.NewPeer(enode.ID{}, "legacy", nil), nil, nil, nil, nil)
+		defer legacy.Close()
+		update := BlockRangeUpdatePacket{LatestBlock: 32}
+		legacy.AsyncSendBlockRangeUpdate(update)
+		if legacy.rangeNotify != nil || legacy.pendingRange.Load() != nil {
+			t.Fatal("queued a range update for ETH68")
+		}
+
+		local, remote := p2p.MsgPipe()
+		defer remote.Close()
+		peer := NewPeer(ETH71, p2p.NewPeer(enode.ID{}, "peer", nil), local, nil, nil, nil)
+		peer.CloseTxBroadcast()
+		peer.AsyncSendBlockRangeUpdate(update)
+		if err := p2p.ExpectMsg(remote, BlockRangeUpdateMsg, update); err != nil {
+			t.Fatal(err)
+		}
+		go peer.AsyncSendBlockRangeUpdate(update)
+		peer.Close()
+		synctest.Wait()
+	})
+}
 
 // testPeer is a simulated peer to allow testing direct network calls.
 type testPeer struct {
@@ -46,7 +98,7 @@ func newTestPeer(name string, version uint, backend Backend) (*testPeer, <-chan 
 	var id enode.ID
 	rand.Read(id[:])
 
-	peer := NewPeer(version, p2p.NewPeer(id, name, nil), net, backend.TxPool(), nil)
+	peer := NewPeer(version, p2p.NewPeer(id, name, nil), net, backend.TxPool(), backend.BlobPool(), nil)
 	errc := make(chan error, 1)
 	go func() {
 		defer app.Close()

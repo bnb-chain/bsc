@@ -66,7 +66,7 @@ func TestHookePrecompiles(t *testing.T) {
 			defer before.Release()
 			db.Prepare(before.chainRules, caller, common.Address{}, &dest, ActivePrecompiles(before.chainRules), nil)
 			require.False(t, db.AddressInAccessList(tt.address))
-			ret, _, err := before.StaticCall(caller, tt.address, nil, NewGasBudget(tt.gas))
+			ret, _, err := before.StaticCall(caller, tt.address, nil, NewGasBudget(tt.gas, 0))
 			require.NoError(t, err)
 			require.Equal(t, []byte{42}, ret)
 
@@ -79,20 +79,20 @@ func TestHookePrecompiles(t *testing.T) {
 
 			input := bytes.Join([][]byte{tt.publicKey, message, tt.signature}, nil)
 			require.Len(t, input, tt.inputSize)
-			ret, left, err := evm.StaticCall(caller, tt.address, input, NewGasBudget(tt.gas))
+			ret, left, err := evm.StaticCall(caller, tt.address, input, NewGasBudget(tt.gas, 0))
 			require.NoError(t, err)
 			require.Equal(t, wantTrue, ret)
-			require.Zero(t, left.RegularGas)
+			require.Zero(t, left.ExecutionGas)
 
 			wrongMessage := bytes.Clone(input)
 			wrongMessage[len(tt.publicKey)] ^= 1
 			for _, invalid := range [][]byte{nil, input[:len(input)-1], append(bytes.Clone(input), 0), wrongMessage} {
-				ret, left, err = evm.StaticCall(caller, tt.address, invalid, NewGasBudget(tt.gas))
+				ret, left, err = evm.StaticCall(caller, tt.address, invalid, NewGasBudget(tt.gas, 0))
 				require.NoError(t, err)
 				require.Equal(t, wantFalse, ret)
-				require.Zero(t, left.RegularGas)
+				require.Zero(t, left.ExecutionGas)
 			}
-			_, _, err = evm.StaticCall(caller, tt.address, nil, NewGasBudget(tt.gas-1))
+			_, _, err = evm.StaticCall(caller, tt.address, nil, NewGasBudget(tt.gas-1, 0))
 			require.ErrorIs(t, err, ErrOutOfGas)
 		})
 	}
@@ -121,7 +121,7 @@ func BenchmarkPQVerify(b *testing.B) {
 		var output []byte
 		var err error
 		for b.Loop() {
-			output, _, err = RunPrecompiledContract(nil, contract, address, input, NewGasBudget(gas), nil, params.Rules{}, BlockContext{})
+			output, _, err = RunPrecompiledContract(nil, contract, address, input, NewGasBudget(gas, 0), nil, params.Rules{}, nil, BlockContext{})
 		}
 		require.NoError(b, err)
 		require.Equal(b, want, output)

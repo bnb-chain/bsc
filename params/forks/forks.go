@@ -48,12 +48,14 @@ const (
 	Pasteur
 	Jenner
 	Hooke
+	Ptolemy
 	BPO1
 	BPO2
 	BPO3
 	BPO4
 	BPO5
 	Amsterdam
+	Bogota
 )
 
 // String implements fmt.Stringer.
@@ -93,10 +95,12 @@ var forkToString = map[Fork]string{
 	Pasteur:          "Pasteur",
 	Jenner:           "Jenner",
 	Hooke:            "Hooke",
+	Ptolemy:          "Ptolemy",
 	BPO1:             "BPO1",
 	BPO2:             "BPO2",
 	BPO3:             "BPO3",
 	BPO4:             "BPO4",
 	BPO5:             "BPO5",
 	Amsterdam:        "Amsterdam",
+	Bogota:           "Bogota",
 }

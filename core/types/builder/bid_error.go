@@ -11,6 +11,8 @@ const (
 	BidBlockPermissionRevokedError = -38006
 	BidBlockPreSealVerifyError     = -38007
 	BidBlockTooLateError           = -38008
+
+	BidBlockGasFeeNotHigherPrefix = "BidBlock gasFee not higher than current best:"
 )
 
 var (

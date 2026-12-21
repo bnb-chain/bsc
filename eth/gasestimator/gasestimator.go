@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"math/big"
 
+	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core"
 	"github.com/ethereum/go-ethereum/core/state"
 	"github.com/ethereum/go-ethereum/core/types"
@@ -44,7 +45,8 @@ type Options struct {
 
 	Precompiles vm.PrecompiledContracts // Optional precompile overrides for this call.
 
-	BlobBaseFee *big.Int // BlobBaseFee optionally overrides the blob base fee in the execution context.
+	BlobBaseFee *big.Int     // BlobBaseFee optionally overrides the blob base fee in the execution context.
+	Random      *common.Hash // Random optionally overrides PREVRANDAO, including on non-zero-difficulty headers.
 
 	ErrorRatio float64 // Allowed overestimation ratio for faster estimation termination
 }
@@ -119,15 +121,16 @@ func Estimate(ctx context.Context, call *core.Message, opts *Options, gasCap uin
 		log.Debug("Caller gas above allowance, capping", "requested", hi, "cap", gasCap)
 		hi = gasCap
 	}
-	// If the transaction is a plain value transfer, short circuit estimation and
-	// directly try 21000. Returning 21000 without any execution is dangerous as
-	// some tx field combos might bump the price up even for plain transfers (e.g.
-	// unused access list items). Ever so slightly wasteful, but safer overall.
+	// If the transaction is a plain value transfer, short circuit estimation by
+	// executing it once with a 21000 gas limit and returning the gas it used:
+	// exact, since a plain transfer runs no code and gets no refunds, and since
+	// EIP-2780 it can cost less than 21000. The trial execution guards against
+	// tx field combos that bump the price up (e.g. unused access list items).
 	if len(call.Data) == 0 {
 		if call.To != nil && opts.State.GetCodeSize(*call.To) == 0 {
-			failed, _, err := execute(ctx, call, opts, params.TxGas)
+			failed, result, err := execute(ctx, call, opts, params.TxGas)
 			if !failed && err == nil {
-				return params.TxGas, nil, nil
+				return result.UsedGas, nil, nil
 			}
 		}
 	}
@@ -234,6 +237,9 @@ func run(ctx context.Context, call *core.Message, opts *Options) (*core.Executio
 		evmContext = core.NewEVMBlockContext(opts.Header, opts.Chain, nil)
 		dirtyState = opts.State.Copy()
 	)
+	if opts.Random != nil {
+		evmContext.Random = opts.Random
+	}
 	if opts.BlobBaseFee != nil {
 		evmContext.BlobBaseFee = new(big.Int).Set(opts.BlobBaseFee)
 	}

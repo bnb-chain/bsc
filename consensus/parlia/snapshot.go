@@ -576,6 +576,9 @@ func parseTurnLength(header *types.Header, chainConfig *params.ChainConfig, epoc
 		return nil, errInvalidTurnLength
 	}
 	turnLength := header.Extra[pos]
+	if turnLength == 0 {
+		return nil, errInvalidTurnLength
+	}
 	return &turnLength, nil
 }
 

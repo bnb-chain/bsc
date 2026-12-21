@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"errors"
 	"strconv"
+	"strings"
 	"time"
 
 	"google.golang.org/genproto/googleapis/rpc/errdetails"
@@ -78,7 +79,9 @@ func (s *MevGRPCServer) SendBidBlock(ctx context.Context, req *mevpb.BidBlockReq
 	}
 
 	fail := func(err error) (*mevpb.BidBlockResponse, error) {
-		grpcBidBlockErrors.Inc(1)
+		if !strings.HasPrefix(err.Error(), buildertypes.BidBlockGasFeeNotHigherPrefix) {
+			grpcBidBlockErrors.Inc(1)
+		}
 		return nil, toMevGRPCStatus(err)
 	}
 	if req == nil || len(req.BidBlockRlp) == 0 {

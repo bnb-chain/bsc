@@ -20,12 +20,17 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"math/big"
 	"os"
 	"testing"
 	"time"
 
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/core/state"
+	"github.com/ethereum/go-ethereum/core/types"
+	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/params"
+	"github.com/ethereum/go-ethereum/rlp"
 )
 
 // precompiledTest defines the input/output pairs for precompiled contract tests.
@@ -101,7 +106,7 @@ func testPrecompiled(addr string, test precompiledTest, t *testing.T) {
 	in := common.Hex2Bytes(test.Input)
 	gas := p.RequiredGas(in)
 	t.Run(fmt.Sprintf("%s-Gas=%d", test.Name, gas), func(t *testing.T) {
-		if res, _, err := RunPrecompiledContract(nil, p, common.HexToAddress(addr), in, NewGasBudget(gas), nil, params.Rules{}, BlockContext{}); err != nil {
+		if res, _, err := RunPrecompiledContract(nil, p, common.HexToAddress(addr), in, NewGasBudget(gas, 0), nil, params.Rules{}, nil, BlockContext{}); err != nil {
 			t.Error(err)
 		} else if common.Bytes2Hex(res) != test.Expected {
 			t.Errorf("Expected %v, got %v", test.Expected, common.Bytes2Hex(res))
@@ -123,7 +128,7 @@ func testPrecompiledOOG(addr string, test precompiledTest, t *testing.T) {
 	gas := test.Gas - 1
 
 	t.Run(fmt.Sprintf("%s-Gas=%d", test.Name, gas), func(t *testing.T) {
-		_, _, err := RunPrecompiledContract(nil, p, common.HexToAddress(addr), in, NewGasBudget(gas), nil, params.Rules{}, BlockContext{})
+		_, _, err := RunPrecompiledContract(nil, p, common.HexToAddress(addr), in, NewGasBudget(gas, 0), nil, params.Rules{}, nil, BlockContext{})
 		if err.Error() != "out of gas" {
 			t.Errorf("Expected error [out of gas], got [%v]", err)
 		}
@@ -140,7 +145,7 @@ func testPrecompiledFailure(addr string, test precompiledFailureTest, t *testing
 	in := common.Hex2Bytes(test.Input)
 	gas := p.RequiredGas(in)
 	t.Run(test.Name, func(t *testing.T) {
-		_, _, err := RunPrecompiledContract(nil, p, common.HexToAddress(addr), in, NewGasBudget(gas), nil, params.Rules{}, BlockContext{})
+		_, _, err := RunPrecompiledContract(nil, p, common.HexToAddress(addr), in, NewGasBudget(gas, 0), nil, params.Rules{}, nil, BlockContext{})
 		if err.Error() != test.ExpectedError {
 			t.Errorf("Expected error [%v], got [%v]", test.ExpectedError, err)
 		}
@@ -171,7 +176,7 @@ func benchmarkPrecompiled(addr string, test precompiledTest, bench *testing.B) {
 		start := time.Now()
 		for bench.Loop() {
 			copy(data, in)
-			res, _, err = RunPrecompiledContract(nil, p, common.HexToAddress(addr), data, NewGasBudget(reqGas), nil, params.Rules{}, BlockContext{})
+			res, _, err = RunPrecompiledContract(nil, p, common.HexToAddress(addr), data, NewGasBudget(reqGas, 0), nil, params.Rules{}, nil, BlockContext{})
 		}
 		elapsed := uint64(time.Since(start))
 		if elapsed < 1 {
@@ -478,6 +483,113 @@ func TestDoubleSignSlash(t *testing.T) {
 	}
 
 	testPrecompiled("68", tc, t)
+	input := common.Hex2Bytes(tc.Input)
+	checkBSCPrecompileCache(t, &verifyDoubleSignEvidence{}, params.Rules{IsFeynman: true}, 0x68, input)
+	checkBSCPrecompileCache(t, &verifyDoubleSignEvidenceJenner{}, params.Rules{IsJenner: true}, 0x68, input)
+}
+
+func TestDoubleSignAmsterdam(t *testing.T) {
+	key, err := crypto.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	chainID := big.NewInt(56)
+	height := big.NewInt(42)
+	want := append(crypto.PubkeyToAddress(key.PublicKey).Bytes(), height.FillBytes(make([]byte, 32))...)
+	encode := func(v any) []byte {
+		b, err := rlp.EncodeToBytes(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	// Sign before or after adding the optional fields to exercise both encodings.
+	header := func(root byte, extended, slot, modern bool) []byte {
+		h := &types.Header{
+			Root: common.Hash{root}, Number: height, Difficulty: big.NewInt(1),
+			Extra: make([]byte, extraSeal), BaseFee: big.NewInt(1),
+			WithdrawalsHash: new(common.Hash), BlobGasUsed: new(uint64),
+			ExcessBlobGas: new(uint64), ParentBeaconRoot: new(common.Hash),
+			RequestsHash: new(common.Hash),
+		}
+		hash := types.SealHash(h, chainID)
+		if extended {
+			h.BlockAccessListHash = &common.Hash{1}
+		}
+		if slot {
+			n := height.Uint64()
+			h.SlotNumber = &n
+		}
+		if modern {
+			hash = types.SealHash(h, chainID)
+		}
+		sig, err := crypto.Sign(hash[:], key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		h.Extra = sig
+		return encode(h)
+	}
+	addr := common.BytesToAddress([]byte{0x68})
+	db, err := state.New(types.EmptyRootHash, state.NewDatabaseForTesting())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name                   string
+		extended, slot, modern bool
+	}{
+		{"legacy", false, false, false},
+		{"BAL/old", true, false, false},
+		{"BAL/new", true, false, true},
+		{"BAL+slot/old", true, true, false},
+		{"BAL+slot/new", true, true, true},
+	} {
+		input := encode(DoubleSignEvidence{
+			ChainId:      chainID,
+			HeaderBytes1: header(1, tc.extended, tc.slot, tc.modern),
+			HeaderBytes2: header(2, tc.extended, tc.slot, tc.modern),
+		})
+		t.Run(tc.name, func(t *testing.T) {
+			activation := uint64(100)
+			hookeTime := activation - 1
+			// Skipping Hooke must leave the Jenner set and signing rules intact.
+			for _, hooke := range []*uint64{nil, &hookeTime, &activation} {
+				config := params.ChainConfig{
+					Parlia: &params.ParliaConfig{}, LondonBlock: big.NewInt(0),
+					PasteurTime: new(uint64), JennerTime: new(uint64),
+					HookeTime: hooke, AmsterdamTime: &activation,
+				}
+				cache := NewPrecompileCache()
+				// Reuse the cache across activation and a reorg back across the fork.
+				for _, timestamp := range []uint64{activation - 1, activation, activation - 1} {
+					rules := config.Rules(height, false, timestamp)
+					wantHooke := hooke != nil && timestamp >= *hooke
+					modern := wantHooke && timestamp >= activation
+					gas := params.DoubleSignEvidenceVerifyGas + uint64(len(input))*params.DoubleSignEvidenceVerifyPerByteGas
+					contracts := *activePrecompiledContracts(rules)
+					for _, id := range []byte{0x71, 0x72} {
+						a := common.BytesToAddress([]byte{id})
+						if _, ok := contracts[a]; ok != wantHooke {
+							t.Fatalf("Hooke=%v Amsterdam=%v: unexpected presence of %#x", wantHooke, rules.IsAmsterdam, id)
+						}
+					}
+					p := contracts[addr]
+					got, left, err := RunPrecompiledContract(db, p, addr, input, NewGasBudget(gas, 0), nil, rules, cache, BlockContext{})
+					if left.ExecutionGas != 0 || left.UsedExecutionGas != gas {
+						t.Errorf("Hooke=%v Amsterdam=%v: gas left %v", wantHooke, rules.IsAmsterdam, left)
+					}
+					if tc.extended && tc.modern != modern {
+						if err != errInvalidEvidence || len(got) != 0 {
+							t.Errorf("Hooke=%v Amsterdam=%v: expected invalid evidence, got %x, %v", wantHooke, rules.IsAmsterdam, got, err)
+						}
+					} else if err != nil || !bytes.Equal(got, want) {
+						t.Errorf("Hooke=%v Amsterdam=%v: got %x, %v, want %x", wantHooke, rules.IsAmsterdam, got, err, want)
+					}
+				}
+			}
+		})
+	}
 }
 
 func TestDoubleSignSlashFailure(t *testing.T) {
