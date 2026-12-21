@@ -56,12 +56,6 @@ func (d *Dispatcher) DispatchRequest(req *Request) (interface{}, error) {
 	d.requests[req.requestID] = req
 	d.mu.Unlock()
 
-	log.Debug("send BlocksByRange request", "code", req.code, "requestId", req.requestID)
-	err := p2p.Send(d.peer.rw, req.code, req.data)
-	if err != nil {
-		return nil, err
-	}
-
 	// clean the requests when the request is done
 	defer func() {
 		d.mu.Lock()
@@ -69,7 +63,14 @@ func (d *Dispatcher) DispatchRequest(req *Request) (interface{}, error) {
 		d.mu.Unlock()
 	}()
 
+	log.Debug("send BlocksByRange request", "code", req.code, "requestId", req.requestID)
+	err := p2p.Send(d.peer.rw, req.code, req.data)
+	if err != nil {
+		return nil, err
+	}
+
 	timeout := time.NewTimer(req.timeout)
+	defer timeout.Stop()
 	select {
 	case res := <-req.resCh:
 		return res, nil
