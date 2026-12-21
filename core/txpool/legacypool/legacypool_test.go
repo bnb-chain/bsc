@@ -1342,6 +1342,33 @@ func TestAllowedTxSize(t *testing.T) {
 	}
 }
 
+type countingSigner struct {
+	types.Signer
+	senderCalls int
+}
+
+func (s *countingSigner) Sender(tx *types.Transaction) (common.Address, error) {
+	s.senderCalls++
+	return s.Signer.Sender(tx)
+}
+
+func TestValidateTxBasicsRejectsOversizedTxBeforeSenderRecovery(t *testing.T) {
+	pool, key := setupPool()
+	defer pool.Close()
+
+	tx := pricedDataTransaction(0, pool.currentHead.Load().GasLimit, big.NewInt(1), key, txMaxSize)
+	signer := &countingSigner{Signer: pool.signer}
+	pool.signer = signer
+
+	err := pool.ValidateTxBasics(tx)
+	if !errors.Is(err, txpool.ErrOversizedData) {
+		t.Fatalf("expected oversized transaction error, got %v", err)
+	}
+	if signer.senderCalls != 0 {
+		t.Fatalf("sender recovery called %d times for oversized transaction", signer.senderCalls)
+	}
+}
+
 // Tests that if transactions start being capped, transactions are also removed from 'all'
 func TestCapClearsFromAll(t *testing.T) {
 	t.Parallel()
