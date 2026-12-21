@@ -723,7 +723,7 @@ func (b *bidSimulator) AddBidBlock(parentHash common.Hash, block *buildertypes.D
 	defer b.bestBidBlockMu.Unlock()
 
 	if existing := b.bestBidBlock[parentHash]; existing != nil && block.GasFee.Cmp(existing.GasFee) <= 0 {
-		return fmt.Errorf("BidBlock gasFee not higher than current best: bidHash=%s got %s, bestBidHash=%s best %s",
+		return fmt.Errorf(buildertypes.BidBlockGasFeeNotHigherPrefix+" bidHash=%s got %s, bestBidHash=%s best %s",
 			block.Hash(), weiToEtherStringF6(block.GasFee), existing.Hash(), weiToEtherStringF6(existing.GasFee))
 	}
 	b.bestBidBlock[parentHash] = block
