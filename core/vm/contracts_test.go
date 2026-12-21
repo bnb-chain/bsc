@@ -75,6 +75,8 @@ var allPrecompiles = map[common.Address]PrecompiledContract{
 	common.BytesToAddress([]byte{0x0f, 0x10}): &bls12381MapG2{},
 	common.BytesToAddress([]byte{102}):        &blsSignatureVerify{},
 	common.BytesToAddress([]byte{104}):        &verifyDoubleSignEvidence{},
+	common.BytesToAddress([]byte{0x71}):       &mlDSA65Verify{},
+	common.BytesToAddress([]byte{0x72}):       &slhDSASHA2128sVerify{},
 }
 
 // EIP-152 test vectors
@@ -473,6 +475,12 @@ func BenchmarkPrecompiledP256Verify(bench *testing.B) {
 }
 
 func TestPrecompiledP256Verify(t *testing.T) { testJson("p256Verify", "100", t) }
+
+func TestPrecompiledMLDSA65Verify(t *testing.T) { testJson("mlDSA65Verify", "71", t) }
+
+func TestPrecompiledSLHDSASHA2128sVerify(t *testing.T) {
+	testJson("slhDSASHA2128sVerify", "72", t)
+}
 
 func TestDoubleSignSlash(t *testing.T) {
 	tc := precompiledTest{
