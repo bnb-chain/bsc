@@ -18,12 +18,16 @@ package ethapi
 
 import (
 	"encoding/json"
+	"errors"
+	"math"
 	"math/big"
 	"testing"
 
+	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/internal/ethapi/override"
+	"github.com/ethereum/go-ethereum/params"
 )
 
 func TestSimulateSanitizeBlockOrder(t *testing.T) {
@@ -117,6 +121,63 @@ func TestSimulateSanitizeBlockOrder(t *testing.T) {
 				t.Errorf("testcase %d: block number mismatch. Want %d, have %d", i, tc.expected[bi].number, have)
 			}
 		}
+	}
+}
+
+func TestSimulateBSCTimestamps(t *testing.T) {
+	lorentz, maxwell, fermi := uint64(51), uint64(54), uint64(57)
+	config := &params.ChainConfig{
+		Parlia:      new(params.ParliaConfig),
+		LondonBlock: common.Big0,
+		LorentzTime: &lorentz,
+		MaxwellTime: &maxwell,
+		FermiTime:   &fermi,
+	}
+	remainder := func(ms int64) *common.Hash {
+		hash := common.BigToHash(big.NewInt(ms))
+		return &hash
+	}
+	for _, test := range []struct {
+		name      string
+		base      uint64
+		overrides override.BlockOverrides
+		want      []uint64
+	}{
+		{"same second", 57350, override.BlockOverrides{Time: newUint64(57), PrevRandao: remainder(800)}, []uint64{57800}},
+		{"equal", 57350, override.BlockOverrides{Time: newUint64(57), PrevRandao: remainder(350)}, nil},
+		{"backward", 57350, override.BlockOverrides{Time: newUint64(57), PrevRandao: remainder(100)}, nil},
+		{"before Lorentz", 50000, override.BlockOverrides{Time: newUint64(50), PrevRandao: remainder(100)}, nil},
+		{"seconds only", 57999, override.BlockOverrides{Time: newUint64(58)}, []uint64{58000}},
+		{"remainder only", 57500, override.BlockOverrides{PrevRandao: remainder(100)}, []uint64{58100}},
+		{"gaps across forks", 48000, override.BlockOverrides{Number: newInt(21)},
+			[]uint64{51000, 52500, 54000, 54750, 55500, 56250, 57000, 57450, 57900, 58350, 58800}},
+		{"overflow", math.MaxUint64, override.BlockOverrides{}, nil},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			base := &types.Header{Number: big.NewInt(10), Time: test.base / 1000}
+			base.SetMilliseconds(test.base % 1000)
+			sim := &simulator{base: base, chainConfig: config}
+			blocks, err := sim.sanitizeChain([]simBlock{{BlockOverrides: &test.overrides}})
+			if test.want == nil {
+				var timestampErr *invalidBlockTimestampError
+				if !errors.As(err, &timestampErr) {
+					t.Fatalf("want invalid block timestamp, got %v", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(blocks) != len(test.want) {
+				t.Fatalf("got %d blocks, want %d", len(blocks), len(test.want))
+			}
+			for i, block := range blocks {
+				got := uint64(*block.BlockOverrides.Time)*1000 + block.millisecondRemainder
+				if got != test.want[i] {
+					t.Fatalf("block %d: timestamp %d ms, want %d ms", i, got, test.want[i])
+				}
+			}
+		})
 	}
 }
 
