@@ -101,3 +101,50 @@ func TestPtolemyFork(t *testing.T) {
 		t.Fatal("Ethereum must not activate or schedule Ptolemy")
 	}
 }
+
+func TestHookeFork(t *testing.T) {
+	base := *BSCChainConfig
+	base.HookeTime = nil
+	cfg := base
+	activation := *cfg.JennerTime + 10
+	cfg.HookeTime = &activation
+	number := cfg.LondonBlock
+
+	if err := cfg.CheckConfigForkOrder(); err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Rules(number, false, activation-1).IsHooke ||
+		!cfg.Rules(number, false, activation).IsHooke {
+		t.Fatal("Hooke must activate independently at its configured timestamp")
+	}
+	if err := cfg.CheckCompatible(&base, number.Uint64(), activation); err == nil || err.RewindToTime != activation-1 {
+		t.Fatalf("incompatible activation: got %v, want rewind to %d", err, activation-1)
+	}
+
+	ptolemy := activation + 10
+	both := cfg
+	both.PtolemyTime = &ptolemy
+	if err := both.CheckConfigForkOrder(); err != nil {
+		t.Fatal(err)
+	}
+	if got := both.LatestFork(activation); got != forks.Hooke {
+		t.Fatalf("latest fork during Hooke = %v, want Hooke", got)
+	}
+	if got := both.LatestFork(ptolemy); got != forks.Ptolemy || !both.Rules(number, false, ptolemy).IsHooke {
+		t.Fatalf("Ptolemy must retain Hooke rules, latest fork = %v", got)
+	}
+
+	for _, jennerTime := range []*uint64{nil, &activation} {
+		invalid := cfg
+		invalid.JennerTime = jennerTime
+		if invalid.IsHooke(number, activation) || invalid.CheckConfigForkOrder() == nil {
+			t.Fatal("Hooke must be scheduled after Jenner")
+		}
+	}
+
+	ethereum := *MainnetChainConfig
+	ethereum.HookeTime = &activation
+	if ethereum.IsHooke(ethereum.LondonBlock, activation) || ethereum.CheckConfigForkOrder() == nil {
+		t.Fatal("Ethereum must not activate or schedule Hooke")
+	}
+}

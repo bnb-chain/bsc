@@ -296,6 +296,7 @@ type ChainOverrides struct {
 	OverrideMendel         *uint64
 	OverridePasteur        *uint64
 	OverrideJenner         *uint64
+	OverrideHooke          *uint64
 	OverridePtolemy        *uint64
 	OverrideBPO1           *uint64
 	OverrideBPO2           *uint64
@@ -340,6 +341,9 @@ func (o *ChainOverrides) apply(cfg *params.ChainConfig) error {
 	}
 	if o.OverrideJenner != nil {
 		cfg.JennerTime = o.OverrideJenner
+	}
+	if o.OverrideHooke != nil {
+		cfg.HookeTime = o.OverrideHooke
 	}
 	if o.OverridePtolemy != nil {
 		cfg.PtolemyTime = o.OverridePtolemy

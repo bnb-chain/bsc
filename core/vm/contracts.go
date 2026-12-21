@@ -26,6 +26,7 @@ import (
 	"math"
 	"math/big"
 	"math/bits"
+	"slices"
 
 	"github.com/consensys/gnark-crypto/ecc"
 	bls12381 "github.com/consensys/gnark-crypto/ecc/bls12-381"
@@ -460,9 +461,23 @@ var PrecompiledContractsJenner = PrecompiledContracts{
 	common.BytesToAddress([]byte{0x1, 0x00}): &p256Verify{eip7951: true},
 }
 
-// PrecompiledContractsAmsterdam keeps Jenner pricing and addresses. A separate
-// set isolates cached 0x68 results across the signing rule change.
-var PrecompiledContractsAmsterdam = maps.Clone(PrecompiledContractsJenner)
+var precompiledContractsHooke = func() PrecompiledContracts {
+	contracts := maps.Clone(PrecompiledContractsJenner)
+	contracts[common.BytesToAddress([]byte{0x71})] = &mlDSA65Verify{}
+	contracts[common.BytesToAddress([]byte{0x72})] = &slhDSASHA2128sVerify{}
+	return contracts
+}()
+
+var precompiledAddressesHooke = slices.Collect(maps.Keys(precompiledContractsHooke))
+
+// Amsterdam inherits Hooke and isolates cached 0x68 results across activation.
+var precompiledContractsAmsterdam = func() PrecompiledContracts {
+	contracts := maps.Clone(precompiledContractsHooke)
+	contracts[common.BytesToAddress([]byte{0x68})] = &verifyDoubleSignEvidenceJenner{
+		verifyDoubleSignEvidence{amsterdam: true},
+	}
+	return contracts
+}()
 
 // PrecompiledContractsP256Verify contains the precompiled Ethereum
 // contract specified in EIP-7212. This is exported for testing purposes.
@@ -499,10 +514,6 @@ var (
 )
 
 func init() {
-	PrecompiledContractsAmsterdam[common.BytesToAddress([]byte{0x68})] = &verifyDoubleSignEvidenceJenner{
-		verifyDoubleSignEvidence{amsterdam: true},
-	}
-
 	for k := range PrecompiledContractsHomestead {
 		PrecompiledAddressesHomestead = append(PrecompiledAddressesHomestead, k)
 	}
@@ -584,8 +595,12 @@ func activePrecompiledContracts(rules params.Rules) *PrecompiledContracts {
 	// TODO: Revisit the Amsterdam gate once the BSC fork schedule is final.
 	// If Ptolemy activates BAL alone, use a separate precompile set for it
 	// so cached 0x68 results cannot cross the fork boundary.
-	case rules.IsJenner && rules.IsAmsterdam:
-		return &PrecompiledContractsAmsterdam
+	// Amsterdam follows Hooke on BSC. Require both so chains that skip
+	// Hooke do not enable its precompiles through Amsterdam.
+	case rules.IsHooke && rules.IsAmsterdam:
+		return &precompiledContractsAmsterdam
+	case rules.IsHooke:
+		return &precompiledContractsHooke
 	case rules.IsJenner:
 		return &PrecompiledContractsJenner
 	case rules.IsPasteur:
@@ -645,6 +660,8 @@ func ActivePrecompiles(rules params.Rules) []common.Address {
 	switch {
 	case rules.IsBogota:
 		return PrecompiledAddressesOsaka
+	case rules.IsHooke:
+		return precompiledAddressesHooke
 	case rules.IsJenner:
 		return PrecompiledAddressesJenner
 	case rules.IsPasteur:

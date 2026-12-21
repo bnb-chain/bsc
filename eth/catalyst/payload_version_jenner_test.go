@@ -30,4 +30,10 @@ func TestPayloadVersionJenner(t *testing.T) {
 	if v := payloadVersion(&config, jennerTime); v != engine.PayloadV3 {
 		t.Fatalf("Jenner payloadVersion = %v, want V3", v)
 	}
+
+	hookeTime := jennerTime + 1
+	config.HookeTime = &hookeTime
+	if v := payloadVersion(&config, hookeTime); v != engine.PayloadV3 {
+		t.Fatalf("Hooke payloadVersion = %v, want V3", v)
+	}
 }

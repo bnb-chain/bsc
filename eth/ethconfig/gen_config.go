@@ -85,6 +85,7 @@ func (c Config) MarshalTOML() (interface{}, error) {
 		OverrideMendel          *uint64       `toml:",omitempty"`
 		OverridePasteur         *uint64       `toml:",omitempty"`
 		OverrideJenner          *uint64       `toml:",omitempty"`
+		OverrideHooke           *uint64       `toml:",omitempty"`
 		OverridePtolemy         *uint64       `toml:",omitempty"`
 		OverrideAmsterdam       *uint64       `toml:",omitempty"`
 		OverrideBPO1            *uint64       `toml:",omitempty"`
@@ -163,6 +164,7 @@ func (c Config) MarshalTOML() (interface{}, error) {
 	enc.OverrideMendel = c.OverrideMendel
 	enc.OverridePasteur = c.OverridePasteur
 	enc.OverrideJenner = c.OverrideJenner
+	enc.OverrideHooke = c.OverrideHooke
 	enc.OverridePtolemy = c.OverridePtolemy
 	enc.OverrideAmsterdam = c.OverrideAmsterdam
 	enc.OverrideBPO1 = c.OverrideBPO1
@@ -245,6 +247,7 @@ func (c *Config) UnmarshalTOML(unmarshal func(interface{}) error) error {
 		OverrideMendel          *uint64        `toml:",omitempty"`
 		OverridePasteur         *uint64        `toml:",omitempty"`
 		OverrideJenner          *uint64        `toml:",omitempty"`
+		OverrideHooke           *uint64        `toml:",omitempty"`
 		OverridePtolemy         *uint64        `toml:",omitempty"`
 		OverrideAmsterdam       *uint64        `toml:",omitempty"`
 		OverrideBPO1            *uint64        `toml:",omitempty"`
@@ -459,6 +462,9 @@ func (c *Config) UnmarshalTOML(unmarshal func(interface{}) error) error {
 	}
 	if dec.OverrideJenner != nil {
 		c.OverrideJenner = dec.OverrideJenner
+	}
+	if dec.OverrideHooke != nil {
+		c.OverrideHooke = dec.OverrideHooke
 	}
 	if dec.OverridePtolemy != nil {
 		c.OverridePtolemy = dec.OverridePtolemy

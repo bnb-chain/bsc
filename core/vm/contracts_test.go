@@ -552,32 +552,39 @@ func TestDoubleSignAmsterdam(t *testing.T) {
 		})
 		t.Run(tc.name, func(t *testing.T) {
 			activation := uint64(100)
-			// Jenner may activate before Amsterdam or at the same time.
-			for _, jennerTime := range []uint64{0, activation} {
+			hookeTime := activation - 1
+			// Skipping Hooke must leave the Jenner set and signing rules intact.
+			for _, hooke := range []*uint64{nil, &hookeTime, &activation} {
 				config := params.ChainConfig{
 					Parlia: &params.ParliaConfig{}, LondonBlock: big.NewInt(0),
-					PasteurTime: new(uint64), JennerTime: &jennerTime, AmsterdamTime: &activation,
+					PasteurTime: new(uint64), JennerTime: new(uint64),
+					HookeTime: hooke, AmsterdamTime: &activation,
 				}
 				cache := NewPrecompileCache()
 				// Reuse the cache across activation and a reorg back across the fork.
 				for _, timestamp := range []uint64{activation - 1, activation, activation - 1} {
 					rules := config.Rules(height, false, timestamp)
-					jenner, amsterdam := timestamp >= jennerTime, timestamp >= activation
-					gas := params.DoubleSignEvidenceVerifyGas
-					if jenner {
-						gas += uint64(len(input)) * params.DoubleSignEvidenceVerifyPerByteGas
+					wantHooke := hooke != nil && timestamp >= *hooke
+					modern := wantHooke && timestamp >= activation
+					gas := params.DoubleSignEvidenceVerifyGas + uint64(len(input))*params.DoubleSignEvidenceVerifyPerByteGas
+					contracts := *activePrecompiledContracts(rules)
+					for _, id := range []byte{0x71, 0x72} {
+						a := common.BytesToAddress([]byte{id})
+						if _, ok := contracts[a]; ok != wantHooke {
+							t.Fatalf("Hooke=%v Amsterdam=%v: unexpected presence of %#x", wantHooke, rules.IsAmsterdam, id)
+						}
 					}
-					p := (*activePrecompiledContracts(rules))[addr]
+					p := contracts[addr]
 					got, left, err := RunPrecompiledContract(db, p, addr, input, NewGasBudget(gas, 0), nil, rules, cache, BlockContext{})
 					if left.ExecutionGas != 0 || left.UsedExecutionGas != gas {
-						t.Errorf("Jenner=%v Amsterdam=%v: gas left %v", jenner, amsterdam, left)
+						t.Errorf("Hooke=%v Amsterdam=%v: gas left %v", wantHooke, rules.IsAmsterdam, left)
 					}
-					if tc.extended && tc.modern != amsterdam {
+					if tc.extended && tc.modern != modern {
 						if err != errInvalidEvidence || len(got) != 0 {
-							t.Errorf("Jenner=%v Amsterdam=%v: expected invalid evidence, got %x, %v", jenner, amsterdam, got, err)
+							t.Errorf("Hooke=%v Amsterdam=%v: expected invalid evidence, got %x, %v", wantHooke, rules.IsAmsterdam, got, err)
 						}
 					} else if err != nil || !bytes.Equal(got, want) {
-						t.Errorf("Jenner=%v Amsterdam=%v: got %x, %v, want %x", jenner, amsterdam, got, err, want)
+						t.Errorf("Hooke=%v Amsterdam=%v: got %x, %v, want %x", wantHooke, rules.IsAmsterdam, got, err, want)
 					}
 				}
 			}

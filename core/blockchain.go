@@ -3678,10 +3678,18 @@ func badBidBlockBuilder(block *types.Block) (common.Address, bool) {
 // logForkReadiness will write a log when a future fork is scheduled, but not
 // active. This is useful so operators know their client is ready for the fork.
 func (bc *BlockChain) logForkReadiness(block *types.Block) {
-	current := bc.Config().LatestFork(block.Time())
+	cfg := bc.Config()
+	current := cfg.LatestFork(block.Time())
+	last := cfg.LatestFork(^uint64(0))
 
-	// Short circuit if the timestamp of the last fork is undefined.
-	t := bc.Config().Timestamp(current + 1)
+	// Optional forks may be skipped in the chain configuration.
+	var t *uint64
+	next := current + 1
+	for ; next <= last; next++ {
+		if t = cfg.Timestamp(next); t != nil {
+			break
+		}
+	}
 	if t == nil {
 		return
 	}
@@ -3692,7 +3700,7 @@ func (bc *BlockChain) logForkReadiness(block *types.Block) {
 	// - Enough time has passed since last alert
 	now := time.Now()
 	if now.Before(at) && now.After(bc.lastForkReadyAlert.Add(forkReadyInterval)) {
-		log.Info("Ready for fork activation", "fork", current+1, "date", at.Format(time.RFC822),
+		log.Info("Ready for fork activation", "fork", next, "date", at.Format(time.RFC822),
 			"remaining", time.Until(at).Round(time.Second), "timestamp", at.Unix())
 		bc.lastForkReadyAlert = time.Now()
 	}

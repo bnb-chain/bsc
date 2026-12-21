@@ -331,6 +331,11 @@ var (
 		Usage:    "Manually specify the Jenner fork timestamp, overriding the bundled setting",
 		Category: flags.EthCategory,
 	}
+	OverrideHooke = &cli.Uint64Flag{
+		Name:     "override.hooke",
+		Usage:    "Manually specify the Hooke fork timestamp, overriding the bundled setting",
+		Category: flags.EthCategory,
+	}
 	OverridePtolemy = &cli.Uint64Flag{
 		Name:     "override.ptolemy",
 		Usage:    "Manually specify the Ptolemy fork timestamp, overriding the bundled setting",
