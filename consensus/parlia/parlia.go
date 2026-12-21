@@ -1419,10 +1419,16 @@ func (p *Parlia) EstimateGasReservedForSystemTxs(chain consensus.ChainHeaderRead
 			// 	suggestReservedGas += updateValidatorTxGas
 			// }
 			// return suggestReservedGas * 150 / 100
+			reserved := params.SystemTxsGasHardLimit
 			if !isBreatheBlock(parent.Time, header.Time) {
 				// params.SystemTxsGasSoftLimit > (depositTxGas+slashTxGas+finalityRewardTxGas)*150/100
-				return params.SystemTxsGasSoftLimit
+				reserved = params.SystemTxsGasSoftLimit
 			}
+			if header.Difficulty.Cmp(diffInTurn) != 0 {
+				// Out-of-turn blocks may execute the expensive felony slash system transaction.
+				reserved += params.SystemTxsGasOutOfTurnReserve
+			}
+			return reserved
 		}
 	}
 
