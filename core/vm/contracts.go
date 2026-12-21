@@ -470,6 +470,15 @@ var precompiledContractsHooke = func() PrecompiledContracts {
 
 var precompiledAddressesHooke = slices.Collect(maps.Keys(precompiledContractsHooke))
 
+// Amsterdam inherits Hooke and isolates cached 0x68 results across activation.
+var precompiledContractsAmsterdam = func() PrecompiledContracts {
+	contracts := maps.Clone(precompiledContractsHooke)
+	contracts[common.BytesToAddress([]byte{0x68})] = &verifyDoubleSignEvidenceJenner{
+		verifyDoubleSignEvidence{amsterdam: true},
+	}
+	return contracts
+}()
+
 // PrecompiledContractsP256Verify contains the precompiled Ethereum
 // contract specified in EIP-7212. This is exported for testing purposes.
 var PrecompiledContractsP256Verify = PrecompiledContracts{
@@ -583,6 +592,13 @@ func activePrecompiledContracts(rules params.Rules) *PrecompiledContracts {
 		return &PrecompiledContractsVerkle
 	case rules.IsBogota:
 		return &PrecompiledContractsOsaka
+	// TODO: Revisit the Amsterdam gate once the BSC fork schedule is final.
+	// If Ptolemy activates BAL alone, use a separate precompile set for it
+	// so cached 0x68 results cannot cross the fork boundary.
+	// Amsterdam follows Hooke on BSC. Require both so chains that skip
+	// Hooke do not enable its precompiles through Amsterdam.
+	case rules.IsHooke && rules.IsAmsterdam:
+		return &precompiledContractsAmsterdam
 	case rules.IsHooke:
 		return &precompiledContractsHooke
 	case rules.IsJenner:
@@ -2181,7 +2197,9 @@ func (c *p256Verify) NormalizeInput(input []byte) ([]byte, bool) {
 }
 
 // verifyDoubleSignEvidence implements bsc header verification precompile.
-type verifyDoubleSignEvidence struct{}
+type verifyDoubleSignEvidence struct {
+	amsterdam bool
+}
 
 // RequiredGas returns the gas required to execute the pre-compiled contract.
 func (c *verifyDoubleSignEvidence) RequiredGas(input []byte) uint64 {
@@ -2256,7 +2274,13 @@ func (c *verifyDoubleSignEvidence) Run(input []byte) ([]byte, error) {
 		return nil, errInvalidEvidence
 	}
 
-	// check sig
+	// Clear inactive fields before SealHash includes them in the signing payload.
+	// TODO: Gate the fields independently if their activation forks differ.
+	// During a BAL-only fork, keep BlockAccessListHash and clear only SlotNumber.
+	if !c.amsterdam {
+		header1.BlockAccessListHash, header1.SlotNumber = nil, nil
+		header2.BlockAccessListHash, header2.SlotNumber = nil, nil
+	}
 	msgHash1 := types.SealHash(header1, evidence.ChainId)
 	msgHash2 := types.SealHash(header2, evidence.ChainId)
 	if bytes.Equal(msgHash1.Bytes(), msgHash2.Bytes()) {
