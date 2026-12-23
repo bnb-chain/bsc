@@ -1,31 +1,23 @@
 package parlia
 
 import (
-	"context"
 	"errors"
-	"math"
 	"math/big"
 	mrand "math/rand"
 
-	"github.com/ethereum/go-ethereum/common"
-	"github.com/ethereum/go-ethereum/common/hexutil"
-	"github.com/ethereum/go-ethereum/consensus"
 	"github.com/ethereum/go-ethereum/core/systemcontracts"
 	"github.com/ethereum/go-ethereum/core/types"
-	"github.com/ethereum/go-ethereum/internal/ethapi"
 	"github.com/ethereum/go-ethereum/log"
 	"github.com/ethereum/go-ethereum/params"
-	"github.com/ethereum/go-ethereum/rpc"
 )
 
-func (p *Parlia) getTurnLength(chain consensus.ChainHeaderReader, header *types.Header) (*uint8, error) {
-	parent := chain.GetHeaderByHash(header.ParentHash)
-	if parent == nil {
+func (p *Parlia) getTurnLength(parent queryParent) (*uint8, error) {
+	if parent.header == nil {
 		return nil, errors.New("parent not found")
 	}
 
 	var turnLength uint8
-	if p.chainConfig.IsBohr(parent.Number, parent.Time) {
+	if p.chainConfig.IsBohr(parent.header.Number, parent.header.Time) {
 		turnLengthFromContract, err := p.getTurnLengthFromContract(parent)
 		if err != nil {
 			return nil, err
@@ -42,35 +34,22 @@ func (p *Parlia) getTurnLength(chain consensus.ChainHeaderReader, header *types.
 	return &turnLength, nil
 }
 
-func (p *Parlia) getTurnLengthFromContract(header *types.Header) (turnLength *big.Int, err error) {
+func (p *Parlia) getTurnLengthFromContract(parent queryParent) (turnLength *big.Int, err error) {
 	// mock to get turnLength from the contract
 	if params.FixedTurnLength >= 1 && params.FixedTurnLength <= 9 {
 		if params.FixedTurnLength == 2 {
-			return p.getRandTurnLength(header)
+			return p.getRandTurnLength(parent.header)
 		}
 		return big.NewInt(int64(params.FixedTurnLength)), nil
 	}
 
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
 	method := "getTurnLength"
-	toAddress := common.HexToAddress(systemcontracts.ValidatorContract)
-	gas := (hexutil.Uint64)(uint64(math.MaxUint64 / 2))
-
 	data, err := p.validatorSetABI.Pack(method)
 	if err != nil {
 		log.Error("Unable to pack tx for getTurnLength", "error", err)
 		return nil, err
 	}
-	msgData := (hexutil.Bytes)(data)
-
-	blockNr := rpc.BlockNumberOrHashWithHash(header.Hash(), false)
-	result, err := p.ethAPI.Call(ctx, ethapi.TransactionArgs{
-		Gas:  &gas,
-		To:   &toAddress,
-		Data: &msgData,
-	}, &blockNr, nil, nil)
+	result, err := p.callSystemContract(parent, systemcontracts.ValidatorContract, data)
 	if err != nil {
 		return nil, err
 	}

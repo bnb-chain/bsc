@@ -74,6 +74,7 @@ type Config struct {
 	GasCeil                uint64         // Target gas ceiling for mined blocks.
 	GasPrice               *big.Int       // Minimum gas price for mining a transaction
 	Recommit               *time.Duration `toml:",omitempty"` // The time interval for miner to re-create mining work.
+	BALParallelBuild       bool           `toml:",omitempty"` // Use the parent's BAL to build the next Parlia block in parallel with parent import (disabled by default).
 	VoteEnable             bool           // Whether to vote when mining
 	MaxWaitProposalInSecs  *uint64        `toml:",omitempty"` // The maximum time to wait for the proposal to be done, it's aimed to prevent validator being slashed when restarting
 	DisableVoteAttestation bool           // Whether to skip assembling vote attestation

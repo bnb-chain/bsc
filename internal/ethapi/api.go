@@ -1150,7 +1150,19 @@ func (api *BlockChainAPI) Call(ctx context.Context, args TransactionArgs, blockN
 		latest := rpc.BlockNumberOrHashWithNumber(rpc.LatestBlockNumber)
 		blockNrOrHash = &latest
 	}
-	result, err := DoCall(ctx, api.b, args, *blockNrOrHash, overrides, blockOverrides, api.b.RPCEVMTimeout(), api.b.RPCGasCap())
+	return callResult(DoCall(ctx, api.b, args, *blockNrOrHash, overrides, blockOverrides, api.b.RPCEVMTimeout(), api.b.RPCGasCap()))
+}
+
+// CallWithState executes an eth_call on an isolated copy of the supplied state.
+// The header provides the EVM context even if the block is not in the database.
+func CallWithState(ctx context.Context, api *BlockChainAPI, args TransactionArgs, header *types.Header, statedb *state.StateDB) (hexutil.Bytes, error) {
+	if err := args.checkBlobFeeCap(); err != nil {
+		return nil, err
+	}
+	return callResult(doCall(ctx, api.b, args, statedb.Copy(), header, nil, nil, api.b.RPCEVMTimeout(), api.b.RPCGasCap()))
+}
+
+func callResult(result *core.ExecutionResult, err error) (hexutil.Bytes, error) {
 	if err != nil {
 		return nil, err
 	}
