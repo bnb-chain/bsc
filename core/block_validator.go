@@ -117,9 +117,7 @@ func (v *BlockValidator) ValidateBody(block *types.Block) error {
 			return nil
 		},
 		func() error {
-			// Block access list hash must be present in header after the
-			// Amsterdam hard fork.
-			if v.config.IsAmsterdam(block.Number(), block.Time()) {
+			if v.config.IsBALEnabled(block.Number(), block.Time()) {
 				if block.Header().BlockAccessListHash == nil {
 					return errors.New("block access list hash not set in header")
 				}
@@ -136,7 +134,7 @@ func (v *BlockValidator) ValidateBody(block *types.Block) error {
 					}
 				}
 			} else if block.Header().BlockAccessListHash != nil || block.AccessList() != nil {
-				return errors.New("block had access list before Amsterdam")
+				return errors.New("block had access list before activation")
 			}
 			return nil
 		},
@@ -197,13 +195,11 @@ func (v *BlockValidator) ValidateState(block *types.Block, statedb *state.StateD
 	if err := v.bc.engine.VerifyRequests(header, res.Requests); err != nil {
 		return err
 	}
-	// TODO(BEP-732): Enforce the same BAL limit before sealing. Rebuild a missing or
-	// unusable attachment and reject the block if execution disagrees with the commitment.
-	// Verify Block-level accessList once Amsterdam is enabled
-	if v.config.IsAmsterdam(block.Number(), block.Time()) {
+	rules := v.config.Rules(header.Number, header.Difficulty.Sign() == 0, header.Time)
+	if rules.IsBALEnabled() {
 		enc, local := res.encodedAccessList()
 		if enc == nil {
-			return errors.New("block access list is not available in amsterdam")
+			return errors.New("block access list reconstruction is unavailable")
 		}
 		if header.BlockAccessListHash == nil {
 			return errors.New("block access list hash not set in header")
@@ -215,14 +211,10 @@ func (v *BlockValidator) ValidateState(block *types.Block, statedb *state.StateD
 			return fmt.Errorf("invalid block access list: %v", err)
 		}
 	}
-	// TODO(BSC): When enabling Amsterdam, benchmark BAL validation in parallel
-	// with state-root computation using end-to-end block import timings. Before
-	// parallelizing, ensure the BAL is complete and no longer shares mutable data
-	// with StateDB, and wait for all validation tasks even on error because
-	// IntermediateRoot mutates StateDB.
+	// TODO(BSC): Benchmark concurrent BAL and state-root validation on block import.
+	// Detach the BAL from mutable state and join both tasks on every path.
 	// Validate the state root against the received state root and throw
 	// an error if they don't match.
-	rules := v.config.Rules(header.Number, header.Difficulty.Sign() == 0, header.Time)
 	if root := statedb.IntermediateRoot(rules); header.Root != root {
 		return fmt.Errorf("invalid merkle root (remote: %x local: %x) dberr: %w", header.Root, root, statedb.Error())
 	}

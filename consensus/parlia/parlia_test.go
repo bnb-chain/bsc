@@ -703,9 +703,9 @@ func TestIsSystemTransaction(t *testing.T) {
 	}
 }
 
-func TestVerifyHeaderRejectsAmsterdamFieldsBeforeFork(t *testing.T) {
-	config := &params.ChainConfig{ChainID: big.NewInt(56), Parlia: &params.ParliaConfig{}}
-	parent := &types.Header{Number: big.NewInt(0), GasLimit: 30_000_000, Time: 1}
+func TestVerifyHeaderBALAndSlotForks(t *testing.T) {
+	config := &params.ChainConfig{ChainID: big.NewInt(56), LondonBlock: common.Big0, Parlia: &params.ParliaConfig{}}
+	parent := &types.Header{Number: big.NewInt(0), GasLimit: 30_000_000, Time: 1, BaseFee: common.Big0}
 	chain := &finalizedHeaderChain{
 		cfg:    config,
 		byHash: map[common.Hash]*types.Header{parent.Hash(): parent},
@@ -719,6 +719,7 @@ func TestVerifyHeaderRejectsAmsterdamFieldsBeforeFork(t *testing.T) {
 		UncleHash:  types.EmptyUncleHash,
 		Difficulty: new(big.Int).Set(diffInTurn),
 		GasLimit:   parent.GasLimit,
+		BaseFee:    common.Big0,
 		Time:       4,
 		Extra:      make([]byte, extraVanity+extraSeal),
 	}
@@ -752,6 +753,25 @@ func TestVerifyHeaderRejectsAmsterdamFieldsBeforeFork(t *testing.T) {
 				t.Fatalf("VerifyHeader returned %v, want %q", err, tc.want)
 			}
 		})
+	}
+
+	config.PtolemyTime = &header.Time
+	if err := engine.VerifyHeader(chain, header); err == nil || err.Error() != "header has nil BlockAccessListHash after Ptolemy" {
+		t.Fatalf("expected a missing BAL commitment error, got %v", err)
+	}
+	header.BlockAccessListHash = &types.EmptyBlockAccessListHash
+	hash = types.SealHash(header, config.ChainID)
+	sig, err = crypto.Sign(hash[:], testKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	copy(header.Extra[len(header.Extra)-extraSeal:], sig)
+	if err := engine.VerifyHeader(chain, header); err != nil {
+		t.Fatalf("Ptolemy header with BAL and no slot rejected: %v", err)
+	}
+	header.SlotNumber = &zeroSlot
+	if err := engine.VerifyHeader(chain, header); err == nil || !strings.HasPrefix(err.Error(), "invalid SlotNumber") {
+		t.Fatalf("Ptolemy slot rejected with unexpected result: %v", err)
 	}
 }
 

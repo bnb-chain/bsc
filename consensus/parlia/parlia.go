@@ -664,28 +664,22 @@ func (p *Parlia) VerifyUnsealedHeader(chain consensus.ChainHeaderReader, header 
 		}
 	}
 
-	// BlockAccessListHash (EIP-7928) and SlotNumber (EIP-7843) are required
-	// after Amsterdam and forbidden before it. Their presence selects the
-	// seal-signing encoding; the BAL is also checked against execution.
-	// TODO(BEP-732): Gate BSC BAL rules on Ptolemy and settle the first block's MEV policy.
-	amsterdam := chain.Config().IsAmsterdam(header.Number, header.Time)
-	if !amsterdam {
-		if header.BlockAccessListHash != nil {
-			return fmt.Errorf("invalid BlockAccessListHash, have %#x, expected nil", header.BlockAccessListHash)
-		}
-		if header.SlotNumber != nil {
-			return fmt.Errorf("invalid SlotNumber, have %d, expected nil", *header.SlotNumber)
-		}
-	} else {
+	if chain.Config().IsPtolemy(header.Number, header.Time) {
 		if header.BlockAccessListHash == nil {
-			return errors.New("header has nil BlockAccessListHash after Amsterdam")
+			return errors.New("header has nil BlockAccessListHash after Ptolemy")
 		}
+	} else if header.BlockAccessListHash != nil {
+		return fmt.Errorf("invalid BlockAccessListHash, have %#x, expected nil", header.BlockAccessListHash)
+	}
+	if chain.Config().IsAmsterdam(header.Number, header.Time) {
 		if header.SlotNumber == nil {
 			return errors.New("header has nil SlotNumber after Amsterdam")
 		}
 		if *header.SlotNumber != number {
 			return fmt.Errorf("invalid SlotNumber: have %d, want %d", *header.SlotNumber, number)
 		}
+	} else if header.SlotNumber != nil {
+		return fmt.Errorf("invalid SlotNumber, have %d, expected nil", *header.SlotNumber)
 	}
 
 	// All basic checks passed, verify cascading fields
@@ -1556,9 +1550,9 @@ func (p *Parlia) finalizeAndAssemble(chain consensus.ChainHeaderReader, header *
 		blockAccessList *bal.ConstructionBlockAccessList
 		accessList      *bal.BlockAccessList
 	)
-	if p.chainConfig.IsAmsterdam(header.Number, header.Time) {
+	if p.chainConfig.IsPtolemy(header.Number, header.Time) {
 		if len(blockAccessLists) != 1 || blockAccessLists[0] == nil {
-			return nil, nil, errors.New("missing block access list for Amsterdam assembly")
+			return nil, nil, errors.New("missing block access list for Ptolemy assembly")
 		}
 		blockAccessList = blockAccessLists[0]
 		finalizeState = core.NewSystemTxStateDB(state, blockAccessList)
@@ -1650,9 +1644,12 @@ func (p *Parlia) finalizeAndAssemble(chain consensus.ChainHeaderReader, header *
 	if err != nil {
 		return nil, nil, err
 	}
-	if p.chainConfig.IsAmsterdam(header.Number, header.Time) {
+	if p.chainConfig.IsPtolemy(header.Number, header.Time) {
 		blockAccessList.Merge(postBAL)
 		accessList = blockAccessList.ToEncodingObj()
+		if err := accessList.Validate(header.GasLimit, len(body.Transactions)); err != nil {
+			return nil, nil, fmt.Errorf("invalid block access list: %w", err)
+		}
 		hash := accessList.Hash()
 		header.BlockAccessListHash = &hash
 	}
