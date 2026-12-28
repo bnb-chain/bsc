@@ -30,6 +30,7 @@ import (
 	"github.com/ethereum/go-ethereum/common/math"
 	"github.com/ethereum/go-ethereum/core/rawdb"
 	"github.com/ethereum/go-ethereum/core/state"
+	"github.com/ethereum/go-ethereum/core/systemcontracts"
 	"github.com/ethereum/go-ethereum/core/tracing"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/crypto"
@@ -462,9 +463,27 @@ func SetupGenesisBlockWithOverride(db ethdb.Database, triedb *triedb.Database, g
 		return nil, common.Hash{}, nil, err
 	}
 
+	if err := genesis.checkQuietModeAllocation(newCfg); err != nil {
+		return nil, common.Hash{}, nil, err
+	}
+
 	// TODO(rjl493456442) better to define the comparator of chain config
 	// and short circuit if the chain config is not changed.
 	compatErr := storedCfg.CheckCompatible(newCfg, head.Number.Uint64(), head.Time)
+	if compatErr != nil && genesis != nil && (storedCfg.IsPtolemy(common.Big0, genesis.Timestamp) || newCfg.IsPtolemy(common.Big0, genesis.Timestamp)) {
+		// Ptolemy installs the controller at block one on chains active from
+		// genesis. Replaying that block requires a block-zero rewind, never
+		// a timestamp before genesis. Leave other fork conflicts untouched.
+		check := *newCfg
+		check.PtolemyTime = storedCfg.PtolemyTime
+		if storedCfg.CheckCompatible(&check, head.Number.Uint64(), head.Time) == nil {
+			if head.Number.Sign() > 0 {
+				compatErr.RewindToTime = 0
+				return newCfg, ghash, compatErr, nil
+			}
+			compatErr = nil
+		}
+	}
 	if compatErr != nil && ((head.Number.Uint64() != 0 && compatErr.RewindToBlock != 0) || (head.Time != 0 && compatErr.RewindToTime != 0)) {
 		return newCfg, ghash, compatErr, nil
 	}
@@ -646,6 +665,9 @@ func (g *Genesis) Commit(db ethdb.Database, triedb *triedb.Database, tracer *tra
 	if err := config.CheckConfigForkOrder(); err != nil {
 		return nil, err
 	}
+	if err := g.checkQuietModeAllocation(config); err != nil {
+		return nil, err
+	}
 	if config.Clique != nil && len(g.ExtraData) < 32+crypto.SignatureLength {
 		return nil, errors.New("can't start clique chain without signers")
 	}
@@ -671,6 +693,22 @@ func (g *Genesis) Commit(db ethdb.Database, triedb *triedb.Database, tracer *tra
 	rawdb.WriteHeadHeaderHash(db, block.Hash())
 	rawdb.WriteChainConfig(db, block.Hash(), config)
 	return block, nil
+}
+
+// Permit prefunding. Pre-initialized storage is only valid when the canonical
+// runtime is installed in genesis and Ptolemy is already active.
+func (g *Genesis) checkQuietModeAllocation(config *params.ChainConfig) error {
+	if g == nil || config.PtolemyTime == nil {
+		return nil
+	}
+	account := g.Alloc[systemcontracts.QuietModeControllerAddr]
+	if len(account.Code) == 0 && len(account.Storage) == 0 {
+		return nil
+	}
+	if config.IsPtolemy(common.Big0, g.Timestamp) && bytes.Equal(account.Code, systemcontracts.QuietModeControllerCode()) {
+		return nil
+	}
+	return fmt.Errorf("quiet mode controller address %s already has genesis code or storage", systemcontracts.QuietModeControllerAddr)
 }
 
 // MustCommit writes the genesis block and state to db, panicking on error.

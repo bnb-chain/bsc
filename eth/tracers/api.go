@@ -36,7 +36,6 @@ import (
 	"github.com/ethereum/go-ethereum/core/rawdb"
 	"github.com/ethereum/go-ethereum/core/state"
 	"github.com/ethereum/go-ethereum/core/systemcontracts"
-	"github.com/ethereum/go-ethereum/core/tracing"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/core/vm"
 	"github.com/ethereum/go-ethereum/eth/tracers/logger"
@@ -47,7 +46,6 @@ import (
 	"github.com/ethereum/go-ethereum/params"
 	"github.com/ethereum/go-ethereum/rlp"
 	"github.com/ethereum/go-ethereum/rpc"
-	"github.com/holiman/uint256"
 )
 
 const (
@@ -264,28 +262,13 @@ func (api *API) traceChain(start, end *types.Block, config *TraceConfig, closed 
 			// Fetch and execute the block trace taskCh
 			for task := range taskCh {
 				var (
-					signer         = types.MakeSigner(api.backend.ChainConfig(), task.block.Number(), task.block.Time())
-					blockCtx       = core.NewEVMBlockContext(task.block.Header(), api.chainContext(ctx), nil)
-					beforeSystemTx = true
+					signer   = types.MakeSigner(api.backend.ChainConfig(), task.block.Number(), task.block.Time())
+					blockCtx = core.NewEVMBlockContext(task.block.Header(), api.chainContext(ctx), nil)
+					replay   = core.NewParliaReplay(api.backend.Engine(), api.backend.ChainConfig(), task.block.Header(), task.parent.Time())
 				)
 				// Trace all the transactions contained within
 				for i, tx := range task.block.Transactions() {
-					// upgrade built-in system contract before system txs if Feynman is enabled
-					if beforeSystemTx {
-						if posa, ok := api.backend.Engine().(consensus.PoSA); ok {
-							if isSystem, _ := posa.IsSystemTransaction(tx, task.block.Header()); isSystem {
-								balance := task.statedb.GetBalance(consensus.SystemAddress)
-								if balance.Cmp(common.U2560) > 0 {
-									task.statedb.SetBalance(consensus.SystemAddress, uint256.NewInt(0), tracing.BalanceChangeUnspecified)
-									task.statedb.AddBalance(blockCtx.Coinbase, balance, tracing.BalanceChangeUnspecified)
-								}
-
-								systemcontracts.TryUpdateBuildInSystemContract(api.backend.ChainConfig(), task.block.Number(), task.parent.Time(), task.block.Time(), task.statedb, false)
-								beforeSystemTx = false
-							}
-						}
-					}
-
+					system, _ := replay.Prepare(task.statedb, tx)
 					msg, _ := core.TransactionToMessage(tx, signer, task.block.BaseFee())
 					txctx := &Context{
 						BlockHash:   task.block.Hash(),
@@ -293,7 +276,7 @@ func (api *API) traceChain(start, end *types.Block, config *TraceConfig, closed 
 						TxIndex:     i,
 						TxHash:      tx.Hash(),
 					}
-					res, err := api.traceTx(ctx, tx, msg, txctx, blockCtx, task.statedb, config, !beforeSystemTx, nil)
+					res, err := api.traceTx(ctx, tx, msg, txctx, blockCtx, task.statedb, config, system, nil)
 					if err != nil {
 						task.results[i] = &txTraceResult{TxHash: tx.Hash(), Error: err.Error()}
 						log.Warn("Tracing failed", "hash", tx.Hash(), "block", task.block.NumberU64(), "err", err)
@@ -539,13 +522,13 @@ func (api *API) IntermediateRoots(ctx context.Context, hash common.Hash, config 
 	defer release()
 
 	var (
-		roots          []common.Hash
-		signer         = types.MakeSigner(api.backend.ChainConfig(), block.Number(), block.Time())
-		chainConfig    = api.backend.ChainConfig()
-		rules          = chainConfig.Rules(block.Number(), block.Difficulty().Sign() == 0, block.Time())
-		vmctx          = core.NewEVMBlockContext(block.Header(), api.chainContext(ctx), nil)
-		evm            = vm.NewEVM(vmctx, statedb, chainConfig, vm.Config{})
-		beforeSystemTx = true
+		roots       []common.Hash
+		signer      = types.MakeSigner(api.backend.ChainConfig(), block.Number(), block.Time())
+		chainConfig = api.backend.ChainConfig()
+		rules       = chainConfig.Rules(block.Number(), block.Difficulty().Sign() == 0, block.Time())
+		vmctx       = core.NewEVMBlockContext(block.Header(), api.chainContext(ctx), nil)
+		evm         = vm.NewEVM(vmctx, statedb, chainConfig, vm.Config{})
+		replay      = core.NewParliaReplay(api.backend.Engine(), chainConfig, block.Header(), parent.Time())
 	)
 	defer evm.Release()
 	// Run pre-execution system calls
@@ -555,27 +538,13 @@ func (api *API) IntermediateRoots(ctx context.Context, hash common.Hash, config 
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		if posa, ok := api.backend.Engine().(consensus.PoSA); ok {
-			if isSystem, _ := posa.IsSystemTransaction(tx, block.Header()); isSystem {
-				balance := statedb.GetBalance(consensus.SystemAddress)
-				if balance.Cmp(common.U2560) > 0 {
-					statedb.SetBalance(consensus.SystemAddress, uint256.NewInt(0), tracing.BalanceChangeUnspecified)
-					statedb.AddBalance(vmctx.Coinbase, balance, tracing.BalanceChangeUnspecified)
-				}
-
-				if beforeSystemTx {
-					systemcontracts.TryUpdateBuildInSystemContract(api.backend.ChainConfig(), block.Number(), parent.Time(), block.Time(), statedb, false)
-					beforeSystemTx = false
-				}
-			}
-		}
-
+		system, quiet := replay.PrepareWithFeeCheck(statedb, tx)
 		msg, _ := core.TransactionToMessage(tx, signer, block.BaseFee())
-		if !beforeSystemTx {
+		if system {
 			msg.SkipNonceCheck().SkipEOACheck().SkipGasLimitCapCheck().SkipExecutionGasCapCheck()
 		}
 		statedb.SetTxContext(tx.Hash(), i, uint32(i+1))
-		if _, err := core.ApplyMessage(evm, msg, nil); err != nil {
+		if _, err := core.ReplayParliaMessage(evm, msg, quiet); err != nil {
 			log.Warn("Tracing intermediate roots did not complete", "txindex", i, "txhash", tx.Hash(), "err", err)
 			// We intentionally don't return the error here: if we do, then the RPC server will not
 			// return the roots. Most likely, the caller already knows that a certain transaction fails to
@@ -639,29 +608,14 @@ func (api *API) traceBlock(ctx context.Context, block *types.Block, config *Trac
 
 	// Native tracers have low overhead
 	var (
-		txs            = block.Transactions()
-		blockHash      = block.Hash()
-		signer         = types.MakeSigner(api.backend.ChainConfig(), block.Number(), block.Time())
-		results        = make([]*txTraceResult, len(txs))
-		beforeSystemTx = true
+		txs       = block.Transactions()
+		blockHash = block.Hash()
+		signer    = types.MakeSigner(api.backend.ChainConfig(), block.Number(), block.Time())
+		results   = make([]*txTraceResult, len(txs))
+		replay    = core.NewParliaReplay(api.backend.Engine(), api.backend.ChainConfig(), block.Header(), parent.Time())
 	)
 	for i, tx := range txs {
-		// upgrade built-in system contract before system txs if Feynman is enabled
-		if beforeSystemTx {
-			if posa, ok := api.backend.Engine().(consensus.PoSA); ok {
-				if isSystem, _ := posa.IsSystemTransaction(tx, block.Header()); isSystem {
-					balance := statedb.GetBalance(consensus.SystemAddress)
-					if balance.Cmp(common.U2560) > 0 {
-						statedb.SetBalance(consensus.SystemAddress, uint256.NewInt(0), tracing.BalanceChangeUnspecified)
-						statedb.AddBalance(blockCtx.Coinbase, balance, tracing.BalanceChangeUnspecified)
-					}
-
-					systemcontracts.TryUpdateBuildInSystemContract(api.backend.ChainConfig(), block.Number(), parent.Time(), block.Time(), statedb, false)
-					beforeSystemTx = false
-				}
-			}
-		}
-
+		system, _ := replay.Prepare(statedb, tx)
 		// Generate the next state snapshot fast without tracing
 		msg, _ := core.TransactionToMessage(tx, signer, block.BaseFee())
 		txctx := &Context{
@@ -670,7 +624,7 @@ func (api *API) traceBlock(ctx context.Context, block *types.Block, config *Trac
 			TxIndex:     i,
 			TxHash:      tx.Hash(),
 		}
-		res, err := api.traceTx(ctx, tx, msg, txctx, blockCtx, statedb, config, !beforeSystemTx, nil)
+		res, err := api.traceTx(ctx, tx, msg, txctx, blockCtx, statedb, config, system, nil)
 		if err != nil {
 			return nil, err
 		}
@@ -731,8 +685,8 @@ func (api *API) traceBlockParallel(ctx context.Context, block *types.Block, stat
 
 	// Feed the transactions into the tracers and return
 	var (
-		failed         error
-		beforeSystemTx = true
+		failed error
+		replay = core.NewParliaReplay(api.backend.Engine(), api.backend.ChainConfig(), block.Header(), parent.Time())
 	)
 	blockCtx := core.NewEVMBlockContext(block.Header(), api.chainContext(ctx), nil)
 	evm := vm.NewEVM(blockCtx, statedb, api.backend.ChainConfig(), vm.Config{})
@@ -740,24 +694,9 @@ func (api *API) traceBlockParallel(ctx context.Context, block *types.Block, stat
 
 txloop:
 	for i, tx := range txs {
-		// upgrade built-in system contract before system txs if Feynman is enabled
-		if beforeSystemTx {
-			if posa, ok := api.backend.Engine().(consensus.PoSA); ok {
-				if isSystem, _ := posa.IsSystemTransaction(tx, block.Header()); isSystem {
-					balance := statedb.GetBalance(consensus.SystemAddress)
-					if balance.Cmp(common.U2560) > 0 {
-						statedb.SetBalance(consensus.SystemAddress, uint256.NewInt(0), tracing.BalanceChangeUnspecified)
-						statedb.AddBalance(block.Header().Coinbase, balance, tracing.BalanceChangeUnspecified)
-					}
-
-					systemcontracts.TryUpdateBuildInSystemContract(api.backend.ChainConfig(), block.Number(), parent.Time(), block.Time(), statedb, false)
-					beforeSystemTx = false
-				}
-			}
-		}
-
+		system, quiet := replay.Prepare(statedb, tx)
 		// Send the trace task over for execution
-		task := &txTraceTask{statedb: statedb.Copy(), index: i, isSystemTx: !beforeSystemTx}
+		task := &txTraceTask{statedb: statedb.Copy(), index: i, isSystemTx: system}
 		select {
 		case <-ctx.Done():
 			failed = ctx.Err()
@@ -767,11 +706,11 @@ txloop:
 
 		// Generate the next state snapshot fast without tracing
 		msg, _ := core.TransactionToMessage(tx, signer, block.BaseFee())
-		if !beforeSystemTx {
+		if system {
 			msg.SkipNonceCheck().SkipEOACheck().SkipGasLimitCapCheck().SkipExecutionGasCapCheck()
 		}
 		statedb.SetTxContext(tx.Hash(), i, uint32(i+1))
-		if _, err := core.ApplyMessage(evm, msg, nil); err != nil {
+		if _, err := core.ReplayParliaMessage(evm, msg, quiet); err != nil {
 			failed = err
 			break txloop
 		}
@@ -824,12 +763,11 @@ func (api *API) standardTraceBlockToFile(ctx context.Context, block *types.Block
 
 	// Execute transaction, either tracing all or just the requested one
 	var (
-		dumps          []string
-		signer         = types.MakeSigner(api.backend.ChainConfig(), block.Number(), block.Time())
-		chainConfig    = api.backend.ChainConfig()
-		vmctx          = core.NewEVMBlockContext(block.Header(), api.chainContext(ctx), nil)
-		canon          = true
-		beforeSystemTx = true
+		dumps       []string
+		signer      = types.MakeSigner(api.backend.ChainConfig(), block.Number(), block.Time())
+		chainConfig = api.backend.ChainConfig()
+		vmctx       = core.NewEVMBlockContext(block.Header(), api.chainContext(ctx), nil)
+		canon       = true
 	)
 	// Check if there are any overrides: the caller may wish to enable a future
 	// fork when executing this block. Note, such overrides are only applicable to the
@@ -840,6 +778,7 @@ func (api *API) standardTraceBlockToFile(ctx context.Context, block *types.Block
 		// Note: This copies the config, to not screw up the main config
 		chainConfig, canon = overrideConfig(chainConfig, config.Overrides)
 	}
+	replay := core.NewParliaReplay(api.backend.Engine(), chainConfig, block.Header(), parent.Time())
 	evm := vm.NewEVM(vmctx, statedb, chainConfig, vm.Config{})
 	defer evm.Release()
 
@@ -847,30 +786,15 @@ func (api *API) standardTraceBlockToFile(ctx context.Context, block *types.Block
 	core.PreExecution(ctx, block.BeaconRoot(), parent.Header(), chainConfig, evm, block.Number(), block.Time())
 
 	for i, tx := range block.Transactions() {
-		// upgrade built-in system contract before system txs if Feynman is enabled
-		if beforeSystemTx {
-			if posa, ok := api.backend.Engine().(consensus.PoSA); ok {
-				if isSystem, _ := posa.IsSystemTransaction(tx, block.Header()); isSystem {
-					balance := statedb.GetBalance(consensus.SystemAddress)
-					if balance.Cmp(common.U2560) > 0 {
-						statedb.SetBalance(consensus.SystemAddress, uint256.NewInt(0), tracing.BalanceChangeUnspecified)
-						statedb.AddBalance(vmctx.Coinbase, balance, tracing.BalanceChangeUnspecified)
-					}
-
-					systemcontracts.TryUpdateBuildInSystemContract(api.backend.ChainConfig(), block.Number(), parent.Time(), block.Time(), statedb, false)
-					beforeSystemTx = false
-				}
-			}
-		}
-
+		system, quiet := replay.Prepare(statedb, tx)
 		// Prepare the transaction for un-traced execution
 		msg, _ := core.TransactionToMessage(tx, signer, block.BaseFee())
-		if !beforeSystemTx {
+		if system {
 			msg.SkipNonceCheck().SkipEOACheck().SkipGasLimitCapCheck().SkipExecutionGasCapCheck()
 		}
 		if txHash != (common.Hash{}) && tx.Hash() != txHash {
 			// Process the tx to update state, but don't trace it.
-			_, err := core.ApplyMessage(evm, msg, nil)
+			_, err := core.ReplayParliaMessage(evm, msg, quiet)
 			if err != nil {
 				return dumps, err
 			}
@@ -905,7 +829,7 @@ func (api *API) standardTraceBlockToFile(ctx context.Context, block *types.Block
 		if tracer.OnTxStart != nil {
 			tracer.OnTxStart(evm.GetVMContext(), tx, msg.From)
 		}
-		_, err = core.ApplyMessage(evm, msg, nil)
+		_, err = core.ReplayParliaMessage(evm, msg, quiet)
 		evm.Release()
 		if writer != nil {
 			writer.Flush()
@@ -1144,6 +1068,28 @@ func (api *API) traceTx(ctx context.Context, tx *types.Transaction, message *cor
 		}
 	}()
 	defer cancel()
+
+	// A quiet transition has no intrinsic gas and increments the proposer's
+	// nonce after calling the controller from the protocol address.
+	if isSystemTx && systemcontracts.IsQuietModeRequestTx(tx) {
+		statedb.SetTxContext(txctx.TxHash, txctx.TxIndex, uint32(txctx.TxIndex+1))
+		if tracer.OnTxStart != nil {
+			tracer.OnTxStart(evm.GetVMContext(), tx, message.From)
+		}
+		result, err := core.ReplayParliaMessage(evm, message, true)
+		var receipt *types.Receipt
+		if err == nil {
+			evm.StateDB.Finalise(evm.GetRules())
+			receipt = core.MakeReceipt(evm, result, statedb, vmctx.BlockNumber, txctx.BlockHash, vmctx.Time, tx, result.UsedGas, nil)
+		}
+		if tracer.OnTxEnd != nil {
+			tracer.OnTxEnd(receipt, err)
+		}
+		if err != nil {
+			return nil, fmt.Errorf("tracing quiet mode transaction: %w", err)
+		}
+		return tracer.GetResult()
+	}
 
 	var intrinsicGas uint64
 	// Run the transaction with tracing enabled.

@@ -22,6 +22,7 @@ import (
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
+	"github.com/ethereum/go-ethereum/consensus/parlia"
 )
 
 // MinerAPI provides an API to control the miner.
@@ -72,6 +73,18 @@ func (api *MinerAPI) SetGasPrice(gasPrice hexutil.Big) bool {
 func (api *MinerAPI) SetEtherbase(etherbase common.Address) bool {
 	api.e.SetEtherbase(etherbase)
 	return true
+}
+
+// SubmitQuietModeRequest queues signed Guardian Council calldata for local
+// block production. Passing 0x clears only this producer's pending slot. It cannot
+// revoke an approval or cancel a request already selected for a block.
+func (api *MinerAPI) SubmitQuietModeRequest(request hexutil.Bytes) error {
+	return api.e.Miner().SubmitQuietModeRequest(request)
+}
+
+// GetQuietModeRequestStatus reports local readiness against the current head.
+func (api *MinerAPI) GetQuietModeRequestStatus() (parlia.QuietModeStatus, error) {
+	return api.e.Miner().QuietModeRequestStatus()
 }
 
 // SetRecommitInterval updates the interval for miner sealing work recommitting.

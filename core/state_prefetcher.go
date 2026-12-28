@@ -69,6 +69,11 @@ func (p *statePrefetcher) Prefetch(block *types.Block, statedb *state.StateDB, j
 		reader  = statedb.Reader()
 		txs     = block.Transactions()
 	)
+	if p.config.IsPtolemy(header.Number, header.Time) {
+		if quiet, err := quietBlock(p.chain.Engine(), header, txs, statedb); quiet || err != nil {
+			return
+		}
+	}
 	workers.SetLimit(max(1, 3*runtime.NumCPU()/5)) // Aggressively run the prefetching
 
 	// Iterate over and process the individual transactions

@@ -235,6 +235,9 @@ func (p *StateProcessor) processParallel(ctx context.Context, block *types.Block
 	blockAccessList.Merge(PreExecution(ctx, block.BeaconRoot(), parent, config, preEVM, header.Number, header.Time))
 	preEVM.Release()
 	if err := preState.Error(); err != nil {
+		if config.IsPtolemy(header.Number, header.Time) {
+			return nil, QuietModeStateError(preState)
+		}
 		return nil, fmt.Errorf("database error in pre-execution system calls: %w", err)
 	}
 	systemExec += time.Since(preStart)
@@ -323,7 +326,12 @@ func (p *StateProcessor) processParallel(ctx context.Context, block *types.Block
 	if config.IsInBSC() {
 		numUserReceipts := len(receipts)
 		body := &types.Body{Transactions: txs, Uncles: block.Uncles(), Withdrawals: block.Withdrawals()}
-		if err := p.chain.Engine().Finalize(p.chain, header, NewSystemTxStateDB(postState, blockAccessList), body, &receipts, &systemTxs, &gasUsed, cfg.Tracer); err != nil {
+		err := p.chain.Engine().Finalize(p.chain, header, NewSystemTxStateDB(postState, blockAccessList), body, &receipts, &systemTxs, &gasUsed, cfg.Tracer)
+		if postState.Error() != nil && config.IsPtolemy(header.Number, header.Time) {
+			postEVM.Release()
+			return nil, QuietModeStateError(postState)
+		}
+		if err != nil {
 			postEVM.Release()
 			return nil, err
 		}
@@ -366,6 +374,9 @@ func (p *StateProcessor) processParallel(ctx context.Context, block *types.Block
 
 	// Join the concurrent root computation.
 	if err := wg.Wait(); err != nil {
+		if statedb.Error() != nil && config.IsPtolemy(header.Number, header.Time) {
+			return nil, QuietModeStateError(statedb)
+		}
 		return nil, err
 	}
 	// Join the receipts. The pipeline has had the whole of execution to work
@@ -509,6 +520,9 @@ func (p *StateProcessor) executeTransactionsParallel(ctx context.Context, block 
 				// that an oversized transaction is rejected before it runs.
 				gp := NewGasPool(gasLimit)
 				receipt, accessList, err := ApplyTransactionWithEVM(ctx, msg, gp, sdb, blockNumber, blockHash, context.Time, tx, evm)
+				if sdb.Error() != nil && config.IsPtolemy(header.Number, header.Time) {
+					return QuietModeStateError(sdb)
+				}
 				if err != nil {
 					return fmt.Errorf("could not apply tx %d [%v]: %w", i, tx.Hash().Hex(), err)
 				}

@@ -47,6 +47,7 @@ import (
 	"github.com/ethereum/go-ethereum/core/tracing"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/core/types/bal"
+	buildertypes "github.com/ethereum/go-ethereum/core/types/builder"
 	"github.com/ethereum/go-ethereum/core/vm"
 	"github.com/ethereum/go-ethereum/core/vm/program"
 	"github.com/ethereum/go-ethereum/crypto"
@@ -162,6 +163,24 @@ func testFork(t *testing.T, blockchain *BlockChain, i, n int, full bool, compara
 	}
 	// Compare the total difficulties of the chains
 	comparator(tdPre, tdPost)
+}
+
+func TestQuietModeStateUnavailableLeavesBlockUnjudged(t *testing.T) {
+	db := rawdb.NewMemoryDatabase()
+	defer db.Close()
+	bc, err := NewBlockChain(db, &Genesis{Config: params.TestChainConfig}, ethash.NewFaker(), DefaultConfig())
+	require.NoError(t, err)
+	defer bc.Stop()
+	tag := buildertypes.EncodeBlockMevInfo(buildertypes.BlockMevInfoVersionBidBlock, common.Address{1})
+	block := types.NewBlockWithHeader(&types.Header{Number: common.Big1, ParentHash: bc.CurrentBlock().Hash(), RequestsHash: &tag})
+	_, ok := badBidBlockBuilder(block)
+	require.True(t, ok)
+	err = fmt.Errorf("reading controller: %w", ErrQuietModeStateUnavailable)
+	bc.reportBadBlock(block, nil, err)
+	bc.reportBadBidBlockEvidence(block, err)
+	require.Nil(t, rawdb.ReadBadBlock(db, block.Hash()))
+	require.False(t, badBidBlockCounted.Contains(block.Hash()))
+	require.False(t, badBidBlockEvidenced.Contains(block.Hash()))
 }
 
 // testBlockChainImport tries to process a chain of blocks, writing them into

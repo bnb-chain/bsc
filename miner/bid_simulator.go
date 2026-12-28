@@ -1055,7 +1055,9 @@ func (b *bidSimulator) simBid(interruptCh chan int32, bidRuntime *BidRuntime) {
 			b.DelBestBidToRun(parentHash, bidRuntime.bid)
 		}
 
-		if err != nil {
+		// A quiet-mode skip discards the environment without blaming the
+		// builder. Do not restart a cached bid for the same parent.
+		if err != nil || bidRuntime.env == nil {
 			return
 		}
 		// only recommit last best bid when newBidCh is empty
@@ -1080,6 +1082,11 @@ func (b *bidSimulator) simBid(interruptCh chan int32, bidRuntime *BidRuntime) {
 		parentHash: bidRuntime.bid.ParentHash,
 		coinbase:   b.bidWorker.etherbase(),
 	}, false); err != nil {
+		return
+	}
+	if bidRuntime.env.quietMode || bidRuntime.env.quietModeUpgrade {
+		bidRuntime.env.discard()
+		bidRuntime.env = nil
 		return
 	}
 	// Mark this env as simulator-owned: it is retained in bidsToSim and
@@ -1451,6 +1458,9 @@ func (r *BidRuntime) commitTransaction(chain *core.BlockChain, chainConfig *para
 		sc  *types.BlobSidecar
 	)
 
+	if core.IsQuietModeSystemTransaction(chain.Engine(), env.header, tx) {
+		return errQuietModeSystemTx
+	}
 	// Start executing the transaction
 	r.env.state.SetTxContext(tx.Hash(), r.env.tcount, uint32(r.env.tcount+1))
 

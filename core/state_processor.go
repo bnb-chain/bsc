@@ -72,6 +72,11 @@ func (p *StateProcessor) chainConfig() *params.ChainConfig {
 // returns the amount of gas that was used in the process. If any of the
 // transactions failed to execute due to insufficient gas it will return an error.
 func (p *StateProcessor) Process(ctx context.Context, block *types.Block, statedb *state.StateDB, jumpDestCache vm.JumpDestCache, precompileCache *vm.PrecompileCache, cfg vm.Config, execIndex *atomic.Int64) (*ProcessResult, error) {
+	if len(block.Transactions()) != 0 && p.chainConfig().IsPtolemy(block.Number(), block.Time()) {
+		if err := checkQuietBlock(p.chain.Engine(), block, statedb); err != nil {
+			return nil, err
+		}
+	}
 	if supportsParallelExecution(block, p.chainConfig(), statedb.Witness() != nil, cfg.Tracer != nil, cfg.DisableParallelExecution) {
 		return p.processParallel(ctx, block, statedb, jumpDestCache, precompileCache, cfg)
 	}
@@ -135,6 +140,9 @@ func (p *StateProcessor) Process(ctx context.Context, block *types.Block, stated
 	}
 	// Run the pre-execution system calls
 	blockAccessList.Merge(PreExecution(ctx, block.BeaconRoot(), parent, config, evm, block.Number(), block.Time()))
+	if statedb.Error() != nil && config.IsPtolemy(header.Number, header.Time) {
+		return nil, QuietModeStateError(statedb)
+	}
 
 	// Iterate over and process the individual transactions
 	posa, isPoSA := p.chain.Engine().(consensus.PoSA)
@@ -171,6 +179,9 @@ func (p *StateProcessor) Process(ctx context.Context, block *types.Block, stated
 		usedBefore := gp.Snapshot()
 		statedb.SetTxContext(tx.Hash(), i, uint32(i+1))
 		receipt, bal, err := applyTransactionWithEVM(ctx, msg, gp, statedb, blockNumber, blockHash, context.Time, tx, evm, eagerBloom)
+		if statedb.Error() != nil && config.IsPtolemy(header.Number, header.Time) {
+			return nil, QuietModeStateError(statedb)
+		}
 		if err != nil {
 			return nil, fmt.Errorf("could not apply tx %d [%v]: %w", i, tx.Hash().Hex(), err)
 		}
@@ -200,6 +211,9 @@ func (p *StateProcessor) Process(ctx context.Context, block *types.Block, stated
 		finalizeState = NewSystemTxStateDB(tracingStateDB, blockAccessList)
 	}
 	err = p.chain.Engine().Finalize(p.chain, header, finalizeState, body, &receipts, &systemTxs, &gasUsed, cfg.Tracer)
+	if statedb.Error() != nil && config.IsPtolemy(header.Number, header.Time) {
+		return nil, QuietModeStateError(statedb)
+	}
 	if err != nil {
 		return nil, err
 	}

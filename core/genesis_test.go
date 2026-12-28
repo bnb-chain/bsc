@@ -27,6 +27,7 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/consensus/ethash"
 	"github.com/ethereum/go-ethereum/core/rawdb"
+	"github.com/ethereum/go-ethereum/core/systemcontracts"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/ethdb"
 	"github.com/ethereum/go-ethereum/params"
@@ -361,5 +362,81 @@ func TestChainOverridesHooke(t *testing.T) {
 	}
 	if err := (&ChainOverrides{OverrideHooke: config.JennerTime}).apply(config); err == nil {
 		t.Fatal("apply must reject a Hooke override at Jenner")
+	}
+}
+
+func TestQuietModeGenesisAllocation(t *testing.T) {
+	cfg := *jennerTestChainConfig(0)
+	timestamp := uint64(100)
+	cfg.PtolemyTime = &timestamp
+	account := systemcontracts.QuietModeControllerAddr
+	genesis := Genesis{Config: &cfg, Timestamp: timestamp, Alloc: types.GenesisAlloc{account: {Balance: big.NewInt(1)}}}
+	if err := genesis.checkQuietModeAllocation(&cfg); err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range []types.Account{
+		{Code: []byte{0x01}},
+		{Storage: map[common.Hash]common.Hash{{1}: {2}}},
+	} {
+		genesis.Alloc[account] = entry
+		if genesis.checkQuietModeAllocation(&cfg) == nil {
+			t.Error("conflicting controller allocation accepted")
+		}
+	}
+	genesis.Alloc[account] = types.Account{Code: systemcontracts.QuietModeControllerCode(), Storage: map[common.Hash]common.Hash{{1}: {2}}}
+	if err := genesis.checkQuietModeAllocation(&cfg); err != nil {
+		t.Fatal(err)
+	}
+	cfg.LondonBlock = big.NewInt(1)
+	if genesis.checkQuietModeAllocation(&cfg) == nil {
+		t.Fatal("controller installed before London")
+	}
+	cfg.LondonBlock = common.Big0
+	genesis.Timestamp--
+	if genesis.checkQuietModeAllocation(&cfg) == nil {
+		t.Fatal("controller installed before Ptolemy")
+	}
+}
+
+func TestQuietModePtolemyAtBlockOne(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		activation uint64
+		rewind     uint64
+	}{
+		{"zero", 0, 0},
+		{"before genesis", 99, 0},
+		{"at genesis", 100, 0},
+		{"after genesis", 101, 100},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := jennerTestChainConfig(0)
+			genesis := Genesis{Config: cfg, Timestamp: 100, Difficulty: big.NewInt(1), Alloc: make(types.GenesisAlloc)}
+			db := rawdb.NewMemoryDatabase()
+			defer db.Close()
+			tdb := triedb.NewDatabase(db, nil)
+			defer tdb.Close()
+			block := genesis.MustCommit(db, tdb)
+
+			// Scheduling the installation at block one is compatible while the head is genesis.
+			cfg.PtolemyTime = &tc.activation
+			if _, _, compat, err := SetupGenesisBlock(db, tdb, &genesis); err != nil || compat != nil {
+				t.Fatalf("update at genesis: %v %v", compat, err)
+			}
+			header := block.Header()
+			header.Number = big.NewInt(1)
+			header.Time++
+			header.ParentHash = block.Hash()
+			rawdb.WriteHeader(db, header)
+			rawdb.WriteHeadHeaderHash(db, header.Hash())
+			cfg.PtolemyTime = nil
+			_, _, compat, err := SetupGenesisBlock(db, tdb, &genesis)
+			if err != nil || compat == nil || compat.RewindToTime != tc.rewind || compat.RewindToBlock != 0 {
+				t.Fatalf("expected a rewind to genesis: %v %v", compat, err)
+			}
+			if rawdb.ReadChainConfig(db, block.Hash()).PtolemyTime == nil {
+				t.Fatal("updated incompatible schedule before rewind")
+			}
+		})
 	}
 }

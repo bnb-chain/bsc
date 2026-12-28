@@ -107,6 +107,9 @@ func (s *StateDB) applyBlockAccessList(list bal.BlockAccessList, threads int) er
 	if err := parallelBALApply(len(accounts), threads, func(i int) error {
 		return s.prepareBALAccount(accounts[i], &ba)
 	}); err != nil {
+		// Only account and storage reads can fail in this phase. Record the
+		// database error here, after the concurrent readers have stopped.
+		s.setError(err)
 		return err
 	}
 	var storageLoaded int

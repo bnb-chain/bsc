@@ -15,9 +15,11 @@ import (
 	"github.com/holiman/uint256"
 
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/consensus"
 	"github.com/ethereum/go-ethereum/consensus/parlia"
 	"github.com/ethereum/go-ethereum/core"
 	"github.com/ethereum/go-ethereum/core/paymentlane"
+	"github.com/ethereum/go-ethereum/core/systemcontracts"
 	"github.com/ethereum/go-ethereum/core/txpool"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/core/types/bal"
@@ -152,6 +154,34 @@ func (w *worker) prepareBidBlockTask(
 	}
 
 	p := w.engine.(*parlia.Parlia)
+
+	// Check the cached bid's own timestamp before signing it. It may differ
+	// from the local candidate near session expiry or a fork boundary.
+	if w.chainConfig.IsPtolemy(decoded.Header.Number, decoded.Header.Time) {
+		parent := w.chain.GetHeaderByHash(decoded.Header.ParentHash)
+		if parent == nil {
+			return nil, consensus.ErrUnknownAncestor
+		}
+		if systemcontracts.IsQuietModeInstallation(w.chainConfig, decoded.Header.Number, parent.Time, decoded.Header.Time) {
+			return nil, errQuietModeUpgrade
+		}
+		parentState, err := w.chain.StateWithCacheAt(parent.Root)
+		if err != nil {
+			return nil, err
+		}
+		quiet := systemcontracts.InQuietSession(parentState, decoded.Header.Time)
+		if err := core.QuietModeStateError(parentState); err != nil {
+			return nil, err
+		}
+		if quiet {
+			return nil, errQuietModeOrdinaryTx
+		}
+		for _, tx := range decoded.Txs {
+			if systemcontracts.IsQuietModeRequestTx(tx) {
+				return nil, errQuietModeSystemTx
+			}
+		}
+	}
 
 	// Copy the tx slice so bind-signing does not mutate the cached BidBlock.
 	allTxs := make([]*types.Transaction, len(decoded.Txs))

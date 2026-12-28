@@ -40,8 +40,6 @@ import (
 	"github.com/ethereum/go-ethereum/core/forkid"
 	"github.com/ethereum/go-ethereum/core/rawdb"
 	"github.com/ethereum/go-ethereum/core/state"
-	"github.com/ethereum/go-ethereum/core/systemcontracts"
-	"github.com/ethereum/go-ethereum/core/tracing"
 	"github.com/ethereum/go-ethereum/core/types"
 	buildertypes "github.com/ethereum/go-ethereum/core/types/builder"
 	"github.com/ethereum/go-ethereum/core/vm"
@@ -54,7 +52,6 @@ import (
 	"github.com/ethereum/go-ethereum/params"
 	"github.com/ethereum/go-ethereum/rlp"
 	"github.com/ethereum/go-ethereum/rpc"
-	"github.com/holiman/uint256"
 )
 
 const UnHealthyTimeout = 5 * time.Second
@@ -1406,15 +1403,17 @@ func (api *BlockChainAPI) replay(ctx context.Context, block *types.Block, accoun
 
 	// Recompute transactions.
 	signer := types.MakeSigner(config, block.Number(), block.Time())
-	beforeSystemTx := true
+	engine, header := api.b.Engine(), block.Header()
+	replay := core.NewParliaReplay(engine, config, header, parent.Time())
 	for _, tx := range block.Transactions() {
-		// Skip data empty tx and to is one of the interested accounts tx.
+		// A quiet activation transfers funds out of its target contract, so
+		// include the internal burn even when the controller is in scope.
 		skip := false
 		if len(tx.Data()) == 0 {
 			skip = true
 		} else if to := tx.To(); to != nil {
 			if _, exists := accountSet[*to]; exists {
-				skip = true
+				skip = !core.IsQuietModeSystemTransaction(engine, header, tx)
 			}
 		}
 
@@ -1430,26 +1429,13 @@ func (api *BlockChainAPI) replay(ctx context.Context, block *types.Block, accoun
 			}
 		}
 
-		// Apply transaction
+		// Take the balance snapshot before distributing system fees.
 		msg, _ := core.TransactionToMessage(tx, signer, block.BaseFee())
-
-		if posa, ok := api.b.Engine().(consensus.PoSA); ok {
-			if isSystem, _ := posa.IsSystemTransaction(tx, block.Header()); isSystem {
-				msg.SkipNonceCheck().SkipEOACheck().SkipGasLimitCapCheck().SkipExecutionGasCapCheck()
-				balance := statedb.GetBalance(consensus.SystemAddress)
-				if balance.Cmp(common.U2560) > 0 {
-					statedb.SetBalance(consensus.SystemAddress, uint256.NewInt(0), tracing.BalanceChangeUnspecified)
-					statedb.AddBalance(block.Header().Coinbase, balance, tracing.BalanceChangeUnspecified)
-				}
-				// upgrade built-in system contract before system txs if Feynman is enabled
-				if beforeSystemTx {
-					systemcontracts.TryUpdateBuildInSystemContract(config, block.Number(), parent.Time(), block.Time(), statedb, false)
-					beforeSystemTx = false
-				}
-			}
+		system, quiet := replay.PrepareWithFeeCheck(statedb, tx)
+		if system {
+			msg.SkipNonceCheck().SkipEOACheck().SkipGasLimitCapCheck().SkipExecutionGasCapCheck()
 		}
-
-		if _, err := core.ApplyMessage(evm, msg, core.NewGasPool(tx.Gas())); err != nil {
+		if _, err := core.ReplayParliaMessage(evm, msg, quiet); err != nil {
 			return nil, nil, fmt.Errorf("transaction %#x failed: %v", tx.Hash(), err)
 		}
 		statedb.Finalise(evm.GetRules())

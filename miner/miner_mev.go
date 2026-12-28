@@ -9,6 +9,7 @@ import (
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/consensus/parlia"
+	"github.com/ethereum/go-ethereum/core/systemcontracts"
 	"github.com/ethereum/go-ethereum/core/txpool"
 	"github.com/ethereum/go-ethereum/core/types"
 	buildertypes "github.com/ethereum/go-ethereum/core/types/builder"
@@ -129,6 +130,9 @@ func (miner *Miner) SendBidBlock(ctx context.Context, args *buildertypes.BidBloc
 
 	if miner.worker.chainConfig.IsOnAmsterdam(bb.Header.Number, parent.Time, bb.Header.Time) {
 		return common.Hash{}, buildertypes.NewInvalidBidError("builder bids disabled on Amsterdam activation block")
+	}
+	if systemcontracts.IsQuietModeInstallation(miner.worker.chainConfig, bb.Header.Number, parent.Time, bb.Header.Time) {
+		return common.Hash{}, buildertypes.NewInvalidBidError(errQuietModeUpgrade.Error())
 	}
 	// Security: validators must self-produce hard-fork activation blocks.
 	if miner.worker.chainConfig.IsOnPasteur(bb.Header.Number, parent.Time, bb.Header.Time) ||

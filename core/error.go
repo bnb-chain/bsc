@@ -19,6 +19,7 @@ package core
 import (
 	"errors"
 
+	"github.com/ethereum/go-ethereum/core/paymentlane"
 	"github.com/ethereum/go-ethereum/core/types"
 )
 
@@ -39,6 +40,12 @@ var (
 	// exceeds the cap established by EIP 7934
 	ErrBlockOversized = errors.New("block RLP-encoded size exceeds maximum")
 )
+
+// IsStateUnavailable reports a local read failure that prevents judging a
+// block. Callers must not attribute it to the block, its builder or its peer.
+func IsStateUnavailable(err error) bool {
+	return errors.Is(err, ErrQuietModeStateUnavailable) || errors.Is(err, paymentlane.ErrStateUnavailable)
+}
 
 // List of evm-call-message pre-checking errors. All state transition messages will
 // be pre-checked before execution. If any invalidation detected, the corresponding

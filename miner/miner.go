@@ -18,6 +18,7 @@
 package miner
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"math/big"
@@ -26,6 +27,7 @@ import (
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/consensus"
+	"github.com/ethereum/go-ethereum/consensus/parlia"
 	"github.com/ethereum/go-ethereum/core"
 	"github.com/ethereum/go-ethereum/core/state"
 	"github.com/ethereum/go-ethereum/core/txpool"
@@ -201,6 +203,81 @@ func (miner *Miner) SetExtra(extra []byte) error {
 func (miner *Miner) SetGasTip(tip *big.Int) error {
 	miner.worker.setGasTip(tip)
 	return nil
+}
+
+// SubmitQuietModeRequest queues a request without silently replacing live work.
+// An explicit empty request clears the slot. A consumed or expired request is
+// retained for reorgs until it is replaced, with no further EVM work.
+func (miner *Miner) SubmitQuietModeRequest(data []byte) error {
+	if _, ok := miner.engine.(*parlia.Parlia); !ok {
+		return fmt.Errorf("quiet mode requires Parlia")
+	}
+	if len(data) == 0 {
+		miner.worker.quietModeRequest.Store(nil)
+		return nil
+	}
+	if err := parlia.ValidateQuietModeRequest(data); err != nil {
+		return err
+	}
+	old := miner.worker.quietModeRequest.Load()
+	if old != nil && !bytes.Equal(*old, data) {
+		status, err := miner.quietModeStatus(*old)
+		if err != nil {
+			return err
+		}
+		if liveQuietModeRequest(status) {
+			return fmt.Errorf("quiet mode request already queued (%s), clear it before replacing", status)
+		}
+	}
+	status, err := miner.quietModeStatus(data)
+	if err != nil {
+		return err
+	}
+	if !liveQuietModeRequest(status) {
+		return fmt.Errorf("quiet mode request rejected: %s", status)
+	}
+	request := common.CopyBytes(data)
+	if !miner.worker.quietModeRequest.CompareAndSwap(old, &request) {
+		return fmt.Errorf("quiet mode request changed during submission")
+	}
+	return nil
+}
+
+func liveQuietModeRequest(status parlia.QuietModeStatus) bool {
+	switch status {
+	case parlia.QuietPending, parlia.QuietNotYetValid, parlia.QuietInsufficientAuthorization, parlia.QuietInsufficientReserve, parlia.QuietWaitingForRenewal:
+		return true
+	default:
+		return false
+	}
+}
+
+// QuietModeRequestStatus evaluates the queued request at the canonical head.
+func (miner *Miner) QuietModeRequestStatus() (parlia.QuietModeStatus, error) {
+	queued := miner.worker.quietModeRequest.Load()
+	if queued == nil {
+		return parlia.QuietEmpty, nil
+	}
+	return miner.quietModeStatus(*queued)
+}
+
+func (miner *Miner) quietModeStatus(data []byte) (parlia.QuietModeStatus, error) {
+	p, ok := miner.engine.(*parlia.Parlia)
+	if !ok {
+		return "", fmt.Errorf("quiet mode requires Parlia")
+	}
+	chain := miner.worker.chain
+	parent := chain.CurrentBlock()
+	s, err := chain.StateAt(parent.Root, parent.Number, parent.Time)
+	if err != nil {
+		return "", err
+	}
+	// Use the head timestamp as a lower bound. The worker always rechecks
+	// against the exact timestamp and parent of the proposed block.
+	candidate := types.CopyHeader(parent)
+	candidate.ParentHash = parent.Hash()
+	candidate.Number.Add(parent.Number, common.Big1)
+	return p.QuietModeRequestStatus(chain, candidate, s, data)
 }
 
 // SetRecommitInterval sets the interval for sealing work resubmitting.

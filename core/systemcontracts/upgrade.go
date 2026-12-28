@@ -28,6 +28,7 @@ import (
 	"github.com/ethereum/go-ethereum/core/systemcontracts/pasteur"
 	"github.com/ethereum/go-ethereum/core/systemcontracts/planck"
 	"github.com/ethereum/go-ethereum/core/systemcontracts/plato"
+	"github.com/ethereum/go-ethereum/core/systemcontracts/quietmode"
 	"github.com/ethereum/go-ethereum/core/systemcontracts/ramanujan"
 	"github.com/ethereum/go-ethereum/core/tracing"
 	"github.com/ethereum/go-ethereum/core/vm"
@@ -1144,8 +1145,23 @@ func init() {
 	}
 }
 
+// QuietModeControllerCode returns the BEP-745 runtime installed at Ptolemy.
+func QuietModeControllerCode() []byte {
+	code, err := hex.DecodeString(strings.TrimSpace(quietmode.ControllerCode))
+	if err != nil || len(code) == 0 {
+		panic("invalid embedded QuietModeController bytecode")
+	}
+	return code
+}
+
 func TryUpdateBuildInSystemContract(config *params.ChainConfig, blockNumber *big.Int, lastBlockTime uint64, blockTime uint64, statedb vm.StateDB, atBlockBegin bool) {
 	if atBlockBegin {
+		if IsQuietModeInstallation(config, blockNumber, lastBlockTime, blockTime) {
+			statedb.SetCode(QuietModeControllerAddr, QuietModeControllerCode(), tracing.CodeChangeSystemContractUpgrade)
+			if statedb.GetNonce(QuietModeControllerAddr) == 0 {
+				statedb.SetNonce(QuietModeControllerAddr, 1, tracing.NonceChangeNewContract)
+			}
+		}
 		if !config.IsFeynman(blockNumber, lastBlockTime) {
 			upgradeBuildInSystemContract(config, blockNumber, lastBlockTime, blockTime, statedb)
 		}
