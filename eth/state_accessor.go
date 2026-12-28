@@ -296,7 +296,13 @@ func (eth *Ethereum) stateAtTransaction(ctx context.Context, block *types.Block,
 
 		// Not yet the searched for transaction, execute on top of the current state
 		statedb.SetTxContext(tx.Hash(), idx, uint32(idx+1))
-		if _, err := core.ApplyMessage(evm, msg, nil); err != nil {
+		_, err := core.ApplyMessage(evm, msg, nil)
+		// If an internal state error occurred, let that have precedence. Otherwise
+		// it masquerades as e.g. "nonce too high"
+		if dbErr := statedb.Error(); dbErr != nil {
+			return nil, vm.BlockContext{}, nil, nil, fmt.Errorf("transaction %#x failed: %w", tx.Hash(), dbErr)
+		}
+		if err != nil {
 			return nil, vm.BlockContext{}, nil, nil, fmt.Errorf("transaction %#x failed: %v", tx.Hash(), err)
 		}
 		// Ensure any modifications are committed to the state
