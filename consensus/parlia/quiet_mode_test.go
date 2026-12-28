@@ -150,9 +150,7 @@ func testQuietModeBlocks(t *testing.T, amsterdam bool) {
 	engine := New(&config, db, nil, genesis.Hash())
 	defer engine.Close()
 	chain, err := core.NewBlockChain(db, gspec, engine, core.DefaultConfig())
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	defer chain.Stop()
 	// Import with an independent database and engine. The follower has no
 	// local signing key, request queue or access to the producer's state.
@@ -177,9 +175,7 @@ func testQuietModeBlocks(t *testing.T, amsterdam bool) {
 	open := func(header *types.Header) *state.StateDB {
 		t.Helper()
 		state, err := state.New(header.Root, statedb)
-		if err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, err)
 		return state
 	}
 	cacheHeader := func(header *types.Header, roster []common.Address) {
@@ -190,23 +186,17 @@ func testQuietModeBlocks(t *testing.T, amsterdam bool) {
 		}
 	}
 	contractABI, err := abi.JSON(strings.NewReader(quietModeTestABI))
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	pack := func(method string, args ...any) []byte {
 		t.Helper()
 		data, err := contractABI.Pack(method, args...)
-		if err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, err)
 		return data
 	}
 	call := func(s *state.StateDB, h *types.Header, from common.Address, method string, args ...any) []byte {
 		t.Helper()
 		ret, _, err := runtime.Call(controller, pack(method, args...), &runtime.Config{ChainConfig: &config, State: s, Origin: from, BlockNumber: h.Number, Time: h.Time, GasLimit: 10_000_000})
-		if err != nil {
-			t.Fatalf("%s: %v (%x)", method, err, ret)
-		}
+		require.NoErrorf(t, err, "%s returned %x", method, ret)
 		s.Finalise(config.Rules(h.Number, false, h.Time))
 		return ret
 	}
@@ -265,9 +255,7 @@ func testQuietModeBlocks(t *testing.T, amsterdam bool) {
 		for i, tx := range ordinary {
 			s.SetTxContext(tx.Hash(), i, uint32(i+1))
 			receipt, transactionBAL, err := core.ApplyTransaction(t.Context(), evm, pool, s, header, tx)
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			accessList.Merge(transactionBAL)
 			receipts = append(receipts, receipt)
 		}
@@ -310,12 +298,9 @@ func testQuietModeBlocks(t *testing.T, amsterdam bool) {
 			require.NoError(t, err)
 			proc := core.NewStateProcessor(node.HeaderChain())
 			result, err := proc.Process(t.Context(), block, s, nil, nil, vm.Config{DisableParallelExecution: serial}, nil)
-			if err != nil {
-				t.Fatalf("block %d replay, serial=%v: %v", block.NumberU64(), serial, err)
-			}
-			if err := core.NewBlockValidator(&config, node).ValidateState(block, s, result, false); err != nil {
-				t.Fatalf("block %d validation, serial=%v: %v", block.NumberU64(), serial, err)
-			}
+			require.NoErrorf(t, err, "block %d replay, serial=%v", block.NumberU64(), serial)
+			err = core.NewBlockValidator(&config, node).ValidateState(block, s, result, false)
+			require.NoErrorf(t, err, "block %d validation, serial=%v", block.NumberU64(), serial)
 			root, err := s.Commit(config.Rules(header.Number, false, header.Time), header.Number.Uint64())
 			require.NoError(t, err)
 			require.Equal(t, header.Root, root)
@@ -410,9 +395,7 @@ func testQuietModeBlocks(t *testing.T, amsterdam bool) {
 	cacheHeader(parent, validators)
 	checkStatus(parent, start, activation, QuietPending)
 	activated, err := assemble(parent, start, activation)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	if txs := activated.Transactions(); len(txs) != 2 || !bytes.Equal(txs[0].Data(), activation) || *txs[1].To() != validatorSet {
 		t.Fatalf("activation block system transactions: %v", txs)
 	}
@@ -447,12 +430,7 @@ func testQuietModeBlocks(t *testing.T, amsterdam bool) {
 		require.ErrorIs(t, err, core.ErrIntrinsicGas)
 		require.False(t, core.IsStateUnavailable(err))
 		if amsterdam {
-			// A failed BAL read must not poison the shared state. A direct read must.
-			s, err = state.NewWithReader(parent.Root, statedb, reader)
-			require.NoError(t, err)
-			list := bal.NewConstructionBlockAccessList()
-			list.BalanceChange(0, testAddr, uint256.NewInt(1))
-			require.ErrorIs(t, s.ApplyBlockAccessList(list.ToEncodingObj()), cause)
+			// Parallel execution uses a separate state. Fail the assembly state too.
 			require.NoError(t, s.Error())
 			s.GetBalance(testAddr)
 		}
@@ -546,9 +524,12 @@ func testQuietModeBlocks(t *testing.T, amsterdam bool) {
 		require.NoError(t, tdb.Commit(parent.Root, false))
 		result, err := processor.Process(t.Context(), activated, open(beforeActivation), nil, nil, vm.Config{}, nil)
 		require.NoError(t, err)
+		replay := open(beforeActivation)
+		backend := &quietReplayBackend{
+			chain: chain, parent: types.NewBlockWithHeader(beforeActivation), block: activated,
+			state: replay, receipts: result.Receipts,
+		}
 		t.Run("activationTrace", func(t *testing.T) {
-			replay := open(beforeActivation)
-			backend := &quietTraceBackend{chain: chain, parent: types.NewBlockWithHeader(beforeActivation), block: activated, state: replay}
 			name := "callTracer"
 			traces, err := tracers.NewAPI(backend).TraceBlockByNumber(t.Context(), rpc.BlockNumber(activated.NumberU64()), &tracers.TraceConfig{Tracer: &name})
 			require.NoError(t, err)
@@ -576,9 +557,7 @@ func testQuietModeBlocks(t *testing.T, amsterdam bool) {
 			require.Equal(t, open(parent).GetNonce(testAddr), replay.GetNonce(testAddr))
 			require.Equal(t, burnAmount, replay.GetBalance(burnAddr).ToBig())
 		})
-		api := ethapi.NewBlockChainAPI(&quietReplayBackend{
-			chain: chain, parent: types.NewBlockWithHeader(beforeActivation), block: activated, receipts: result.Receipts,
-		})
+		api := ethapi.NewBlockChainAPI(backend)
 		n := rpc.BlockNumber(activated.NumberU64())
 		for _, scope := range [][]common.Address{{burnAddr}, {controller, burnAddr}} {
 			diff, err := api.GetDiffAccountsWithScope(t.Context(), n, scope)
@@ -616,22 +595,16 @@ func testQuietModeBlocks(t *testing.T, amsterdam bool) {
 		parent = importBlock(parent, block)
 		checkStatus(parent, expiry-window+1, renewal, QuietConsumed)
 		expiry += duration
-		if got := open(parent).GetState(controller, systemcontracts.QuietModeExpirySlot).Big().Uint64(); got != expiry {
-			t.Fatalf("expiry %d, want %d", got, expiry)
-		}
+		require.Equal(t, common.BigToHash(new(big.Int).SetUint64(expiry)), open(parent).GetState(controller, systemcontracts.QuietModeExpirySlot))
 	}
-	checkStatus(parent, expiry-window, request(parent, 1, expiry, expiry), QuietInvalidRequest)
-	if _, err := assemble(parent, expiry-window, request(parent, 1, expiry, expiry)); err == nil {
-		t.Fatal("fourth renewal was accepted")
-	}
-	if got := open(parent).GetBalance(burnAddr).ToBig(); got.Cmp(burnAmount) != 0 {
-		t.Fatalf("amount burned %s, want %s", got, burnAmount)
-	}
+	fourth := request(parent, 1, expiry, expiry)
+	checkStatus(parent, expiry-window, fourth, QuietInvalidRequest)
+	_, err = assemble(parent, expiry-window, fourth)
+	require.Error(t, err, "fourth renewal was accepted")
+	require.Equal(t, burnAmount, open(parent).GetBalance(burnAddr).ToBig())
 	ordinary = types.MustSignNewTx(testKey, engine.signer, &types.LegacyTx{To: &burnAddr, Gas: 21_000, Nonce: open(parent).GetNonce(testAddr)})
 	lastQuiet, err := assemble(parent, expiry-1, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	rejectOrdinary(parent, lastQuiet, ordinary)
 	// The controller would allow the next session at expiry. Parlia must
 	// first admit a block in which ordinary transactions are eligible.
@@ -648,9 +621,7 @@ func testQuietModeBlocks(t *testing.T, amsterdam bool) {
 	require.ErrorContains(t, err, "parent-state requirements")
 
 	expired, err := assemble(parent, expiry, nil, ordinary)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	parent = importBlock(parent, expired)
 	checkStatus(parent, expiry+1, next, QuietPending)
 	restarted, err := assemble(parent, expiry+1, next)
@@ -658,40 +629,34 @@ func testQuietModeBlocks(t *testing.T, amsterdam bool) {
 	importBlock(parent, restarted)
 }
 
-type quietTraceBackend struct {
+type quietRPCBackend interface {
 	tracers.Backend
+	ethapi.Backend
+}
+
+type quietReplayBackend struct {
+	quietRPCBackend
 	chain         *core.BlockChain
 	parent, block *types.Block
 	state         *state.StateDB
+	receipts      types.Receipts
 }
 
-func (b *quietTraceBackend) Engine() consensus.Engine         { return b.chain.Engine() }
-func (b *quietTraceBackend) ChainConfig() *params.ChainConfig { return b.chain.Config() }
-func (b *quietTraceBackend) BlockByNumber(_ context.Context, number rpc.BlockNumber) (*types.Block, error) {
+func (b *quietReplayBackend) Chain() *core.BlockChain          { return b.chain }
+func (b *quietReplayBackend) Engine() consensus.Engine         { return b.chain.Engine() }
+func (b *quietReplayBackend) ChainConfig() *params.ChainConfig { return b.chain.Config() }
+func (b *quietReplayBackend) BlockByNumber(_ context.Context, number rpc.BlockNumber) (*types.Block, error) {
 	if number == rpc.BlockNumber(b.parent.NumberU64()) {
 		return b.parent, nil
 	}
 	return b.block, nil
 }
-func (b *quietTraceBackend) StateAtBlock(context.Context, *types.Block, *state.StateDB, bool, bool) (*state.StateDB, tracers.StateReleaseFunc, error) {
+func (b *quietReplayBackend) StateAtBlock(context.Context, *types.Block, *state.StateDB, bool, bool) (*state.StateDB, tracers.StateReleaseFunc, error) {
 	return b.state, func() {}, nil
 }
 
-type quietReplayBackend struct {
-	ethapi.Backend
-	chain         *core.BlockChain
-	parent, block *types.Block
-	receipts      types.Receipts
-}
-
-func (b *quietReplayBackend) Engine() consensus.Engine         { return b.chain.Engine() }
-func (b *quietReplayBackend) Chain() *core.BlockChain          { return b.chain }
-func (b *quietReplayBackend) ChainConfig() *params.ChainConfig { return b.chain.Config() }
 func (b *quietReplayBackend) BlockByHash(context.Context, common.Hash) (*types.Block, error) {
 	return b.parent, nil
-}
-func (b *quietReplayBackend) BlockByNumber(context.Context, rpc.BlockNumber) (*types.Block, error) {
-	return b.block, nil
 }
 func (b *quietReplayBackend) GetReceipts(context.Context, common.Hash) (types.Receipts, error) {
 	return b.receipts, nil

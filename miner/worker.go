@@ -119,7 +119,6 @@ var (
 	errBlockInterruptedByOutOfGas  = errors.New("out of gas while building block")
 	errBlockInterruptedByBetterBid = errors.New("better bid arrived while building block")
 	errStateReadFailure            = errors.New("state read failed while building block")
-	errQuietModeOrdinaryTx         = errors.New("ordinary transactions are disabled in quiet mode")
 	errQuietModeSystemTx           = errors.New("quiet mode requests require local block production")
 	errQuietModeUpgrade            = errors.New("builder bids disabled on quiet mode upgrade block")
 )
@@ -183,7 +182,7 @@ func (env *environment) quietModeBidError() error {
 		return errQuietModeUpgrade
 	}
 	if env.quietMode {
-		return errQuietModeOrdinaryTx
+		return core.ErrQuietModeOrdinaryTx
 	}
 	return nil
 }
@@ -1124,22 +1123,9 @@ type generateParams struct {
 	overrideTxs       []*types.Transaction
 }
 
-// prepareWork constructs the sealing task according to the given parameters,
-// either based on the last chain head or specified parent. In this function
-// the pending transactions are not filled yet, only the empty task returned.
-func (w *worker) prepareWork(genParams *generateParams, witness bool) (*environment, error) {
-	w.confMu.RLock()
-	defer w.confMu.RUnlock()
-
-	// Find the parent block for sealing task
-	parent := w.chain.CurrentBlock()
-	if genParams.parentHash != (common.Hash{}) {
-		block := w.chain.GetBlockByHash(genParams.parentHash)
-		if block == nil {
-			return nil, errors.New("missing parent")
-		}
-		parent = block.Header()
-	}
+// prepareHeader builds the candidate shared by sealing and request simulation.
+// The caller holds confMu and supplies the consensus preparation step.
+func (w *worker) prepareHeader(parent *types.Header, genParams *generateParams, prepare func(consensus.ChainHeaderReader, *types.Header) error) (*types.Header, error) {
 	// Sanity check the timestamp correctness, recap the timestamp
 	// to parent+1 if the mutation is allowed.
 	timestamp := genParams.timestamp
@@ -1157,7 +1143,7 @@ func (w *worker) prepareWork(genParams *generateParams, witness bool) (*environm
 	}
 	header := &types.Header{
 		ParentHash: parent.Hash(),
-		Number:     new(big.Int).Add(parent.Number, common.Big1),
+		Number:     number,
 		GasLimit:   core.CalcGasLimit(parent.GasLimit, gasCeil),
 		Time:       timestamp,
 		Coinbase:   genParams.coinbase,
@@ -1183,8 +1169,7 @@ func (w *worker) prepareWork(genParams *generateParams, witness bool) (*environm
 	}
 	// Run the consensus preparation with the default or customized consensus engine.
 	// Note that the `header.Time` may be changed.
-	if err := w.engine.Prepare(w.chain, header); err != nil {
-		log.Error("Failed to prepare header for sealing", "err", err)
+	if err := prepare(w.chain, header); err != nil {
 		return nil, err
 	}
 	// Apply EIP-4844, EIP-4788.
@@ -1219,6 +1204,35 @@ func (w *worker) prepareWork(genParams *generateParams, witness bool) (*environm
 			}
 			header.SlotNumber = genParams.slotNum
 		}
+	}
+	return header, nil
+}
+
+// prepareWork constructs the sealing task according to the given parameters,
+// either based on the last chain head or specified parent. In this function
+// the pending transactions are not filled yet, only the empty task returned.
+func (w *worker) prepareWork(genParams *generateParams, witness bool) (*environment, error) {
+	w.confMu.RLock()
+	defer w.confMu.RUnlock()
+
+	// Find the parent block for sealing task
+	parent := w.chain.CurrentBlock()
+	if genParams.parentHash != (common.Hash{}) {
+		block := w.chain.GetBlockByHash(genParams.parentHash)
+		if block == nil {
+			return nil, errors.New("missing parent")
+		}
+		parent = block.Header()
+	}
+	header, err := w.prepareHeader(parent, genParams, func(chain consensus.ChainHeaderReader, header *types.Header) error {
+		err := w.engine.Prepare(chain, header)
+		if err != nil {
+			log.Error("Failed to prepare header for sealing", "err", err)
+		}
+		return err
+	})
+	if err != nil {
+		return nil, err
 	}
 	// Could potentially happen if starting to mine in an odd state.
 	// Note genParams.coinbase can be different with header.Coinbase
@@ -1372,7 +1386,7 @@ func (w *worker) generateWork(genParam *generateParams, witness bool) *newPayloa
 	if !genParam.noTxs {
 		if genParam.forceOverrides && len(genParam.overrideTxs) > 0 {
 			if work.quietMode {
-				return &newPayloadResult{err: errQuietModeOrdinaryTx}
+				return &newPayloadResult{err: core.ErrQuietModeOrdinaryTx}
 			}
 			for _, tx := range genParam.overrideTxs {
 				work.state.SetTxContext(tx.Hash(), work.tcount, uint32(work.tcount+1))
@@ -1808,7 +1822,7 @@ func (w *worker) assembleWithFallback(env *environment, header *types.Header, bo
 	if len(env.quietModeRequest) > 0 {
 		p := w.engine.(*parlia.Parlia)
 		if len(body.Transactions) != 0 {
-			return nil, nil, errQuietModeOrdinaryTx
+			return nil, nil, core.ErrQuietModeOrdinaryTx
 		}
 		attempt := *body
 		block, receipts, err := p.FinalizeAndAssembleQuietMode(w.chain, types.CopyHeader(header), env.state, &attempt, env.receipts, nil, env.quietModeRequest, env.bal)

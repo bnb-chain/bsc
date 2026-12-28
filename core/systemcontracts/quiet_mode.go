@@ -1,7 +1,6 @@
 package systemcontracts
 
 import (
-	"encoding/binary"
 	"math/big"
 
 	"github.com/ethereum/go-ethereum/common"
@@ -9,6 +8,7 @@ import (
 	"github.com/ethereum/go-ethereum/core/vm"
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/params"
+	"github.com/holiman/uint256"
 )
 
 var (
@@ -43,9 +43,8 @@ func QuietModeAuthorizationSlot(validator common.Address) common.Hash {
 
 // InQuietSession checks the exclusive deadline. Callers gate this read on the fork.
 func InQuietSession(state vm.StateDB, timestamp uint64) bool {
-	var now common.Hash
-	binary.BigEndian.PutUint64(now[24:], timestamp)
-	return state.GetState(QuietModeControllerAddr, QuietModeExpirySlot).Cmp(now) > 0
+	expiry := state.GetState(QuietModeControllerAddr, QuietModeExpirySlot)
+	return expiry.Cmp(uint256.NewInt(timestamp).Bytes32()) > 0
 }
 
 // IsQuietModeRequestTx reports whether the transaction calls a controller transition.

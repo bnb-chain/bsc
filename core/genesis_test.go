@@ -21,7 +21,6 @@ import (
 	"encoding/json"
 	"math/big"
 	"reflect"
-	"strings"
 	"testing"
 
 	"github.com/davecgh/go-spew/spew"
@@ -34,6 +33,7 @@ import (
 	"github.com/ethereum/go-ethereum/params"
 	"github.com/ethereum/go-ethereum/triedb"
 	"github.com/ethereum/go-ethereum/triedb/pathdb"
+	"github.com/stretchr/testify/require"
 )
 
 func TestSetupGenesis(t *testing.T) {
@@ -367,36 +367,25 @@ func TestChainOverridesHooke(t *testing.T) {
 }
 
 func TestQuietModeGenesisAllocation(t *testing.T) {
-	cfg := *jennerTestChainConfig(0)
+	cfg := jennerTestChainConfig(0)
 	timestamp := uint64(100)
 	cfg.PtolemyTime = &timestamp
 	account := systemcontracts.QuietModeControllerAddr
-	genesis := Genesis{Config: &cfg, Timestamp: timestamp, Alloc: types.GenesisAlloc{account: {Balance: big.NewInt(1)}}}
-	if err := genesis.checkQuietModeAllocation(&cfg); err != nil {
-		t.Fatal(err)
-	}
-	for _, entry := range []types.Account{
-		{Code: []byte{0x01}},
-		{Storage: map[common.Hash]common.Hash{{1}: {2}}},
-	} {
-		genesis.Alloc[account] = entry
-		if genesis.checkQuietModeAllocation(&cfg) == nil {
-			t.Error("conflicting controller allocation accepted")
-		}
-	}
-	genesis.Alloc[account] = types.Account{Code: systemcontracts.QuietModeControllerCode(), Storage: map[common.Hash]common.Hash{{1}: {2}}}
-	if err := genesis.checkQuietModeAllocation(&cfg); err != nil {
-		t.Fatal(err)
-	}
-	cfg.LondonBlock = big.NewInt(1)
-	if genesis.checkQuietModeAllocation(&cfg) == nil {
-		t.Fatal("controller installed before London")
-	}
+	genesis := Genesis{Config: cfg, Timestamp: timestamp, Alloc: types.GenesisAlloc{account: {Balance: common.Big1}}}
+	require.NoError(t, genesis.checkQuietModeAllocation(cfg))
+
+	storage := map[common.Hash]common.Hash{{1}: {2}}
+	genesis.Alloc[account] = types.Account{Code: []byte{0x01}}
+	require.Error(t, genesis.checkQuietModeAllocation(cfg))
+	genesis.Alloc[account] = types.Account{Storage: storage}
+	require.Error(t, genesis.checkQuietModeAllocation(cfg))
+	genesis.Alloc[account] = types.Account{Code: systemcontracts.QuietModeControllerCode(), Storage: storage}
+	require.NoError(t, genesis.checkQuietModeAllocation(cfg))
+	cfg.LondonBlock = common.Big1
+	require.Error(t, genesis.checkQuietModeAllocation(cfg))
 	cfg.LondonBlock = common.Big0
 	genesis.Timestamp--
-	if genesis.checkQuietModeAllocation(&cfg) == nil {
-		t.Fatal("controller installed before Ptolemy")
-	}
+	require.Error(t, genesis.checkQuietModeAllocation(cfg))
 }
 
 func TestQuietModePtolemyAtBlockOne(t *testing.T) {
@@ -422,9 +411,9 @@ func TestQuietModePtolemyAtBlockOne(t *testing.T) {
 
 			// Scheduling the installation at block one is compatible while the head is genesis.
 			cfg.PtolemyTime = &tc.activation
-			if _, _, compat, err := SetupGenesisBlock(db, tdb, &genesis); err != nil || compat != nil {
-				t.Fatalf("update at genesis: %v %v", compat, err)
-			}
+			_, _, compat, err := SetupGenesisBlock(db, tdb, &genesis)
+			require.NoError(t, err)
+			require.Nil(t, compat)
 			header := block.Header()
 			header.Number = big.NewInt(1)
 			header.Time++
@@ -432,13 +421,10 @@ func TestQuietModePtolemyAtBlockOne(t *testing.T) {
 			rawdb.WriteHeader(db, header)
 			rawdb.WriteHeadHeaderHash(db, header.Hash())
 			cfg.PtolemyTime = nil
-			_, _, compat, err := SetupGenesisBlock(db, tdb, &genesis)
-			if err == nil || !strings.Contains(err.Error(), "requires replay from genesis") || compat != nil {
-				t.Fatalf("expected a startup error without automatic rewind: %v %v", compat, err)
-			}
-			if rawdb.ReadChainConfig(db, block.Hash()).PtolemyTime == nil {
-				t.Fatal("updated incompatible schedule before rewind")
-			}
+			_, _, compat, err = SetupGenesisBlock(db, tdb, &genesis)
+			require.ErrorContains(t, err, "requires replay from genesis")
+			require.Nil(t, compat)
+			require.Equal(t, &tc.activation, rawdb.ReadChainConfig(db, block.Hash()).PtolemyTime)
 		})
 	}
 }
@@ -479,22 +465,19 @@ func TestQuietModeStoredGenesisOverride(t *testing.T) {
 			override := &ChainOverrides{OverridePtolemy: &tc.activation, OverrideJenner: new(uint64)}
 			_, _, compat, err := SetupGenesisBlockWithOverride(db, tdb, nil, override, nil)
 			saved := rawdb.ReadChainConfig(db, block.Hash()).PtolemyTime
+			require.Nil(t, compat)
 			if tc.activation > header.Time {
-				if err != nil || compat != nil || saved == nil || *saved != tc.activation {
-					t.Fatalf("future schedule was not saved: %v %v %v", saved, compat, err)
-				}
+				require.NoError(t, err)
+				require.Equal(t, &tc.activation, saved)
 				return
 			}
-			want := "requires replay from genesis"
 			if tc.conflict {
-				want = "already has genesis code or storage"
+				require.ErrorContains(t, err, "already has genesis code or storage")
+			} else {
+				require.ErrorContains(t, err, "requires replay from genesis")
 			}
-			if err == nil || !strings.Contains(err.Error(), want) || compat != nil {
-				t.Fatalf("expected %q without automatic rewind, got %v %v", want, compat, err)
-			}
-			if saved != nil || rawdb.ReadHeadHeaderHash(db) != header.Hash() {
-				t.Fatal("rejected Ptolemy override changed the stored configuration or head")
-			}
+			require.Nil(t, saved)
+			require.Equal(t, header.Hash(), rawdb.ReadHeadHeaderHash(db))
 		})
 	}
 }

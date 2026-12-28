@@ -13,6 +13,9 @@ import (
 	"github.com/ethereum/go-ethereum/params"
 )
 
+// ErrQuietModeOrdinaryTx rejects an ordinary transaction during a quiet session.
+var ErrQuietModeOrdinaryTx = errors.New("ordinary transactions are not allowed during quiet mode")
+
 // ErrQuietModeStateUnavailable marks an unreadable controller or approval state.
 var ErrQuietModeStateUnavailable = errors.New("quiet mode state unavailable")
 
@@ -73,7 +76,7 @@ func checkQuietBlock(engine consensus.Engine, block *types.Block, parent *state.
 			return err
 		}
 		if !system {
-			return errors.New("ordinary transactions are not allowed during quiet mode")
+			return ErrQuietModeOrdinaryTx
 		}
 	}
 	return nil

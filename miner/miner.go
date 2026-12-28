@@ -27,8 +27,6 @@ import (
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/consensus"
-	"github.com/ethereum/go-ethereum/consensus/misc/eip1559"
-	"github.com/ethereum/go-ethereum/consensus/misc/eip4844"
 	"github.com/ethereum/go-ethereum/consensus/parlia"
 	"github.com/ethereum/go-ethereum/core"
 	"github.com/ethereum/go-ethereum/core/state"
@@ -268,42 +266,28 @@ func (miner *Miner) quietModeStatus(data []byte) (parlia.QuietModeStatus, error)
 	if !ok {
 		return "", fmt.Errorf("quiet mode requires Parlia")
 	}
-	chain := miner.worker.chain
+	w := miner.worker
+	chain := w.chain
 	parent := chain.CurrentBlock()
-	config := chain.Config()
-	// Like Parlia, require the controller in the parent state. The installation
-	// block itself cannot include an activation or renewal.
-	if !config.IsPtolemy(parent.Number, parent.Time) {
+	// The parent must already use Ptolemy, including for a predeployment at genesis.
+	if !chain.Config().IsPtolemy(parent.Number, parent.Time) {
 		return parlia.QuietDisabled, nil
 	}
 	s, err := chain.StateAt(parent.Root, parent.Number, parent.Time)
 	if err != nil {
 		return "", err
 	}
-	// ERC-1271 can inspect the block context. Use Parlia's proposal clock
-	// including subsecond slots and backoff. The worker rechecks at selection.
-	candidate := &types.Header{
-		ParentHash: parent.Hash(), Number: new(big.Int).Add(parent.Number, common.Big1),
-		Coinbase: p.ConsensusAddress(), Time: parent.Time,
-		GasLimit: core.CalcGasLimit(parent.GasLimit, miner.worker.getGasCeil()),
-		BaseFee:  eip1559.CalcBaseFee(config, parent),
+	// ERC-1271 can inspect the candidate block. Skip epoch extra data,
+	// which is not visible to the EVM and may require validator queries.
+	coinbase := p.ConsensusAddress()
+	w.confMu.RLock()
+	if coinbase == (common.Address{}) {
+		coinbase = w.coinbase
 	}
-	if candidate.Coinbase == (common.Address{}) {
-		candidate.Coinbase = miner.worker.etherbase()
-	}
-	if err := p.PrepareBlockContext(chain, candidate); err != nil {
+	candidate, err := w.prepareHeader(parent, &generateParams{coinbase: coinbase}, p.PrepareBlockContext)
+	w.confMu.RUnlock()
+	if err != nil {
 		return "", err
-	}
-	if config.IsCancun(candidate.Number, candidate.Time) {
-		excess := eip4844.CalcExcessBlobGas(config, parent, candidate.Time)
-		candidate.ExcessBlobGas = &excess
-		if config.IsBohr(candidate.Number, candidate.Time) {
-			candidate.ParentBeaconRoot = new(common.Hash)
-		}
-	}
-	if config.IsAmsterdam(candidate.Number, candidate.Time) {
-		slot := candidate.Number.Uint64()
-		candidate.SlotNumber = &slot
 	}
 	return p.QuietModeRequestStatus(chain, candidate, s, data)
 }

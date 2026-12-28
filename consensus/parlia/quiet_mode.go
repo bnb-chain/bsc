@@ -16,14 +16,13 @@ import (
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/core/vm"
 	"github.com/ethereum/go-ethereum/crypto"
+	"github.com/holiman/uint256"
 )
 
 const quietModeTxGas uint64 = 1_000_000
 
 // ErrQuietModeTransition identifies a local request rejected by the controller at assembly.
 var ErrQuietModeTransition = errors.New("local quiet mode transition rejected")
-
-var errQuietOrdinaryTx = errors.New("ordinary transactions are not allowed during quiet mode")
 
 // ValidateQuietModeRequest checks the canonical ABI encoding of a controller
 // transition. The appointed wallet interprets the opaque ERC-1271 signature.
@@ -57,11 +56,6 @@ func ValidateQuietModeRequest(data []byte) error {
 		return errors.New("noncanonical quiet mode request")
 	}
 	return nil
-}
-
-func timestampWord(timestamp uint64) (timeWord common.Hash) {
-	binary.BigEndian.PutUint64(timeWord[24:], timestamp)
-	return timeWord
 }
 
 // QuietModeBlock selects a local request after the worker has run PreExecution.
@@ -155,7 +149,7 @@ func (p *Parlia) quietModeStatus(chain consensus.ChainHeaderReader, header *type
 	} else if session.Big().Cmp(new(big.Int).Add(current.Big(), common.Big1)) != 0 {
 		return QuietInvalidRequest, core.QuietModeStateError(parentState)
 	}
-	if deadline.Cmp(timestampWord(header.Time)) <= 0 {
+	if deadline.Cmp(uint256.NewInt(header.Time).Bytes32()) <= 0 {
 		return QuietExpired, core.QuietModeStateError(parentState)
 	}
 	if appointment := parentState.GetState(controller, systemcontracts.QuietModeAppointmentSlot); appointment == (common.Hash{}) || appointment != common.Hash(request[4:36]) {
@@ -219,7 +213,7 @@ func (p *Parlia) quietModeRequestEligible(chain consensus.ChainHeaderReader, tim
 	}
 	if [4]byte(request) == systemcontracts.QuietModeRenewID {
 		expiry := state.GetState(systemcontracts.QuietModeControllerAddr, systemcontracts.QuietModeExpirySlot)
-		return expiry == common.Hash(request[68:100]) && expiry.Cmp(timestampWord(timestamp)) > 0, nil
+		return expiry == common.Hash(request[68:100]) && expiry.Cmp(uint256.NewInt(timestamp).Bytes32()) > 0, nil
 	}
 	// A quiet parent cannot be followed immediately by another activation.
 	if systemcontracts.InQuietSession(state, parent.Time) {
@@ -263,7 +257,7 @@ func (p *Parlia) finalizeQuietMode(chain consensus.ChainHeaderReader, header, pa
 		request = (*systemTxs)[0].Data()
 	}
 	if len(*txs) != 0 && (len(request) != 0 || systemcontracts.InQuietSession(state, header.Time)) {
-		return errQuietOrdinaryTx
+		return core.ErrQuietModeOrdinaryTx
 	}
 	if mode != systemTxImporting {
 		for _, tx := range *txs {

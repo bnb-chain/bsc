@@ -218,23 +218,46 @@ func TestQuietModeWorkerTransactions(t *testing.T) {
 	w := newQuietModeWorker(t, false)
 	w.running.Store(true)
 	result := w.generateWork(&generateParams{coinbase: testBankAddress, forceOverrides: true, overrideTxs: pendingTxs}, false)
-	require.ErrorIs(t, result.err, errQuietModeOrdinaryTx)
+	require.ErrorIs(t, result.err, core.ErrQuietModeOrdinaryTx)
 	env, err := w.prepareWork(&generateParams{coinbase: testBankAddress}, false)
 	require.NoError(t, err)
 	defer env.discard()
-	env.quietModeUpgrade = false
-	require.ErrorIs(t, env.quietModeBidError(), errQuietModeOrdinaryTx)
 	bid := &buildertypes.DecodedBidBlock{Header: types.CopyHeader(env.header)}
 	_, err = w.prepareBidBlockTask(bid, time.Now())
 	require.ErrorIs(t, err, errQuietModeUpgrade)
 	simulated, err := w.prepareWork(&generateParams{coinbase: testBankAddress, forBid: true}, false)
 	require.ErrorIs(t, err, errQuietModeUpgrade)
 	require.Nil(t, simulated)
-	tx := types.MustSignNewTx(testBankKey, types.LatestSigner(w.chainConfig), &types.LegacyTx{
+	request := &types.LegacyTx{
 		To: &systemcontracts.QuietModeControllerAddr, Gas: 1_000_000, Data: quietModeRenewal(t, quietModeStart, quietModeExpiry, 1),
-	})
+	}
+	signer := types.LatestSigner(w.chainConfig)
+	tx := types.MustSignNewTx(testBankKey, signer, request)
 	_, err = w.commitTransaction(env, tx)
 	require.ErrorIs(t, err, errQuietModeSystemTx)
 	r := &BidRuntime{env: env}
 	require.ErrorIs(t, r.commitTransaction(w.chain, w.chainConfig, tx, false), errQuietModeSystemTx)
+
+	// Build on the installation block so that only the session gates bids.
+	block, receipts, err := w.assembleBlock(env, env.header, &types.Body{Withdrawals: types.Withdrawals{}})
+	require.NoError(t, err)
+	_, err = w.chain.WriteBlockAndSetHead(block, receipts, nil, env.state, nil)
+	require.NoError(t, err)
+	bid.Header.ParentHash, bid.Header.Number = block.Hash(), big.NewInt(2)
+	bid.Header.Time = quietModeExpiry - 1
+	_, err = w.prepareBidBlockTask(bid, time.Now())
+	require.ErrorIs(t, err, core.ErrQuietModeOrdinaryTx)
+
+	// At expiry only privileged requests and those awaiting a signature are excluded.
+	bid.Header.Time = quietModeExpiry
+	bid.Txs = types.Transactions{types.NewTx(request)}
+	_, err = w.prepareBidBlockTask(bid, time.Now())
+	require.ErrorIs(t, err, errQuietModeSystemTx)
+	bid.Txs[0], bid.SystemTxStart = tx, 1
+	_, err = w.prepareBidBlockTask(bid, time.Now())
+	require.ErrorIs(t, err, errQuietModeSystemTx)
+	request.GasPrice = common.Big1
+	bid.Txs[0] = types.MustSignNewTx(testBankKey, signer, request)
+	_, err = w.prepareBidBlockTask(bid, time.Now())
+	require.NoError(t, err)
 }

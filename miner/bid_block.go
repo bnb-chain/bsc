@@ -174,10 +174,13 @@ func (w *worker) prepareBidBlockTask(
 			return nil, err
 		}
 		if quiet {
-			return nil, errQuietModeOrdinaryTx
+			return nil, core.ErrQuietModeOrdinaryTx
 		}
-		for _, tx := range decoded.Txs {
-			if systemcontracts.IsQuietModeRequestTx(tx) {
+		// Only the system suffix will be signed locally. In the signed
+		// prefix, a matching selector alone does not confer system privileges.
+		for i, tx := range decoded.Txs {
+			if systemcontracts.IsQuietModeRequestTx(tx) &&
+				(i >= decoded.SystemTxStart || core.IsQuietModeSystemTransaction(p, decoded.Header, tx)) {
 				return nil, errQuietModeSystemTx
 			}
 		}

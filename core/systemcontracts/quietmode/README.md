@@ -7,21 +7,20 @@ installation block locally and preserve the controller balance. Verify the
 runtime in that block, or in block 1 if Ptolemy is active at genesis.
 
 On private chains, set the Ptolemy schedule before producing block 1.
-If a later schedule change requires replay from genesis, startup stops and
+If changing only Ptolemy requires replay from genesis, startup stops and
 preserves the existing head. Restore the previous schedule or explicitly
 initialize a separate data directory and replay from genesis. Legacy databases
 without a saved allocation cannot check for a controller address conflict.
 
-The runtime matches the standard `forge build` in `bsc-genesis-contract` using
-Solidity 0.8.17, the default London target, 200 optimizer runs and
-`bytecode_hash = 'none'`. The compiler version remains in the CBOR trailer.
-Compare the bundled source with `contracts/QuietModeController.sol` and the
-runtime with `deployedBytecode.object` in
-`out/QuietModeController.sol/QuietModeController.json` (without the `0x` prefix).
+The [controller source and build settings](https://github.com/bnb-chain/bsc-genesis-contract/tree/e86cd9a4338cacf7027006b6028f3ee1ac1b5fa5)
+live in `bsc-genesis-contract`. To verify the embedded runtime, check out that
+revision in the contracts repository, set `BSC` to the client checkout, and run
 
-Run `node compile.mjs` from this directory to rebuild the embedded runtime or
-`node compile.mjs --check` to verify it. For solc-js, use
-`node compile.mjs --check node /path/to/solc.js`.
+```sh
+forge build contracts/QuietModeController.sol
+jq -r '.deployedBytecode.object | sub("^0x"; "")' out/QuietModeController.sol/QuietModeController.json \
+  | cmp - "$BSC/core/systemcontracts/quietmode/QuietModeController"
+```
 
 ## Appoint and monitor the Safe
 
