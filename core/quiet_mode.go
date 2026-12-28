@@ -26,11 +26,24 @@ func QuietModeStateError(s *state.StateDB) error {
 	return nil
 }
 
+// Only Parlia imports use local state to judge Quiet Mode. ExecuteStateless
+// runs with a beacon engine over an externally supplied witness. A missing
+// node there must remain a witness error, not a local database failure.
+func quietReadError(engine consensus.Engine, s *state.StateDB) error {
+	if _, ok := engine.(consensus.PoSA); !ok {
+		return s.Error()
+	}
+	return QuietModeStateError(s)
+}
+
 // quietBlock uses the parent state and the actual system envelope. A normal
 // call to the controller (including a reverted call) cannot start a pause.
 func quietBlock(engine consensus.Engine, header *types.Header, txs types.Transactions, parent *state.StateDB) (bool, error) {
+	if err := parent.Error(); err != nil {
+		return false, err
+	}
 	quiet := systemcontracts.InQuietSession(parent, header.Time)
-	if err := QuietModeStateError(parent); quiet || err != nil {
+	if err := quietReadError(engine, parent); quiet || err != nil {
 		return quiet, err
 	}
 	for _, tx := range txs {

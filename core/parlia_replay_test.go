@@ -45,14 +45,10 @@ func TestQuietModeReplayOrder(t *testing.T) {
 	ordinary := tx(0)
 	replay := NewParliaReplay(replayTestEngine{ordinary: ordinary}, &cfg, header, header.Time-1)
 
-	system, quiet := replay.Prepare(s, ordinary)
-	require.False(t, system)
-	require.False(t, quiet)
+	require.Equal(t, ParliaReplayTx{}, replay.Prepare(s, ordinary))
 	require.Empty(t, s.GetCode(payment))
 
-	system, quiet = replay.Prepare(s, tx(1))
-	require.True(t, system)
-	require.True(t, quiet)
+	require.Equal(t, ParliaReplayTx{SystemPhase: true, System: true, Quiet: true}, replay.Prepare(s, tx(1)))
 	require.NotEmpty(t, s.GetCode(payment))
 	require.Equal(t, uint64(11), s.GetBalance(consensus.SystemAddress).Uint64())
 	require.True(t, s.GetBalance(header.Coinbase).IsZero())
@@ -61,13 +57,17 @@ func TestQuietModeReplayOrder(t *testing.T) {
 	// reapplying the same upgrade or moving rewards a second time.
 	s.SetCode(payment, []byte{0x01}, tracing.CodeChangeUnspecified)
 	payout := types.NewTransaction(2, common.HexToAddress(systemcontracts.ValidatorContract), big.NewInt(11), 100_000, common.Big0, nil)
-	system, quiet = replay.Prepare(s, payout)
-	require.True(t, system)
-	require.False(t, quiet)
+	require.Equal(t, ParliaReplayTx{SystemPhase: true, System: true}, replay.Prepare(s, payout))
 	require.Equal(t, []byte{0x01}, s.GetCode(payment))
 	require.True(t, s.GetBalance(consensus.SystemAddress).IsZero())
 	require.Equal(t, uint64(11), s.GetBalance(header.Coinbase).Uint64())
 	s.SetBalance(consensus.SystemAddress, uint256.NewInt(5), tracing.BalanceChangeUnspecified)
 	replay.Prepare(s, payout)
 	require.Equal(t, uint64(11), s.GetBalance(header.Coinbase).Uint64())
+
+	// Trace a historical ordering with an ordinary call after a system
+	// transaction. A matching selector alone cannot grant a system caller.
+	require.Equal(t, ParliaReplayTx{SystemPhase: true}, replay.Prepare(s, ordinary))
+	require.Equal(t, ParliaReplayTx{SystemPhase: true}, replay.PrepareWithFeeCheck(s, ordinary))
+	require.Equal(t, uint64(5), s.GetBalance(consensus.SystemAddress).Uint64())
 }

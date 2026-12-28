@@ -18,6 +18,7 @@ import (
 	"github.com/ethereum/go-ethereum/core"
 	"github.com/ethereum/go-ethereum/core/rawdb"
 	"github.com/ethereum/go-ethereum/core/state"
+	"github.com/ethereum/go-ethereum/core/stateless"
 	"github.com/ethereum/go-ethereum/core/systemcontracts"
 	"github.com/ethereum/go-ethereum/core/tracing"
 	"github.com/ethereum/go-ethereum/core/types"
@@ -30,6 +31,7 @@ import (
 	"github.com/ethereum/go-ethereum/internal/ethapi"
 	"github.com/ethereum/go-ethereum/params"
 	"github.com/ethereum/go-ethereum/rpc"
+	"github.com/ethereum/go-ethereum/trie"
 	"github.com/ethereum/go-ethereum/triedb"
 	"github.com/holiman/uint256"
 	"github.com/stretchr/testify/require"
@@ -84,19 +86,20 @@ func TestValidateQuietModeRequest(t *testing.T) {
 
 type quietModeFailingReader struct {
 	state.Reader
-	slot common.Hash
-	err  error
+	account common.Address
+	slot    common.Hash
+	err     error
 }
 
 func (r quietModeFailingReader) Account(addr common.Address) (*types.StateAccount, error) {
-	if addr == systemcontracts.QuietModeControllerAddr && r.slot == (common.Hash{}) {
+	if addr == r.account && r.slot == (common.Hash{}) {
 		return nil, r.err
 	}
 	return r.Reader.Account(addr)
 }
 
 func (r quietModeFailingReader) Storage(addr common.Address, slot common.Hash) (common.Hash, error) {
-	if addr == systemcontracts.QuietModeControllerAddr && slot == r.slot {
+	if addr == r.account && slot == r.slot {
 		return common.Hash{}, r.err
 	}
 	return r.Reader.Storage(addr, slot)
@@ -413,6 +416,62 @@ func testQuietModeBlocks(t *testing.T, amsterdam bool) {
 	if txs := activated.Transactions(); len(txs) != 2 || !bytes.Equal(txs[0].Data(), activation) || *txs[1].To() != validatorSet {
 		t.Fatalf("activation block system transactions: %v", txs)
 	}
+	t.Run("activationAfterPayout", func(t *testing.T) {
+		// Use a valid payout and sign the next nonce so a nonce mismatch
+		// cannot mask acceptance of a misplaced activation.
+		payout, err := assemble(parent, start, nil)
+		require.NoError(t, err)
+		body := payout.Body()
+		require.Len(t, body.Transactions, 1)
+		body.Transactions = append(body.Transactions, types.MustSignNewTx(testKey, engine.signer, &types.LegacyTx{
+			Nonce: body.Transactions[0].Nonce() + 1, To: &controller, Gas: quietModeTxGas, Data: activation,
+		}))
+		invalid := activated.WithBody(*body)
+		for _, serial := range []bool{true, false} {
+			_, err := processor.Process(t.Context(), invalid, open(parent), nil, nil, vm.Config{DisableParallelExecution: serial}, nil)
+			require.ErrorContains(t, err, "length of systemTxs")
+		}
+	})
+	t.Run("unrelatedReadFailure", func(t *testing.T) {
+		// A missing sender account must not mask the intrinsic gas error.
+		cause := errors.New("unavailable sender")
+		reader := quietModeFailingReader{Reader: open(parent).Reader(), account: testAddr, err: cause}
+		s, err := state.NewWithReader(parent.Root, statedb, reader)
+		require.NoError(t, err)
+		tx := types.MustSignNewTx(testKey, engine.signer, &types.LegacyTx{To: &common.Address{}, Gas: 1})
+		block := types.NewBlockWithHeader(candidate(parent, start)).WithBody(types.Body{Transactions: []*types.Transaction{tx}})
+		if amsterdam {
+			block = block.WithAccessList(bal.NewConstructionBlockAccessList().ToEncodingObj())
+		}
+		_, err = processor.Process(t.Context(), block, s, nil, nil, vm.Config{}, nil)
+		require.ErrorIs(t, err, core.ErrIntrinsicGas)
+		require.False(t, core.IsStateUnavailable(err))
+		if amsterdam {
+			// A failed BAL read must not poison the shared state. A direct read must.
+			s, err = state.NewWithReader(parent.Root, statedb, reader)
+			require.NoError(t, err)
+			list := bal.NewConstructionBlockAccessList()
+			list.BalanceChange(0, testAddr, uint256.NewInt(1))
+			require.ErrorIs(t, s.ApplyBlockAccessList(list.ToEncodingObj()), cause)
+			require.NoError(t, s.Error())
+			s.GetBalance(testAddr)
+		}
+		// Assembly must stop on the original error before running the controller.
+		require.ErrorIs(t, s.Error(), cause)
+		_, _, err = engine.FinalizeAndAssemble(chain, candidate(parent, start), s, &types.Body{}, nil, nil, bal.NewConstructionBlockAccessList())
+		require.ErrorIs(t, err, cause)
+		require.NotErrorIs(t, err, core.ErrQuietModeStateUnavailable)
+	})
+	t.Run("incompleteWitness", func(t *testing.T) {
+		// A witness containing just the root is missing the controller proof.
+		require.NoError(t, tdb.Commit(parent.Root, false))
+		witness := &stateless.Witness{Headers: []*types.Header{parent}, State: map[string]struct{}{string(rawdb.ReadLegacyTrieNode(db, parent.Root)): {}}}
+		_, _, err := core.ExecuteStateless(t.Context(), &config, vm.Config{}, activated, witness)
+		var missing *trie.MissingNodeError
+		require.ErrorAs(t, err, &missing)
+		require.NotEqual(t, parent.Root, missing.NodeHash)
+		require.False(t, core.IsStateUnavailable(err))
+	})
 	t.Run("unavailableState", func(t *testing.T) {
 		cause := errors.New("failed controller state read")
 		// With no transactions the first controller read is the installation
@@ -422,7 +481,7 @@ func testQuietModeBlocks(t *testing.T, amsterdam bool) {
 			first = first.WithAccessList(bal.NewConstructionBlockAccessList().ToEncodingObj())
 		}
 		for _, cfg := range []vm.Config{{}, {Tracer: &tracing.Hooks{}}} {
-			reader := quietModeFailingReader{Reader: open(genesis.Header()).Reader(), err: cause}
+			reader := quietModeFailingReader{Reader: open(genesis.Header()).Reader(), account: controller, err: cause}
 			s, err := state.NewWithReader(genesis.Root(), statedb, reader)
 			require.NoError(t, err)
 			_, err = processor.Process(t.Context(), first, s, nil, nil, cfg, nil)
@@ -435,7 +494,7 @@ func testQuietModeBlocks(t *testing.T, amsterdam bool) {
 		ordinary, err := assemble(parent, start, nil, revoke)
 		require.NoError(t, err)
 		for _, slot := range []common.Hash{systemcontracts.QuietModeExpirySlot, systemcontracts.QuietModeAuthorizationSlot(testAddr)} {
-			reader := quietModeFailingReader{open(parent).Reader(), slot, cause}
+			reader := quietModeFailingReader{open(parent).Reader(), controller, slot, cause}
 			faulty := func() *state.StateDB {
 				s, err := state.NewWithReader(parent.Root, statedb, reader)
 				require.NoError(t, err)
@@ -458,7 +517,12 @@ func testQuietModeBlocks(t *testing.T, amsterdam bool) {
 				s := faulty()
 				_, err = processor.Process(t.Context(), ordinary, s, nil, nil, cfg, nil)
 				check(err)
-				require.ErrorIs(t, s.Error(), cause)
+				if amsterdam && cfg.Tracer == nil && slot != systemcontracts.QuietModeExpirySlot {
+					// The parallel transaction reads its own ephemeral state.
+					require.NoError(t, s.Error())
+				} else {
+					require.ErrorIs(t, s.Error(), cause)
+				}
 			}
 		}
 		// A healthy read showing exactly half the grants must still reject

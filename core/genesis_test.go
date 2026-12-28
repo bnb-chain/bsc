@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"math/big"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/davecgh/go-spew/spew"
@@ -401,17 +402,18 @@ func TestQuietModeGenesisAllocation(t *testing.T) {
 func TestQuietModePtolemyAtBlockOne(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
+		genesis    uint64
 		activation uint64
-		rewind     uint64
 	}{
-		{"zero", 0, 0},
-		{"before genesis", 99, 0},
-		{"at genesis", 100, 0},
-		{"after genesis", 101, 100},
+		{"zero", 100, 0},
+		{"before genesis", 100, 99},
+		{"at genesis", 100, 100},
+		{"after genesis", 100, 101},
+		{"first second", 0, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := jennerTestChainConfig(0)
-			genesis := Genesis{Config: cfg, Timestamp: 100, Difficulty: big.NewInt(1), Alloc: make(types.GenesisAlloc)}
+			genesis := Genesis{Config: cfg, Timestamp: tc.genesis, Difficulty: big.NewInt(1), Alloc: make(types.GenesisAlloc)}
 			db := rawdb.NewMemoryDatabase()
 			defer db.Close()
 			tdb := triedb.NewDatabase(db, nil)
@@ -431,11 +433,67 @@ func TestQuietModePtolemyAtBlockOne(t *testing.T) {
 			rawdb.WriteHeadHeaderHash(db, header.Hash())
 			cfg.PtolemyTime = nil
 			_, _, compat, err := SetupGenesisBlock(db, tdb, &genesis)
-			if err != nil || compat == nil || compat.RewindToTime != tc.rewind || compat.RewindToBlock != 0 {
-				t.Fatalf("expected a rewind to genesis: %v %v", compat, err)
+			if err == nil || !strings.Contains(err.Error(), "requires replay from genesis") || compat != nil {
+				t.Fatalf("expected a startup error without automatic rewind: %v %v", compat, err)
 			}
 			if rawdb.ReadChainConfig(db, block.Hash()).PtolemyTime == nil {
 				t.Fatal("updated incompatible schedule before rewind")
+			}
+		})
+	}
+}
+
+func TestQuietModeStoredGenesisOverride(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		activation       uint64
+		conflict, legacy bool
+	}{
+		{name: "retroactive"},
+		{name: "legacy", activation: 1, legacy: true},
+		{name: "address conflict", conflict: true},
+		{name: "future", activation: 105},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			genesis := Genesis{Config: jennerTestChainConfig(0), Timestamp: 100, Difficulty: big.NewInt(1), Alloc: make(types.GenesisAlloc)}
+			if tc.conflict {
+				genesis.Alloc[systemcontracts.QuietModeControllerAddr] = types.Account{Balance: common.Big0, Code: []byte{0x01}}
+			}
+			db := rawdb.NewMemoryDatabase()
+			defer db.Close()
+			tdb := triedb.NewDatabase(db, nil)
+			defer tdb.Close()
+			block := genesis.MustCommit(db, tdb)
+			header := block.Header()
+			for n := int64(1); n <= 4; n++ {
+				header.ParentHash, header.Number, header.Time = header.Hash(), big.NewInt(n), header.Time+1
+				rawdb.WriteHeader(db, header)
+				rawdb.WriteCanonicalHash(db, header.Hash(), uint64(n))
+			}
+			rawdb.WriteHeadHeaderHash(db, header.Hash())
+
+			// Restart with only overrides. Legacy databases lack an allocation.
+			if tc.legacy {
+				rawdb.WriteGenesisStateSpec(db, block.Hash(), nil)
+			}
+			override := &ChainOverrides{OverridePtolemy: &tc.activation, OverrideJenner: new(uint64)}
+			_, _, compat, err := SetupGenesisBlockWithOverride(db, tdb, nil, override, nil)
+			saved := rawdb.ReadChainConfig(db, block.Hash()).PtolemyTime
+			if tc.activation > header.Time {
+				if err != nil || compat != nil || saved == nil || *saved != tc.activation {
+					t.Fatalf("future schedule was not saved: %v %v %v", saved, compat, err)
+				}
+				return
+			}
+			want := "requires replay from genesis"
+			if tc.conflict {
+				want = "already has genesis code or storage"
+			}
+			if err == nil || !strings.Contains(err.Error(), want) || compat != nil {
+				t.Fatalf("expected %q without automatic rewind, got %v %v", want, compat, err)
+			}
+			if saved != nil || rawdb.ReadHeadHeaderHash(db) != header.Hash() {
+				t.Fatal("rejected Ptolemy override changed the stored configuration or head")
 			}
 		})
 	}

@@ -14,8 +14,10 @@ import (
 	"github.com/ethereum/go-ethereum/consensus/parlia"
 	"github.com/ethereum/go-ethereum/core"
 	"github.com/ethereum/go-ethereum/core/rawdb"
+	"github.com/ethereum/go-ethereum/core/state"
 	"github.com/ethereum/go-ethereum/core/systemcontracts"
 	"github.com/ethereum/go-ethereum/core/types"
+	"github.com/ethereum/go-ethereum/core/types/bal"
 	buildertypes "github.com/ethereum/go-ethereum/core/types/builder"
 	"github.com/ethereum/go-ethereum/core/vm"
 	"github.com/ethereum/go-ethereum/core/vm/program"
@@ -38,12 +40,13 @@ func newQuietModeWorker(t *testing.T, amsterdam bool) *worker {
 	if amsterdam {
 		config.AmsterdamTime = new(uint64)
 	}
-	// The ERC-1271 stub approves only after EIP-2935 has stored block zero's
-	// hash. It also requires a leading signature byte of 1 (offset 100).
+	// The ERC-1271 stub checks the local proposer, block zero's EIP-2935
+	// history entry and a leading signature byte of 1 (offset 100).
 	wallet := common.HexToAddress("0x6000")
 	code := program.New().
 		StaticCall(nil, params.HistoryStorageAddress, 0, 32, 0, 32).
 		Push(0).Op(vm.MLOAD, vm.ISZERO, vm.ISZERO, vm.AND).
+		Push(testBankAddress).Op(vm.COINBASE, vm.EQ, vm.AND).
 		Push(100).Op(vm.CALLDATALOAD).Push(0).Op(vm.BYTE, vm.MUL).
 		Push(common.Hash{0x16, 0x26, 0xba, 0x7e}).Op(vm.MUL).
 		Push(0).Op(vm.MSTORE).Return(0, 32).Bytes()
@@ -99,7 +102,6 @@ func TestQuietModeRequestQueue(t *testing.T) {
 	}
 	check(parlia.QuietEmpty)
 	require.Error(t, m.SubmitQuietModeRequest([]byte{1}))
-	require.ErrorContains(t, m.SubmitQuietModeRequest(quietModeRenewal(t, quietModeStart-1, quietModeStart, 1)), "Expired")
 	require.ErrorContains(t, m.SubmitQuietModeRequest(quietModeRenewal(t, quietModeStart, quietModeStart+1801, 1)), "InvalidApproval")
 	require.ErrorContains(t, m.SubmitQuietModeRequest(quietModeRenewal(t, quietModeStart+60, quietModeExpiry, 0)), "InvalidApproval")
 	check(parlia.QuietEmpty)
@@ -119,12 +121,25 @@ func TestQuietModeRequestQueue(t *testing.T) {
 	require.True(t, env.quietMode)
 	require.NoError(t, m.SubmitQuietModeRequest(nil))
 	check(parlia.QuietEmpty)
+	// Valid at the head, but expired at the candidate's actual timestamp.
+	require.Greater(t, env.header.Time, w.chain.CurrentBlock().Time)
+	expiring := quietModeRenewal(t, quietModeStart, int64(env.header.Time), 1)
+	require.ErrorContains(t, m.SubmitQuietModeRequest(expiring), "Expired")
 	// Clearing the queue cannot cancel an already selected request.
 	require.Equal(t, quietModeRenewal(t, quietModeStart, quietModeExpiry, 1), env.quietModeRequest)
 	block, _, err := w.assembleBlock(env, env.header, &types.Body{})
 	require.NoError(t, err)
 	require.True(t, systemcontracts.IsQuietModeRequestTx(block.Transactions()[0]))
 	require.Equal(t, common.BigToHash(big.NewInt(quietModeExpiry+7200)), env.state.GetState(systemcontracts.QuietModeControllerAddr, systemcontracts.QuietModeExpirySlot))
+}
+
+type quietModeReadFailure struct {
+	state.Reader
+	cause error
+}
+
+func (r quietModeReadFailure) Account(common.Address) (*types.StateAccount, error) {
+	return nil, r.cause
 }
 
 func TestQuietModeRejectedRequestFallback(t *testing.T) {
@@ -142,6 +157,32 @@ func TestQuietModeRejectedRequestFallback(t *testing.T) {
 		require.NoError(t, err)
 		defer env.discard()
 		require.NotEmpty(t, env.quietModeRequest)
+		// A failed read before or during assembly must not trigger a fallback.
+		cause := errors.New("account unavailable")
+		reader := quietModeReadFailure{env.state.Reader(), cause}
+		checkReadFailure := func(prior bool, request []byte, body types.Body) {
+			t.Helper()
+			broken, err := state.NewWithReader(w.chain.CurrentBlock().Root, env.state.Database(), reader)
+			require.NoError(t, err)
+			if prior {
+				broken.GetBalance(testBankAddress)
+			}
+			failed := &environment{
+				state: broken, header: types.CopyHeader(env.header),
+				bal: bal.NewConstructionBlockAccessList(), quietModeRequest: request,
+			}
+			_, _, err = w.assembleBlock(failed, failed.header, &body)
+			require.ErrorIs(t, err, errStateReadFailure)
+			require.ErrorIs(t, err, cause)
+			require.Equal(t, !prior, errors.Is(err, core.ErrQuietModeStateUnavailable))
+			require.Same(t, broken, failed.state)
+		}
+		checkReadFailure(true, nil, types.Body{})
+		// The existing read error takes precedence over an invalid request block.
+		checkReadFailure(true, env.quietModeRequest, types.Body{Transactions: []*types.Transaction{types.NewTx(&types.LegacyTx{})}})
+		// This chain has no pending upgrades. The first read is of the controller.
+		checkReadFailure(false, env.quietModeRequest, types.Body{})
+
 		// Force a rejected wallet approval after selection. The fallback must
 		// match a block built without the request, even with Amsterdam's BAL.
 		env.quietModeRequest = quietModeRenewal(t, quietModeStart, quietModeExpiry, 0)
@@ -181,9 +222,14 @@ func TestQuietModeWorkerTransactions(t *testing.T) {
 	env, err := w.prepareWork(&generateParams{coinbase: testBankAddress}, false)
 	require.NoError(t, err)
 	defer env.discard()
+	env.quietModeUpgrade = false
+	require.ErrorIs(t, env.quietModeBidError(), errQuietModeOrdinaryTx)
 	bid := &buildertypes.DecodedBidBlock{Header: types.CopyHeader(env.header)}
 	_, err = w.prepareBidBlockTask(bid, time.Now())
 	require.ErrorIs(t, err, errQuietModeUpgrade)
+	simulated, err := w.prepareWork(&generateParams{coinbase: testBankAddress, forBid: true}, false)
+	require.ErrorIs(t, err, errQuietModeUpgrade)
+	require.Nil(t, simulated)
 	tx := types.MustSignNewTx(testBankKey, types.LatestSigner(w.chainConfig), &types.LegacyTx{
 		To: &systemcontracts.QuietModeControllerAddr, Gas: 1_000_000, Data: quietModeRenewal(t, quietModeStart, quietModeExpiry, 1),
 	})

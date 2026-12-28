@@ -140,8 +140,8 @@ func (p *StateProcessor) Process(ctx context.Context, block *types.Block, stated
 	}
 	// Run the pre-execution system calls
 	blockAccessList.Merge(PreExecution(ctx, block.BeaconRoot(), parent, config, evm, block.Number(), block.Time()))
-	if statedb.Error() != nil && config.IsPtolemy(header.Number, header.Time) {
-		return nil, QuietModeStateError(statedb)
+	if statedb.Error() != nil && systemcontracts.IsQuietModeInstallation(config, header.Number, parent.Time, header.Time) {
+		return nil, quietReadError(p.chain.Engine(), statedb)
 	}
 
 	// Iterate over and process the individual transactions
@@ -178,12 +178,14 @@ func (p *StateProcessor) Process(ctx context.Context, block *types.Block, stated
 		laneType := lane.Classify(tx)
 		usedBefore := gp.Snapshot()
 		statedb.SetTxContext(tx.Hash(), i, uint32(i+1))
+		// The serial StateDB retains the first read error across transactions.
+		priorErr := statedb.Error()
 		receipt, bal, err := applyTransactionWithEVM(ctx, msg, gp, statedb, blockNumber, blockHash, context.Time, tx, evm, eagerBloom)
-		if statedb.Error() != nil && config.IsPtolemy(header.Number, header.Time) {
-			return nil, QuietModeStateError(statedb)
-		}
 		if err != nil {
 			return nil, fmt.Errorf("could not apply tx %d [%v]: %w", i, tx.Hash().Hex(), err)
+		}
+		if statedb.Error() != nil && priorErr == nil && msg.To != nil && *msg.To == systemcontracts.QuietModeControllerAddr && config.IsPtolemy(header.Number, header.Time) {
+			return nil, quietReadError(p.chain.Engine(), statedb)
 		}
 		lane.RecordUsedFrom(laneType, gp, usedBefore)
 		commonTxs = append(commonTxs, tx)
@@ -210,8 +212,9 @@ func (p *StateProcessor) Process(ctx context.Context, block *types.Block, stated
 	if recordSystemBAL {
 		finalizeState = NewSystemTxStateDB(tracingStateDB, blockAccessList)
 	}
+	quietRequest := len(systemTxs) > 0 && systemcontracts.IsQuietModeRequestTx(systemTxs[0]) && statedb.Error() == nil
 	err = p.chain.Engine().Finalize(p.chain, header, finalizeState, body, &receipts, &systemTxs, &gasUsed, cfg.Tracer)
-	if statedb.Error() != nil && config.IsPtolemy(header.Number, header.Time) {
+	if quietRequest && statedb.Error() != nil {
 		return nil, QuietModeStateError(statedb)
 	}
 	if err != nil {

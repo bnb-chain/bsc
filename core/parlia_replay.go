@@ -28,28 +28,36 @@ func NewParliaReplay(engine consensus.Engine, config *params.ChainConfig, header
 	return &ParliaReplay{engine: posa, config: config, header: header, parentTime: parentTime}
 }
 
-// Prepare returns whether tx is a system transaction and whether it must
-// execute with the Quiet Mode protocol caller. A selector alone is insufficient.
-func (r *ParliaReplay) Prepare(s *state.StateDB, tx *types.Transaction) (system, quiet bool) {
+// ParliaReplayTx separates the historical block-tracing phase from the
+// classification of this transaction. Before Cancun an ordinary transaction
+// could follow a system transaction. It must never inherit the protocol caller.
+type ParliaReplayTx struct {
+	SystemPhase bool // At or after the first system transaction.
+	System      bool // This transaction has a valid system envelope.
+	Quiet       bool // This system transaction calls the Quiet Mode controller.
+}
+
+// Prepare applies upgrades and distributes fees once for block tracing.
+func (r *ParliaReplay) Prepare(s *state.StateDB, tx *types.Transaction) ParliaReplayTx {
 	return r.prepare(s, tx, !r.distributed)
 }
 
 // PrepareWithFeeCheck preserves the per-system-transaction fee check used by
 // intermediate roots and account diffs. Other tracers distribute only once.
-func (r *ParliaReplay) PrepareWithFeeCheck(s *state.StateDB, tx *types.Transaction) (system, quiet bool) {
+func (r *ParliaReplay) PrepareWithFeeCheck(s *state.StateDB, tx *types.Transaction) ParliaReplayTx {
 	return r.prepare(s, tx, true)
 }
 
-func (r *ParliaReplay) prepare(s *state.StateDB, tx *types.Transaction, checkFees bool) (system, quiet bool) {
+func (r *ParliaReplay) prepare(s *state.StateDB, tx *types.Transaction, checkFees bool) ParliaReplayTx {
 	if r.engine == nil {
-		return false, false
+		return ParliaReplayTx{SystemPhase: r.upgraded}
 	}
 	if ok, err := r.engine.IsSystemTransaction(tx, r.header); err != nil || !ok {
-		return false, false
+		return ParliaReplayTx{SystemPhase: r.upgraded}
 	}
 	// The controller runs after the upgrade but before fee distribution.
 	// Keep the original payout order for all other system transactions.
-	quiet = systemcontracts.IsQuietModeRequestTx(tx)
+	quiet := systemcontracts.IsQuietModeRequestTx(tx)
 	if !quiet && checkFees {
 		balance := s.GetBalance(consensus.SystemAddress)
 		if !balance.IsZero() {
@@ -62,5 +70,5 @@ func (r *ParliaReplay) prepare(s *state.StateDB, tx *types.Transaction, checkFee
 		systemcontracts.TryUpdateBuildInSystemContract(r.config, r.header.Number, r.parentTime, r.header.Time, s, false)
 		r.upgraded = true
 	}
-	return true, quiet
+	return ParliaReplayTx{SystemPhase: true, System: true, Quiet: quiet}
 }

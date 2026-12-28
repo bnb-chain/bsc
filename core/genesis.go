@@ -454,6 +454,26 @@ func SetupGenesisBlockWithOverride(db ethdb.Database, triedb *triedb.Database, g
 		return nil, common.Hash{}, nil, errors.New("missing head header")
 	}
 	newCfg := genesis.chainConfigOrDefault(ghash, storedCfg)
+	if newCfg == storedCfg && overrides != nil && overrides.OverridePtolemy != nil &&
+		(storedCfg.PtolemyTime == nil || *storedCfg.PtolemyTime != *overrides.OverridePtolemy) {
+		// Restarting a private chain without a genesis file. Keep the saved
+		// schedule intact for CheckCompatible, even on legacy databases that
+		// lack the original allocation.
+		cfg := *storedCfg
+		newCfg = &cfg
+		header := rawdb.ReadHeader(db, ghash, 0)
+		if header == nil {
+			return nil, common.Hash{}, nil, errors.New("missing genesis header")
+		}
+		alloc, err := getGenesisState(db, ghash)
+		if err != nil {
+			return nil, common.Hash{}, nil, err
+		}
+		if alloc == nil {
+			log.Warn("Genesis allocation unavailable, cannot check Quiet Mode controller address", "address", systemcontracts.QuietModeControllerAddr)
+		}
+		genesis = &Genesis{Timestamp: header.Time, Alloc: alloc}
+	}
 	if err := overrides.apply(newCfg); err != nil {
 		return nil, common.Hash{}, nil, err
 	}
@@ -470,16 +490,15 @@ func SetupGenesisBlockWithOverride(db ethdb.Database, triedb *triedb.Database, g
 	// TODO(rjl493456442) better to define the comparator of chain config
 	// and short circuit if the chain config is not changed.
 	compatErr := storedCfg.CheckCompatible(newCfg, head.Number.Uint64(), head.Time)
-	if compatErr != nil && genesis != nil && (storedCfg.IsPtolemy(common.Big0, genesis.Timestamp) || newCfg.IsPtolemy(common.Big0, genesis.Timestamp)) {
-		// Ptolemy installs the controller at block one on chains active from
-		// genesis. Replaying that block requires a block-zero rewind, never
-		// a timestamp before genesis. Leave other fork conflicts untouched.
+	if compatErr != nil && genesis != nil && compatErr.RewindToTime <= genesis.Timestamp {
+		// The controller is first installed at block one. Do not let a
+		// Ptolemy schedule change automatically rewind a running chain to
+		// genesis. Leave compatibility checks for other forks untouched.
 		check := *newCfg
 		check.PtolemyTime = storedCfg.PtolemyTime
 		if storedCfg.CheckCompatible(&check, head.Number.Uint64(), head.Time) == nil {
 			if head.Number.Sign() > 0 {
-				compatErr.RewindToTime = 0
-				return newCfg, ghash, compatErr, nil
+				return nil, ghash, nil, fmt.Errorf("Ptolemy change requires replay from genesis, restore the previous schedule or reinitialize explicitly: %w", compatErr)
 			}
 			compatErr = nil
 		}

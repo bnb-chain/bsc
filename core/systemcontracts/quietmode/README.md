@@ -6,6 +6,12 @@ check for existing code and storage at this address. Validators build the
 installation block locally and preserve the controller balance. Verify the
 runtime in that block, or in block 1 if Ptolemy is active at genesis.
 
+On private chains, set the Ptolemy schedule before producing block 1.
+If a later schedule change requires replay from genesis, startup stops and
+preserves the existing head. Restore the previous schedule or explicitly
+initialize a separate data directory and replay from genesis. Legacy databases
+without a saved allocation cannot check for a controller address conflict.
+
 The runtime matches the standard `forge build` in `bsc-genesis-contract` using
 Solidity 0.8.17, the default London target, 200 optimizer runs and
 `bytecode_hash = 'none'`. The compiler version remains in the CBOR trailer.
@@ -108,7 +114,9 @@ Resubmit after a restart. Passing `0x` clears only that producer's slot for futu
 selection. It does not retract work already selected, clear other producers or
 revoke a signed approval.
 
-`miner_getQuietModeRequestStatus` uses the canonical head as an estimate.
+`miner_getQuietModeRequestStatus` estimates the next local proposal on top
+of the canonical head. The console exposes `miner.submitQuietModeRequest`
+and `miner.getQuietModeRequestStatus` for the same operations.
 The worker rechecks the actual candidate after pre-execution and simulates
 system upgrades before verifying the wallet. Validators verify again on import.
 

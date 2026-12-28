@@ -354,6 +354,8 @@ func (p *Parlia) Author(header *types.Header) (common.Address, error) {
 
 // ConsensusAddress returns the consensus address of the validator
 func (p *Parlia) ConsensusAddress() common.Address {
+	p.lock.RLock()
+	defer p.lock.RUnlock()
 	return p.val
 }
 
@@ -1191,14 +1193,22 @@ func (p *Parlia) NextInTurnValidator(chain consensus.ChainHeaderReader, header *
 // Prepare implements consensus.Engine, preparing all the consensus fields of the
 // header for running the transactions on top.
 func (p *Parlia) Prepare(chain consensus.ChainHeaderReader, header *types.Header) error {
-	header.Coinbase = p.val
+	header.Coinbase = p.ConsensusAddress()
 	return p.prepare(chain, header)
 }
 
 // prepare is shared by Prepare and PrepareForBidBlock; caller sets Coinbase/Number/ParentHash.
 func (p *Parlia) prepare(chain consensus.ChainHeaderReader, header *types.Header) error {
 	header.Nonce = types.BlockNonce{}
+	if err := p.PrepareBlockContext(chain, header); err != nil {
+		return err
+	}
+	return p.SetExtraData(chain, header)
+}
 
+// PrepareBlockContext computes the difficulty and proposal time for the supplied
+// coinbase without fetching the epoch validator list or constructing extra data.
+func (p *Parlia) PrepareBlockContext(chain consensus.ChainHeaderReader, header *types.Header) error {
 	number := header.Number.Uint64()
 	snap, err := p.snapshot(chain, number-1, header.ParentHash, nil)
 	if err != nil {
@@ -1219,7 +1229,7 @@ func (p *Parlia) prepare(chain consensus.ChainHeaderReader, header *types.Header
 	} else {
 		header.MixDigest = common.Hash{}
 	}
-	return p.SetExtraData(chain, header)
+	return nil
 }
 
 // SetExtraData rebuilds the validator-controlled extra-data section:
@@ -1593,6 +1603,10 @@ func (p *Parlia) finalizeAndAssemble(chain consensus.ChainHeaderReader, header *
 
 	systemcontracts.TryUpdateBuildInSystemContract(p.chainConfig, header.Number, parent.Time, header.Time, finalizeState, false)
 
+	// Abort on existing read failures without attributing them to the controller.
+	if err := state.Error(); err != nil && p.chainConfig.IsPtolemy(header.Number, header.Time) {
+		return nil, nil, err
+	}
 	err := p.finalizeQuietMode(chain, header, parent, finalizeState, &body.Transactions, &receipts, nil, &header.GasUsed, mode, tracer, request)
 	if state.Error() != nil && p.chainConfig.IsPtolemy(header.Number, header.Time) {
 		return nil, nil, core.QuietModeStateError(state)

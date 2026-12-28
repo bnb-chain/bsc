@@ -201,9 +201,9 @@ type blockTraceResult struct {
 // txTraceTask represents a single transaction trace task when an entire block
 // is being traced.
 type txTraceTask struct {
-	statedb    *state.StateDB // Intermediate state prepped for tracing
-	index      int            // Transaction offset in the block
-	isSystemTx bool           // Whether the transaction is a system transaction
+	statedb *state.StateDB // Intermediate state prepped for tracing
+	index   int            // Transaction offset in the block
+	mode    core.ParliaReplayTx
 }
 
 // TraceChain returns the structured logs created during the execution of EVM
@@ -268,7 +268,7 @@ func (api *API) traceChain(start, end *types.Block, config *TraceConfig, closed 
 				)
 				// Trace all the transactions contained within
 				for i, tx := range task.block.Transactions() {
-					system, _ := replay.Prepare(task.statedb, tx)
+					mode := replay.Prepare(task.statedb, tx)
 					msg, _ := core.TransactionToMessage(tx, signer, task.block.BaseFee())
 					txctx := &Context{
 						BlockHash:   task.block.Hash(),
@@ -276,7 +276,7 @@ func (api *API) traceChain(start, end *types.Block, config *TraceConfig, closed 
 						TxIndex:     i,
 						TxHash:      tx.Hash(),
 					}
-					res, err := api.traceTx(ctx, tx, msg, txctx, blockCtx, task.statedb, config, system, nil)
+					res, err := api.traceTx(ctx, tx, msg, txctx, blockCtx, task.statedb, config, mode, nil)
 					if err != nil {
 						task.results[i] = &txTraceResult{TxHash: tx.Hash(), Error: err.Error()}
 						log.Warn("Tracing failed", "hash", tx.Hash(), "block", task.block.NumberU64(), "err", err)
@@ -538,13 +538,13 @@ func (api *API) IntermediateRoots(ctx context.Context, hash common.Hash, config 
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		system, quiet := replay.PrepareWithFeeCheck(statedb, tx)
+		mode := replay.PrepareWithFeeCheck(statedb, tx)
 		msg, _ := core.TransactionToMessage(tx, signer, block.BaseFee())
-		if system {
+		if mode.SystemPhase {
 			msg.SkipNonceCheck().SkipEOACheck().SkipGasLimitCapCheck().SkipExecutionGasCapCheck()
 		}
 		statedb.SetTxContext(tx.Hash(), i, uint32(i+1))
-		if _, err := core.ReplayParliaMessage(evm, msg, quiet); err != nil {
+		if _, err := core.ReplayParliaMessage(evm, msg, mode.Quiet); err != nil {
 			log.Warn("Tracing intermediate roots did not complete", "txindex", i, "txhash", tx.Hash(), "err", err)
 			// We intentionally don't return the error here: if we do, then the RPC server will not
 			// return the roots. Most likely, the caller already knows that a certain transaction fails to
@@ -615,7 +615,7 @@ func (api *API) traceBlock(ctx context.Context, block *types.Block, config *Trac
 		replay    = core.NewParliaReplay(api.backend.Engine(), api.backend.ChainConfig(), block.Header(), parent.Time())
 	)
 	for i, tx := range txs {
-		system, _ := replay.Prepare(statedb, tx)
+		mode := replay.Prepare(statedb, tx)
 		// Generate the next state snapshot fast without tracing
 		msg, _ := core.TransactionToMessage(tx, signer, block.BaseFee())
 		txctx := &Context{
@@ -624,7 +624,7 @@ func (api *API) traceBlock(ctx context.Context, block *types.Block, config *Trac
 			TxIndex:     i,
 			TxHash:      tx.Hash(),
 		}
-		res, err := api.traceTx(ctx, tx, msg, txctx, blockCtx, statedb, config, system, nil)
+		res, err := api.traceTx(ctx, tx, msg, txctx, blockCtx, statedb, config, mode, nil)
 		if err != nil {
 			return nil, err
 		}
@@ -668,7 +668,7 @@ func (api *API) traceBlockParallel(ctx context.Context, block *types.Block, stat
 				// concurrent use.
 				// See: https://github.com/ethereum/go-ethereum/issues/29114
 				blockCtx := core.NewEVMBlockContext(block.Header(), api.chainContext(ctx), nil)
-				res, err := api.traceTx(ctx, txs[task.index], msg, txctx, blockCtx, task.statedb, config, task.isSystemTx, nil)
+				res, err := api.traceTx(ctx, txs[task.index], msg, txctx, blockCtx, task.statedb, config, task.mode, nil)
 				if err != nil {
 					results[task.index] = &txTraceResult{TxHash: txs[task.index].Hash(), Error: err.Error()}
 					continue
@@ -694,9 +694,9 @@ func (api *API) traceBlockParallel(ctx context.Context, block *types.Block, stat
 
 txloop:
 	for i, tx := range txs {
-		system, quiet := replay.Prepare(statedb, tx)
+		mode := replay.Prepare(statedb, tx)
 		// Send the trace task over for execution
-		task := &txTraceTask{statedb: statedb.Copy(), index: i, isSystemTx: system}
+		task := &txTraceTask{statedb: statedb.Copy(), index: i, mode: mode}
 		select {
 		case <-ctx.Done():
 			failed = ctx.Err()
@@ -706,11 +706,11 @@ txloop:
 
 		// Generate the next state snapshot fast without tracing
 		msg, _ := core.TransactionToMessage(tx, signer, block.BaseFee())
-		if system {
+		if mode.SystemPhase {
 			msg.SkipNonceCheck().SkipEOACheck().SkipGasLimitCapCheck().SkipExecutionGasCapCheck()
 		}
 		statedb.SetTxContext(tx.Hash(), i, uint32(i+1))
-		if _, err := core.ReplayParliaMessage(evm, msg, quiet); err != nil {
+		if _, err := core.ReplayParliaMessage(evm, msg, mode.Quiet); err != nil {
 			failed = err
 			break txloop
 		}
@@ -778,7 +778,9 @@ func (api *API) standardTraceBlockToFile(ctx context.Context, block *types.Block
 		// Note: This copies the config, to not screw up the main config
 		chainConfig, canon = overrideConfig(chainConfig, config.Overrides)
 	}
-	replay := core.NewParliaReplay(api.backend.Engine(), chainConfig, block.Header(), parent.Time())
+	// Debug overrides apply to pre-execution and the EVM. Keep the canonical
+	// schedule for upgrades executed at the first system transaction.
+	replay := core.NewParliaReplay(api.backend.Engine(), api.backend.ChainConfig(), block.Header(), parent.Time())
 	evm := vm.NewEVM(vmctx, statedb, chainConfig, vm.Config{})
 	defer evm.Release()
 
@@ -786,15 +788,15 @@ func (api *API) standardTraceBlockToFile(ctx context.Context, block *types.Block
 	core.PreExecution(ctx, block.BeaconRoot(), parent.Header(), chainConfig, evm, block.Number(), block.Time())
 
 	for i, tx := range block.Transactions() {
-		system, quiet := replay.Prepare(statedb, tx)
+		mode := replay.Prepare(statedb, tx)
 		// Prepare the transaction for un-traced execution
 		msg, _ := core.TransactionToMessage(tx, signer, block.BaseFee())
-		if system {
+		if mode.SystemPhase {
 			msg.SkipNonceCheck().SkipEOACheck().SkipGasLimitCapCheck().SkipExecutionGasCapCheck()
 		}
 		if txHash != (common.Hash{}) && tx.Hash() != txHash {
 			// Process the tx to update state, but don't trace it.
-			_, err := core.ReplayParliaMessage(evm, msg, quiet)
+			_, err := core.ReplayParliaMessage(evm, msg, mode.Quiet)
 			if err != nil {
 				return dumps, err
 			}
@@ -829,7 +831,7 @@ func (api *API) standardTraceBlockToFile(ctx context.Context, block *types.Block
 		if tracer.OnTxStart != nil {
 			tracer.OnTxStart(evm.GetVMContext(), tx, msg.From)
 		}
-		_, err = core.ReplayParliaMessage(evm, msg, quiet)
+		_, err = core.ReplayParliaMessage(evm, msg, mode.Quiet)
 		evm.Release()
 		if writer != nil {
 			writer.Flush()
@@ -894,10 +896,10 @@ func (api *API) TraceTransaction(ctx context.Context, hash common.Hash, config *
 		return nil, err
 	}
 
-	var isSystemTx bool
+	var mode core.ParliaReplayTx
 	if posa, ok := api.backend.Engine().(consensus.PoSA); ok {
 		if isSystem, _ := posa.IsSystemTransaction(tx, block.Header()); isSystem {
-			isSystemTx = true
+			mode = core.ParliaReplayTx{SystemPhase: true, System: true, Quiet: systemcontracts.IsQuietModeRequestTx(tx)}
 		}
 	}
 
@@ -907,7 +909,7 @@ func (api *API) TraceTransaction(ctx context.Context, hash common.Hash, config *
 		TxIndex:     int(index),
 		TxHash:      hash,
 	}
-	return api.traceTx(ctx, tx, msg, txctx, vmctx, statedb, config, isSystemTx, nil)
+	return api.traceTx(ctx, tx, msg, txctx, vmctx, statedb, config, mode, nil)
 }
 
 // TraceCall lets you trace a given eth_call. It collects the structured logs
@@ -1015,13 +1017,13 @@ func (api *API) TraceCall(ctx context.Context, args ethapi.TransactionArgs, bloc
 	if config != nil {
 		traceConfig = &config.TraceConfig
 	}
-	return api.traceTx(ctx, tx, msg, new(Context), blockContext, statedb, traceConfig, false, precompiles)
+	return api.traceTx(ctx, tx, msg, new(Context), blockContext, statedb, traceConfig, core.ParliaReplayTx{}, precompiles)
 }
 
 // traceTx configures a new tracer according to the provided configuration, and
 // executes the given message in the provided environment. The return value will
 // be tracer dependent.
-func (api *API) traceTx(ctx context.Context, tx *types.Transaction, message *core.Message, txctx *Context, vmctx vm.BlockContext, statedb *state.StateDB, config *TraceConfig, isSystemTx bool, precompiles vm.PrecompiledContracts) (interface{}, error) {
+func (api *API) traceTx(ctx context.Context, tx *types.Transaction, message *core.Message, txctx *Context, vmctx vm.BlockContext, statedb *state.StateDB, config *TraceConfig, mode core.ParliaReplayTx, precompiles vm.PrecompiledContracts) (interface{}, error) {
 	var (
 		tracer  *Tracer
 		err     error
@@ -1071,7 +1073,7 @@ func (api *API) traceTx(ctx context.Context, tx *types.Transaction, message *cor
 
 	// A quiet transition has no intrinsic gas and increments the proposer's
 	// nonce after calling the controller from the protocol address.
-	if isSystemTx && systemcontracts.IsQuietModeRequestTx(tx) {
+	if mode.Quiet {
 		statedb.SetTxContext(txctx.TxHash, txctx.TxIndex, uint32(txctx.TxIndex+1))
 		if tracer.OnTxStart != nil {
 			tracer.OnTxStart(evm.GetVMContext(), tx, message.From)
@@ -1093,7 +1095,7 @@ func (api *API) traceTx(ctx context.Context, tx *types.Transaction, message *cor
 
 	var intrinsicGas uint64
 	// Run the transaction with tracing enabled.
-	if isSystemTx {
+	if mode.SystemPhase {
 		intrinsicGas, _ = core.IntrinsicGas(message.Data, message.AccessList, message.SetCodeAuthorizations, message.From, message.To, message.Value, evm.GetRules())
 		// Parlia system transactions are not subject to the execution gas cap.
 		message.SkipNonceCheck().SkipEOACheck().SkipGasLimitCapCheck().SkipExecutionGasCapCheck()
@@ -1106,7 +1108,7 @@ func (api *API) traceTx(ctx context.Context, tx *types.Transaction, message *cor
 	if err != nil {
 		return nil, fmt.Errorf("tracing failed: %w", err)
 	}
-	if isSystemTx && tracer.OnSystemTxFixIntrinsicGas != nil {
+	if mode.SystemPhase && tracer.OnSystemTxFixIntrinsicGas != nil {
 		tracer.OnSystemTxFixIntrinsicGas(intrinsicGas)
 	}
 	return tracer.GetResult()

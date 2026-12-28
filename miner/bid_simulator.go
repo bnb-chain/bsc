@@ -1043,7 +1043,9 @@ func (b *bidSimulator) simBid(interruptCh chan int32, bidRuntime *BidRuntime) {
 		if err != nil {
 			logCtx = append(logCtx, "err", err)
 			log.Info("BidSimulator: simulation failed", logCtx...)
-			if !errors.Is(errBetterBid, err) && !errors.Is(errNoTimeLeft, err) {
+			// Local state failures and protocol restrictions are not builder faults.
+			if !errors.Is(err, errBetterBid) && !errors.Is(err, errNoTimeLeft) && !core.IsStateUnavailable(err) &&
+				!errors.Is(err, errQuietModeUpgrade) && !errors.Is(err, errQuietModeOrdinaryTx) {
 				go b.reportIssue(bidRuntime, err)
 			}
 		}
@@ -1055,9 +1057,7 @@ func (b *bidSimulator) simBid(interruptCh chan int32, bidRuntime *BidRuntime) {
 			b.DelBestBidToRun(parentHash, bidRuntime.bid)
 		}
 
-		// A quiet-mode skip discards the environment without blaming the
-		// builder. Do not restart a cached bid for the same parent.
-		if err != nil || bidRuntime.env == nil {
+		if err != nil {
 			return
 		}
 		// only recommit last best bid when newBidCh is empty
@@ -1081,12 +1081,8 @@ func (b *bidSimulator) simBid(interruptCh chan int32, bidRuntime *BidRuntime) {
 	if bidRuntime.env, err = b.bidWorker.prepareWork(&generateParams{
 		parentHash: bidRuntime.bid.ParentHash,
 		coinbase:   b.bidWorker.etherbase(),
+		forBid:     true,
 	}, false); err != nil {
-		return
-	}
-	if bidRuntime.env.quietMode || bidRuntime.env.quietModeUpgrade {
-		bidRuntime.env.discard()
-		bidRuntime.env = nil
 		return
 	}
 	// Mark this env as simulator-owned: it is retained in bidsToSim and

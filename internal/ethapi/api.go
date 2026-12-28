@@ -1431,11 +1431,11 @@ func (api *BlockChainAPI) replay(ctx context.Context, block *types.Block, accoun
 
 		// Take the balance snapshot before distributing system fees.
 		msg, _ := core.TransactionToMessage(tx, signer, block.BaseFee())
-		system, quiet := replay.PrepareWithFeeCheck(statedb, tx)
-		if system {
+		mode := replay.PrepareWithFeeCheck(statedb, tx)
+		if mode.System {
 			msg.SkipNonceCheck().SkipEOACheck().SkipGasLimitCapCheck().SkipExecutionGasCapCheck()
 		}
-		if _, err := core.ReplayParliaMessage(evm, msg, quiet); err != nil {
+		if _, err := core.ReplayParliaMessage(evm, msg, mode.Quiet); err != nil {
 			return nil, nil, fmt.Errorf("transaction %#x failed: %v", tx.Hash(), err)
 		}
 		statedb.Finalise(evm.GetRules())

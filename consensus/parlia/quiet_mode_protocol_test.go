@@ -51,6 +51,27 @@ func TestQuietModePtolemyBoundary(t *testing.T) {
 			require.Equal(t, now >= fork, system)
 		}
 	}
+
+	// A matching selector alone cannot make an ordinary transaction privileged.
+	header := &types.Header{Number: big.NewInt(42), Time: fork, Coinbase: testAddr}
+	data := systemcontracts.QuietModeActivateID[:]
+	sign := func(tx types.TxData) *types.Transaction { return types.MustSignNewTx(testKey, engine.signer, tx) }
+	valid := &types.LegacyTx{To: &controller, Gas: quietModeTxGas, Data: data}
+	other, err := crypto.GenerateKey()
+	require.NoError(t, err)
+	for name, tx := range map[string]*types.Transaction{
+		"lower gas":    sign(&types.LegacyTx{To: &controller, Gas: quietModeTxGas - 1, Data: data}),
+		"higher gas":   sign(&types.LegacyTx{To: &controller, Gas: quietModeTxGas + 1, Data: data}),
+		"typed":        sign(&types.DynamicFeeTx{ChainID: cfg.ChainID, To: &controller, Gas: quietModeTxGas, Data: data}),
+		"unprotected":  types.MustSignNewTx(testKey, types.HomesteadSigner{}, valid),
+		"value":        sign(&types.LegacyTx{To: &controller, Gas: quietModeTxGas, Data: data, Value: common.Big1}),
+		"gas price":    sign(&types.LegacyTx{To: &controller, Gas: quietModeTxGas, Data: data, GasPrice: common.Big1}),
+		"other sender": types.MustSignNewTx(other, engine.signer, valid),
+	} {
+		system, err := engine.IsSystemTransaction(tx, header)
+		require.NoError(t, err, name)
+		require.False(t, system, name)
+	}
 }
 
 // With three validators and a one-block turn, the new validator set announced

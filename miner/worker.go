@@ -177,6 +177,17 @@ type environment struct {
 	generalLaneYielded int
 }
 
+// quietModeBidError gates both simulation and selection of cached bids.
+func (env *environment) quietModeBidError() error {
+	if env.quietModeUpgrade {
+		return errQuietModeUpgrade
+	}
+	if env.quietMode {
+		return errQuietModeOrdinaryTx
+	}
+	return nil
+}
+
 // discard terminates the background prefetcher go-routine. It should
 // always be called for all created environment instances otherwise
 // the go-routine leak can happen.
@@ -1107,6 +1118,7 @@ type generateParams struct {
 	targetGasLimit    *uint64
 	slotNum           *uint64 // The slot number (amsterdam field).
 	noTxs             bool    // Flag whether an empty block without any transaction is expected
+	forBid            bool    // Bid simulations must not execute local controller requests.
 	forceOverrides    bool
 	overrideExtraData []byte
 	overrideTxs       []*types.Transaction
@@ -1223,10 +1235,15 @@ func (w *worker) prepareWork(genParams *generateParams, witness bool) (*environm
 	if p, ok := w.engine.(*parlia.Parlia); ok {
 		env.quietModeUpgrade = systemcontracts.IsQuietModeInstallation(w.chainConfig, header.Number, parent.Time, header.Time)
 		var request []byte
-		if queued := w.quietModeRequest.Load(); queued != nil {
+		// Only local production selects a request. commitWork prevents a
+		// simulated bid from replacing a selected activation or renewal.
+		if queued := w.quietModeRequest.Load(); !genParams.forBid && queued != nil {
 			request = *queued
 		}
 		env.quietMode, env.quietModeRequest, err = p.QuietModeBlock(w.chain, header, env.state, request)
+		if genParams.forBid && err == nil {
+			err = env.quietModeBidError()
+		}
 		if err != nil {
 			env.discard()
 			return nil, err
@@ -1657,7 +1674,7 @@ LOOP:
 	var simBidValidatorReward *uint256.Int
 	var localValidatorReward *uint256.Int
 	// Cached builder bids must not replace a quiet block or a locally produced upgrade block.
-	if !bestWork.quietMode && !bestWork.quietModeUpgrade &&
+	if bestWork.quietModeBidError() == nil &&
 		w.bidFetcher != nil && bestWork.header.Difficulty.Cmp(diffInTurn) == 0 &&
 		!w.chainConfig.IsOnAmsterdam(bestWork.header.Number, parent.Time, bestWork.header.Time) {
 		inturnBlocksGauge.Inc(1)
@@ -1753,7 +1770,6 @@ LOOP:
 
 	if err := w.commit(bestWork, w.fullTaskHook, start); err != nil {
 		log.Error("Failed to commit sealing work", "number", bestWork.header.Number, "err", err)
-		return
 	}
 
 	// Swap out the old work with the new one, terminating any leftover
@@ -1770,10 +1786,25 @@ func (w *worker) inTurn() bool {
 	return validator != common.Address{} && validator == w.etherbase()
 }
 
-// assembleBlock only retries rejected local requests. The fallback rebuilds
-// from the same parent with no ordinary transactions and still runs all the
-// protocol operations, including the quiet session checks.
 func (w *worker) assembleBlock(env *environment, header *types.Header, body *types.Body) (*types.Block, []*types.Receipt, error) {
+	// Never evaluate a request or retry against a state already known to be bad.
+	ptolemy := w.chainConfig.IsPtolemy(header.Number, header.Time)
+	if dbErr := env.state.Error(); ptolemy && dbErr != nil {
+		return nil, nil, fmt.Errorf("%w: %w", errStateReadFailure, dbErr)
+	}
+	block, receipts, err := w.assembleWithFallback(env, header, body)
+	// Preserve the engine error when it reports a new read failure. Unrelated
+	// validation errors keep their original classification.
+	if dbErr := env.state.Error(); ptolemy && dbErr != nil && errors.Is(err, dbErr) {
+		err = fmt.Errorf("%w: %w", errStateReadFailure, err)
+	}
+	return block, receipts, err
+}
+
+// assembleWithFallback only retries rejected local requests. The fallback
+// rebuilds from the same parent with no ordinary transactions and still runs
+// all protocol operations, including the quiet session checks.
+func (w *worker) assembleWithFallback(env *environment, header *types.Header, body *types.Body) (*types.Block, []*types.Receipt, error) {
 	if len(env.quietModeRequest) > 0 {
 		p := w.engine.(*parlia.Parlia)
 		if len(body.Transactions) != 0 {

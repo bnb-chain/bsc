@@ -713,6 +713,15 @@ web3._extend({
 			call: 'miner_setRecommitInterval',
 			params: 1,
 		}),
+		new web3._extend.Method({
+			name: 'submitQuietModeRequest',
+			call: 'miner_submitQuietModeRequest',
+			params: 1
+		}),
+		new web3._extend.Method({
+			name: 'getQuietModeRequestStatus',
+			call: 'miner_getQuietModeRequestStatus'
+		}),
 	],
 	properties: []
 });
