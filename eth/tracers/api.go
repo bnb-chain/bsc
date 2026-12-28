@@ -26,6 +26,7 @@ import (
 	"os"
 	"runtime"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/ethereum/go-ethereum/common"
@@ -35,6 +36,7 @@ import (
 	"github.com/ethereum/go-ethereum/core"
 	"github.com/ethereum/go-ethereum/core/rawdb"
 	"github.com/ethereum/go-ethereum/core/state"
+	"github.com/ethereum/go-ethereum/core/state/snapshot"
 	"github.com/ethereum/go-ethereum/core/systemcontracts"
 	"github.com/ethereum/go-ethereum/core/tracing"
 	"github.com/ethereum/go-ethereum/core/types"
@@ -603,10 +605,29 @@ func (api *API) StandardTraceBadBlockToFile(ctx context.Context, hash common.Has
 	return api.standardTraceBlockToFile(ctx, block, config)
 }
 
+// retryStale runs the given trace, and once more if a state read failed because the
+// snapshot's disk layer was replaced underneath the state. The trace has to open the
+// state itself. There is no need to sleep in between: opening it again waits for the
+// lock of the snapshot tree, which is held until the new disk layer is in place.
+func retryStale[T any](trace func() (T, error)) (T, error) {
+	res, err := trace()
+	if errors.Is(err, snapshot.ErrSnapshotStale) {
+		res, err = trace()
+	}
+	return res, err
+}
+
 // traceBlock configures a new tracer according to the provided configuration, and
 // executes all the transactions contained within. The return value will be one item
 // per transaction, dependent on the requested tracer.
 func (api *API) traceBlock(ctx context.Context, block *types.Block, config *TraceConfig) ([]*txTraceResult, error) {
+	return retryStale(func() ([]*txTraceResult, error) {
+		return api.traceBlockOnce(ctx, block, config)
+	})
+}
+
+// traceBlockOnce is a single attempt of traceBlock.
+func (api *API) traceBlockOnce(ctx context.Context, block *types.Block, config *TraceConfig) ([]*txTraceResult, error) {
 	if block.NumberU64() == 0 {
 		return nil, errors.New("genesis is not traceable")
 	}
@@ -690,6 +711,7 @@ func (api *API) traceBlockParallel(ctx context.Context, block *types.Block, stat
 		signer    = types.MakeSigner(api.backend.ChainConfig(), block.Number(), block.Time())
 		results   = make([]*txTraceResult, len(txs))
 		pend      sync.WaitGroup
+		stale     atomic.Bool
 	)
 	threads := runtime.NumCPU()
 	if threads > len(txs) {
@@ -716,6 +738,9 @@ func (api *API) traceBlockParallel(ctx context.Context, block *types.Block, stat
 				blockCtx := core.NewEVMBlockContext(block.Header(), api.chainContext(ctx), nil)
 				res, err := api.traceTx(ctx, txs[task.index], msg, txctx, blockCtx, task.statedb, config, task.isSystemTx, nil)
 				if err != nil {
+					if errors.Is(err, snapshot.ErrSnapshotStale) {
+						stale.Store(true)
+					}
 					results[task.index] = &txTraceResult{TxHash: txs[task.index].Hash(), Error: err.Error()}
 					continue
 				}
@@ -771,7 +796,12 @@ txloop:
 			msg.SkipNonceCheck().SkipEOACheck().SkipGasLimitCapCheck().SkipExecutionGasCapCheck()
 		}
 		statedb.SetTxContext(tx.Hash(), i, uint32(i+1))
-		if _, err := core.ApplyMessage(evm, msg, nil); err != nil {
+		_, err := core.ApplyMessage(evm, msg, nil)
+		// If an internal state error occurred, let that have precedence
+		if dbErr := statedb.Error(); dbErr != nil {
+			err = dbErr
+		}
+		if err != nil {
 			failed = err
 			break txloop
 		}
@@ -785,6 +815,9 @@ txloop:
 	// If execution failed in between, abort
 	if failed != nil {
 		return nil, failed
+	}
+	if stale.Load() {
+		return nil, snapshot.ErrSnapshotStale
 	}
 	return results, nil
 }
@@ -942,6 +975,13 @@ func containsTx(block *types.Block, hash common.Hash) bool {
 // TraceTransaction returns the structured logs created during the execution of EVM
 // and returns them as a JSON object.
 func (api *API) TraceTransaction(ctx context.Context, hash common.Hash, config *TraceConfig) (interface{}, error) {
+	return retryStale(func() (interface{}, error) {
+		return api.traceTransactionOnce(ctx, hash, config)
+	})
+}
+
+// traceTransactionOnce is a single attempt of TraceTransaction.
+func (api *API) traceTransactionOnce(ctx context.Context, hash common.Hash, config *TraceConfig) (interface{}, error) {
 	found, _, blockHash, blockNumber, index := api.backend.GetCanonicalTransaction(hash)
 	if !found {
 		// Warn in case tx indexer is not done.
@@ -999,6 +1039,13 @@ func (api *API) TraceCall(ctx context.Context, args ethapi.TransactionArgs, bloc
 		latest := rpc.BlockNumberOrHashWithNumber(rpc.LatestBlockNumber)
 		blockNrOrHash = &latest
 	}
+	return retryStale(func() (interface{}, error) {
+		return api.traceCallOnce(ctx, args, blockNrOrHash, config)
+	})
+}
+
+// traceCallOnce is a single attempt of TraceCall.
+func (api *API) traceCallOnce(ctx context.Context, args ethapi.TransactionArgs, blockNrOrHash *rpc.BlockNumberOrHash, config *TraceCallConfig) (interface{}, error) {
 	// Try to retrieve the specified block
 	var (
 		err         error
@@ -1157,6 +1204,12 @@ func (api *API) traceTx(ctx context.Context, tx *types.Transaction, message *cor
 	statedb.SetTxContext(txctx.TxHash, txctx.TxIndex, uint32(txctx.TxIndex+1))
 
 	_, _, err = core.ApplyTransactionWithEVM(ctx, message, core.NewGasPool(message.GasLimit), statedb, vmctx.BlockNumber, txctx.BlockHash, vmctx.Time, tx, evm)
+	// If an internal state error occurred, let that have precedence. The execution went
+	// on with an empty account or slot, so the trace is wrong. The error may also stem
+	// from the transactions before this one, if they were executed on the same state.
+	if dbErr := statedb.Error(); dbErr != nil {
+		return nil, fmt.Errorf("tracing failed: %w", dbErr)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("tracing failed: %w", err)
 	}

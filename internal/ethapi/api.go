@@ -1201,7 +1201,23 @@ func (api *BlockChainAPI) SimulateV1(ctx context.Context, opts simOpts, blockNrO
 		validate:       opts.Validation,
 		fullTx:         opts.ReturnFullTransactions,
 	}
-	return sim.execute(ctx, opts.BlockStateCalls)
+	results, err := sim.execute(ctx, opts.BlockStateCalls)
+
+	// Retry once if the snapshot's disk layer was replaced underneath the state.
+	//
+	// Unlike in DoCall there is no need to sleep: opening the state again waits
+	// for the lock of the snapshot tree, which is held until the new disk layer is
+	// in place. The block has to be the same, because the first run filled in
+	// missing fields of the block overrides based on it.
+	if errors.Is(err, snapshot.ErrSnapshotStale) {
+		state, base, err = api.b.StateAndHeaderByNumberOrHash(ctx, rpc.BlockNumberOrHashWithHash(base.Hash(), false))
+		if state == nil || err != nil {
+			return nil, err
+		}
+		sim.state, sim.base, sim.budget = state, base, newGasBudget(api.b.RPCGasCap())
+		results, err = sim.execute(ctx, opts.BlockStateCalls)
+	}
+	return results, err
 }
 
 // DoEstimateGas returns the lowest possible gas limit that allows the transaction to run
@@ -1900,6 +1916,16 @@ func (api *BlockChainAPI) Config(ctx context.Context) (*configResponse, error) {
 // If the accesslist creation fails an error is returned.
 // If the transaction itself fails, an vmErr is returned.
 func AccessList(ctx context.Context, b Backend, blockNrOrHash rpc.BlockNumberOrHash, args TransactionArgs, stateOverrides *override.StateOverride) (acl types.AccessList, gasUsed uint64, vmErr error, err error) {
+	acl, gasUsed, vmErr, err = accessList(ctx, b, blockNrOrHash, args, stateOverrides)
+	// Retry once if snapshot error, see SimulateV1 for why there is no sleep
+	if errors.Is(err, snapshot.ErrSnapshotStale) {
+		acl, gasUsed, vmErr, err = accessList(ctx, b, blockNrOrHash, args, stateOverrides)
+	}
+	return acl, gasUsed, vmErr, err
+}
+
+// accessList is a single attempt of AccessList.
+func accessList(ctx context.Context, b Backend, blockNrOrHash rpc.BlockNumberOrHash, args TransactionArgs, stateOverrides *override.StateOverride) (acl types.AccessList, gasUsed uint64, vmErr error, err error) {
 	// Retrieve the execution context
 	db, header, err := b.StateAndHeaderByNumberOrHash(ctx, blockNrOrHash)
 	if db == nil || err != nil {
@@ -1995,6 +2021,10 @@ func AccessList(ctx context.Context, b Backend, blockNrOrHash rpc.BlockNumberOrH
 		}
 		res, err := core.ApplyMessage(evm, msg, nil)
 		evm.Release()
+		// If an internal state error occurred, let that have precedence
+		if dbErr := statedb.Error(); dbErr != nil {
+			return nil, 0, nil, dbErr
+		}
 		if err != nil {
 			return nil, 0, nil, fmt.Errorf("failed to apply transaction: %v err: %v", args.ToTransaction(types.LegacyTxType).Hash(), err)
 		}

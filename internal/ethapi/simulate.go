@@ -342,6 +342,11 @@ func (sim *simulator) execute(ctx context.Context, blocks []simBlock) ([]*simBlo
 	)
 	for bi, block := range blocks {
 		result, callResults, senders, err := sim.processBlock(ctx, &block, headers[bi], parent, headers[:bi], timeout)
+		// If an internal state error occurred, let that have precedence. The calls
+		// went on with an empty account or slot, so their results are wrong.
+		if dbErr := sim.state.Error(); dbErr != nil {
+			return nil, dbErr
+		}
 		if err != nil {
 			return nil, err
 		}
