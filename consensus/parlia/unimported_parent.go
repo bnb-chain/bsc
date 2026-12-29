@@ -71,7 +71,7 @@ func (parent queryParent) checkCandidateElectionLimit(limit *big.Int) error {
 	return nil
 }
 
-// FinalizeAndAssembleWithoutStateRoot assembles a child on a parallel build view.
+// FinalizeAndAssembleWithoutStateRoot assembles a child on an unimported parent view.
 // The miner fills the child's root from its BAL after the parent is imported.
 func (p *Parlia) FinalizeAndAssembleWithoutStateRoot(chain consensus.ChainHeaderReader, header *types.Header, state *state.StateDB,
 	body *types.Body, receipts []*types.Receipt, tracer *tracing.Hooks, blockAccessLists ...*bal.ConstructionBlockAccessList) (*types.Block, []*types.Receipt, error) {

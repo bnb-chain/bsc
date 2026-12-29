@@ -14,8 +14,8 @@ import (
 	"github.com/ethereum/go-ethereum/log"
 )
 
-// parallelBuild is owned by newWorkLoop. Its zero value disables both select cases.
-type parallelBuild struct {
+// unimportedParentBuild is owned by newWorkLoop. Its zero value disables both select cases.
+type unimportedParentBuild struct {
 	work         *parentContext
 	parent       *types.Header
 	headSeen     bool
@@ -25,13 +25,13 @@ type parallelBuild struct {
 	cancel       context.CancelFunc
 }
 
-// prepareParallelBuild leaves the current work running until a replacement is ready.
-func (w *worker) prepareParallelBuild(engine *parlia.Parlia, ev core.BlockImportStartedEvent, earlyParent *types.Header) parallelBuild {
+// prepareUnimportedParentBuild leaves the current work running until a replacement is ready.
+func (w *worker) prepareUnimportedParentBuild(engine *parlia.Parlia, ev core.BlockImportStartedEvent, activeParent *types.Header) unimportedParentBuild {
 	log.Debug("Received parent import event", "atNs", time.Now().UnixNano(), "parent", ev.Block.Hash(), "parentNumber", ev.Block.NumberU64())
 	if !w.isRunning() || w.syncing.Load() || ev.Block.ParentHash() != w.chain.CurrentBlock().Hash() ||
 		!w.chainConfig.IsBALEnabled(ev.Block.Number(), ev.Block.Time()) ||
-		(earlyParent != nil && earlyParent.Hash() == ev.Block.Hash()) {
-		return parallelBuild{}
+		(activeParent != nil && activeParent.Hash() == ev.Block.Hash()) {
+		return unimportedParentBuild{}
 	}
 	// A locally executed block already has a state to write. A signed
 	// BidBlock, on the other hand, still needs independent execution.
@@ -40,32 +40,32 @@ func (w *worker) prepareParallelBuild(engine *parlia.Parlia, ev core.BlockImport
 	local := w.pendingTasks[engine.SealHash(header)]
 	w.pendingMu.RUnlock()
 	if local != nil && local.state != nil {
-		return parallelBuild{}
+		return unimportedParentBuild{}
 	}
-	view := core.NewUnimportedHeaderChain(w.chain, ev.Block)
+	view := core.NewUnimportedParentView(w.chain, ev.Block)
 	if next, err := engine.NextInTurnValidator(view, header); err != nil || next != w.etherbase() {
-		return parallelBuild{}
+		return unimportedParentBuild{}
 	}
 	if recent, err := engine.SignRecently(view, header); err != nil || recent {
-		return parallelBuild{}
+		return unimportedParentBuild{}
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	parent, err := w.unimportedParent(ctx, ev)
 	if err != nil || w.chain.CurrentBlock().Hash() != header.ParentHash {
 		cancel()
-		return parallelBuild{}
+		return unimportedParentBuild{}
 	}
 	select {
 	case <-ev.Result:
 		cancel()
-		return parallelBuild{} // Import finished while preparing the overlay.
+		return unimportedParentBuild{} // Import finished while preparing the overlay.
 	default:
 	}
 	// Only the scheduler reads Core's result. Forward the single error to
 	// commitWork so cancellation cannot consume an import failure.
 	outcome := make(chan error, 1)
 	parent.importResult = outcome
-	return parallelBuild{
+	return unimportedParentBuild{
 		work:   parent,
 		parent: parent.header, submitted: parent.submitted, cancel: cancel,
 		importResult: ev.Result, outcome: outcome,
@@ -81,7 +81,7 @@ func (w *worker) unimportedParent(ctx context.Context, ev core.BlockImportStarte
 	}
 	return &parentContext{
 		header:         header,
-		chain:          core.NewUnimportedHeaderChain(w.chain, block).WithParentState(ctx, statedb),
+		chain:          core.NewUnimportedParentView(w.chain, block).WithParentState(ctx, statedb),
 		candidateState: statedb,
 		importResult:   ev.Result,
 		submitted:      make(chan bool, 1), // A superseded build must not block reporting its result.
@@ -91,7 +91,7 @@ func (w *worker) unimportedParent(ctx context.Context, ev core.BlockImportStarte
 	}, nil
 }
 
-func (b *parallelBuild) finishImport(err error) {
+func (b *unimportedParentBuild) finishImport(err error) {
 	b.importResult = nil
 	if err != nil {
 		b.cancel()
@@ -100,16 +100,16 @@ func (b *parallelBuild) finishImport(err error) {
 	close(b.outcome)
 }
 
-func (b *parallelBuild) reset() {
+func (b *unimportedParentBuild) reset() {
 	if b.cancel != nil {
 		b.cancel()
 	}
-	*b = parallelBuild{}
+	*b = unimportedParentBuild{}
 }
 
 // handlesHead preserves work on the expected parent, even if submission
 // finished first. The separate head subscription can still deliver its ancestor.
-func (b *parallelBuild) handlesHead(head *types.Header, chain *core.BlockChain) bool {
+func (b *unimportedParentBuild) handlesHead(head *types.Header, chain *core.BlockChain) bool {
 	if b.parent == nil {
 		return false
 	}
@@ -123,7 +123,7 @@ func (b *parallelBuild) handlesHead(head *types.Header, chain *core.BlockChain) 
 
 // finish returns the suppressed head for ordinary building on failure.
 // If the head event hasn't arrived yet, it will trigger ordinary work itself.
-func (b *parallelBuild) finish(submitted bool) *types.Header {
+func (b *unimportedParentBuild) finish(submitted bool) *types.Header {
 	parent, seen := b.parent, b.headSeen
 	b.reset()
 	if submitted {

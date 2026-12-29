@@ -503,7 +503,7 @@ func (w *worker) newWorkLoop(recommit time.Duration) {
 		minRecommit = recommit // minimal resubmit interval specified by user.
 		timestamp   int64      // timestamp for each round of sealing.
 		imports     chan core.BlockImportStartedEvent
-		parallel    parallelBuild
+		activeBuild unimportedParentBuild
 	)
 	engine, _ := w.engine.(*parlia.Parlia)
 	if w.config.BALParallelBuild && engine != nil {
@@ -520,9 +520,9 @@ func (w *worker) newWorkLoop(recommit time.Duration) {
 	defer timer.Stop()
 	<-timer.C // discard the initial tick
 
-	defer parallel.reset()
+	defer activeBuild.reset()
 	interrupt := func(reason int32) {
-		parallel.reset()
+		activeBuild.reset()
 		if interruptCh != nil {
 			interruptCh <- reason
 			close(interruptCh)
@@ -575,31 +575,31 @@ func (w *worker) newWorkLoop(recommit time.Duration) {
 			commit(nil)
 
 		case ev := <-imports:
-			next := w.prepareParallelBuild(engine, ev, parallel.parent)
+			next := w.prepareUnimportedParentBuild(engine, ev, activeBuild.parent)
 			if next.work == nil {
 				continue
 			}
 			interrupt(commitInterruptNewHead)
-			parallel = next
+			activeBuild = next
 			timer.Stop()
 			timestamp = time.Now().Unix()
 			commit(next.work)
 
-		case err := <-parallel.importResult:
-			parallel.finishImport(err)
+		case err := <-activeBuild.importResult:
+			activeBuild.finishImport(err)
 
 		case head := <-w.chainHeadCh:
 			if !w.isRunning() {
 				continue
 			}
 			clearPending(head.Header.Number.Uint64())
-			if !parallel.handlesHead(head.Header, w.chain) {
+			if !activeBuild.handlesHead(head.Header, w.chain) {
 				buildOnHead(head.Header)
 			}
 
-		case ok := <-parallel.submitted:
+		case ok := <-activeBuild.submitted:
 			timer.Reset(recommit)
-			if retry := parallel.finish(ok); retry != nil && w.isRunning() && !w.syncing.Load() && w.chain.CurrentBlock().Hash() == retry.Hash() {
+			if retry := activeBuild.finish(ok); retry != nil && w.isRunning() && !w.syncing.Load() && w.chain.CurrentBlock().Hash() == retry.Hash() {
 				buildOnHead(retry)
 			}
 

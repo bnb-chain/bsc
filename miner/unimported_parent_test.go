@@ -71,9 +71,9 @@ func TestUnimportedParentStateIsIsolatedAcrossBuilds(t *testing.T) {
 	require.Equal(t, uint64(7), ctx.candidateState.GetBalance(account).Uint64())
 }
 
-func TestParallelBuildFinish(t *testing.T) {
+func TestUnimportedParentBuildFinish(t *testing.T) {
 	header := &types.Header{}
-	b := parallelBuild{work: &parentContext{header: header}, parent: header, headSeen: true}
+	b := unimportedParentBuild{work: &parentContext{header: header}, parent: header, headSeen: true}
 	require.Nil(t, b.finish(true))
 	require.Nil(t, b.work)
 	require.Same(t, header, b.parent)
@@ -238,21 +238,21 @@ func TestSealCandidateAfterParentImport(t *testing.T) {
 // TestCommitWorkOnUnimportedParent compares two builds of the same Parlia
 // slot. Only the first build starts before its signed parent is imported.
 func TestCommitWorkOnUnimportedParent(t *testing.T) {
-	t.Run("Ptolemy", parallelBuildTest{}.run)
-	t.Run("PtolemyAndAmsterdam", parallelBuildTest{amsterdam: true}.run)
-	t.Run("sealed BidBlock", parallelBuildTest{bidBlock: true}.run)
-	t.Run("sealed BidBlock with incorrect BAL", parallelBuildTest{bidBlock: true, invalidBAL: true}.run)
-	t.Run("BidBlock after local assembly failure", parallelBuildTest{failAssembly: true}.run)
+	t.Run("Ptolemy", unimportedParentBuildTest{}.run)
+	t.Run("PtolemyAndAmsterdam", unimportedParentBuildTest{amsterdam: true}.run)
+	t.Run("sealed BidBlock", unimportedParentBuildTest{bidBlock: true}.run)
+	t.Run("sealed BidBlock with incorrect BAL", unimportedParentBuildTest{bidBlock: true, invalidBAL: true}.run)
+	t.Run("BidBlock after local assembly failure", unimportedParentBuildTest{failAssembly: true}.run)
 }
 
-type parallelBuildTest struct {
+type unimportedParentBuildTest struct {
 	amsterdam    bool
 	bidBlock     bool
 	invalidBAL   bool
 	failAssembly bool
 }
 
-func (tc parallelBuildTest) run(t *testing.T) {
+func (tc unimportedParentBuildTest) run(t *testing.T) {
 	t.Helper()
 	parentNumber := uint64(1)
 	if tc.bidBlock {
@@ -389,7 +389,7 @@ func (tc parallelBuildTest) run(t *testing.T) {
 		// Keep both nonces pending until the BidBlock consumes the first one.
 		require.NoError(t, pool.Add([]*types.Transaction{parent.Transactions()[0]}, true)[0])
 	} else {
-		testBALParallelBuildScheduling(t, parent, newChain)
+		testUnimportedParentBuildScheduling(t, parent, newChain)
 	}
 	tx := types.MustSignNewTx(testUserKey, signer, &types.LegacyTx{Nonce: parentNumber - 1, To: &contract, Gas: 1_000_000, GasPrice: big.NewInt(params.InitialBaseFee)})
 	require.NoError(t, pool.Add([]*types.Transaction{tx}, true)[0])
@@ -531,7 +531,7 @@ func (tc parallelBuildTest) run(t *testing.T) {
 	require.Equal(t, parent.ParentHash(), stored.GetState(contract, common.Hash{31: 1}))
 }
 
-func (tc parallelBuildTest) addBidBlock(t *testing.T, w *worker, tx *types.Transaction) *types.Block {
+func (tc unimportedParentBuildTest) addBidBlock(t *testing.T, w *worker, tx *types.Transaction) *types.Block {
 	t.Helper()
 	engine := w.engine.(*parlia.Parlia)
 	parent := w.importedParent(w.chain.CurrentBlock())
@@ -566,7 +566,7 @@ func (tc parallelBuildTest) addBidBlock(t *testing.T, w *worker, tx *types.Trans
 }
 
 // winningBidBlockTask lets the validator select a private transfer over an empty local block.
-func (tc parallelBuildTest) winningBidBlockTask(t *testing.T, w *worker, signer types.Signer) *task {
+func (tc unimportedParentBuildTest) winningBidBlockTask(t *testing.T, w *worker, signer types.Signer) *task {
 	t.Helper()
 	tx := types.MustSignNewTx(testUserKey, signer, &types.LegacyTx{
 		To: &testBankAddress, Value: big.NewInt(1), Gas: 250_000, GasPrice: big.NewInt(params.InitialBaseFee),
@@ -607,7 +607,7 @@ func startTestScheduler(chain *core.BlockChain, engine *parlia.Parlia, enabled b
 	return w
 }
 
-func testBALParallelBuildScheduling(t *testing.T, parent *types.Block, newChain func(*testing.T, *core.BlockChainConfig) (*core.BlockChain, *parlia.Parlia)) {
+func testUnimportedParentBuildScheduling(t *testing.T, parent *types.Block, newChain func(*testing.T, *core.BlockChainConfig) (*core.BlockChain, *parlia.Parlia)) {
 	t.Helper()
 	// Exercise the scheduler with the same signed parent. Control the order
 	// in which commitWork reports its result and Core announces the new head.

@@ -23,14 +23,14 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestUnimportedHeaderChainLookups(t *testing.T) {
+func TestUnimportedParentViewLookups(t *testing.T) {
 	chain, blocks, _, _ := balReplayTestChain(t, rawdb.PathScheme)
 	base, parent, child := chain.CurrentHeader(), blocks[0], blocks[1].Header()
 	competingHeader := parent.Header()
 	competingHeader.Time++
 	competing := parent.WithSeal(competingHeader)
-	view := NewUnimportedHeaderChain(chain, parent)
-	other := NewUnimportedHeaderChain(chain, competing)
+	view := NewUnimportedParentView(chain, parent)
+	other := NewUnimportedParentView(chain, competing)
 
 	require.Equal(t, base.Hash(), view.CurrentHeader().Hash())
 	require.Nil(t, chain.GetHeaderByHash(parent.Hash()))
