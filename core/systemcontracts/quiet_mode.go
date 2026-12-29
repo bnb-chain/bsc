@@ -12,12 +12,12 @@ import (
 )
 
 var (
-	QuietModeControllerAddr  = common.HexToAddress(QuietModeContract)
-	QuietModeSessionSlot     = common.Hash{31: 2}
-	QuietModeExpirySlot      = common.Hash{31: 3}
-	QuietModeAppointmentSlot = common.Hash{31: 6}
-	QuietModeActivateID      = [4]byte(crypto.Keccak256([]byte("activate(uint256,uint256,uint256,uint256,bytes)")))
-	QuietModeRenewID         = [4]byte(crypto.Keccak256([]byte("renew(uint256,uint256,uint256,uint256,uint256,bytes)")))
+	QuietModeControllerAddr    = common.HexToAddress(QuietModeContract)
+	QuietModeSessionSlot       = common.Hash{31: 2}
+	QuietModeExpirySlot        = common.Hash{31: 3}
+	QuietModeApprovalEpochSlot = common.Hash{31: 6}
+	QuietModeActivateID        = [4]byte(crypto.Keccak256([]byte("activate(uint256,uint256,uint256,bytes)")))
+	QuietModeRenewID           = [4]byte(crypto.Keccak256([]byte("renew(uint256,uint256,uint256,uint256,bytes)")))
 )
 
 // IsQuietModeInstallation identifies the Ptolemy block that installs the controller.

@@ -60,10 +60,10 @@ func newQuietModeWorker(t *testing.T, amsterdam bool) *worker {
 		wallet:                       {Code: code, Nonce: 1},
 		params.HistoryStorageAddress: {Code: params.HistoryStorageCode, Nonce: 1},
 		systemcontracts.QuietModeControllerAddr: {Code: systemcontracts.QuietModeControllerCode(), Nonce: 1, Storage: map[common.Hash]common.Hash{
-			{}:                                       common.BytesToHash(wallet.Bytes()),
-			systemcontracts.QuietModeAppointmentSlot: common.BigToHash(common.Big1),
-			systemcontracts.QuietModeSessionSlot:     common.BigToHash(common.Big1),
-			systemcontracts.QuietModeExpirySlot:      common.BigToHash(big.NewInt(quietModeExpiry)),
+			{}: common.BytesToHash(wallet.Bytes()),
+			systemcontracts.QuietModeApprovalEpochSlot: common.BigToHash(common.Big1),
+			systemcontracts.QuietModeSessionSlot:       common.BigToHash(common.Big1),
+			systemcontracts.QuietModeExpirySlot:        common.BigToHash(big.NewInt(quietModeExpiry)),
 		}},
 	}}
 	db := rawdb.NewMemoryDatabase()
@@ -79,14 +79,14 @@ func newQuietModeWorker(t *testing.T, amsterdam bool) *worker {
 	return &worker{chain: chain, chainConfig: &config, engine: engine, config: testConfig, coinbase: testBankAddress}
 }
 
-func quietModeRenewal(t *testing.T, validAfter, deadline int64, signature byte) []byte {
+func quietModeRenewal(t *testing.T, deadline int64, signature byte) []byte {
 	t.Helper()
 	word, err := abi.NewType("uint256", "", nil)
 	require.NoError(t, err)
 	sigs, err := abi.NewType("bytes", "", nil)
 	require.NoError(t, err)
-	args := abi.Arguments{{Type: word}, {Type: word}, {Type: word}, {Type: word}, {Type: word}, {Type: sigs}}
-	data, err := args.Pack(common.Big1, common.Big1, big.NewInt(quietModeExpiry), big.NewInt(validAfter), big.NewInt(deadline), []byte{signature})
+	args := abi.Arguments{{Type: word}, {Type: word}, {Type: word}, {Type: word}, {Type: sigs}}
+	data, err := args.Pack(common.Big1, common.Big1, big.NewInt(quietModeExpiry), big.NewInt(deadline), []byte{signature})
 	require.NoError(t, err)
 	return append(systemcontracts.QuietModeRenewID[:], data...)
 }
@@ -102,17 +102,12 @@ func TestQuietModeRequestQueue(t *testing.T) {
 	}
 	check(parlia.QuietEmpty)
 	require.Error(t, m.SubmitQuietModeRequest([]byte{1}))
-	require.ErrorContains(t, m.SubmitQuietModeRequest(quietModeRenewal(t, quietModeStart, quietModeStart+1801, 1)), "InvalidApproval")
-	require.ErrorContains(t, m.SubmitQuietModeRequest(quietModeRenewal(t, quietModeStart+60, quietModeExpiry, 0)), "InvalidApproval")
+	require.ErrorContains(t, m.SubmitQuietModeRequest(quietModeRenewal(t, quietModeExpiry, 0)), "InvalidApproval")
 	check(parlia.QuietEmpty)
-	future := quietModeRenewal(t, quietModeStart+60, quietModeExpiry, 1)
-	require.NoError(t, m.SubmitQuietModeRequest(future))
-	check(parlia.QuietNotYetValid)
-	request := quietModeRenewal(t, quietModeStart, quietModeExpiry, 1)
-	require.ErrorContains(t, m.SubmitQuietModeRequest(request), "already queued")
-	require.NoError(t, m.SubmitQuietModeRequest(nil))
+	request := quietModeRenewal(t, quietModeExpiry, 1)
 	require.NoError(t, m.SubmitQuietModeRequest(request))
 	require.NoError(t, m.SubmitQuietModeRequest(request))
+	require.ErrorContains(t, m.SubmitQuietModeRequest(quietModeRenewal(t, quietModeExpiry-1, 1)), "already queued")
 	request[0] ^= 0xff
 	check(parlia.QuietPending)
 	env, err := w.prepareWork(&generateParams{coinbase: testBankAddress}, false)
@@ -123,10 +118,10 @@ func TestQuietModeRequestQueue(t *testing.T) {
 	check(parlia.QuietEmpty)
 	// Valid at the head, but expired at the candidate's actual timestamp.
 	require.Greater(t, env.header.Time, w.chain.CurrentBlock().Time)
-	expiring := quietModeRenewal(t, quietModeStart, int64(env.header.Time), 1)
+	expiring := quietModeRenewal(t, int64(env.header.Time), 1)
 	require.ErrorContains(t, m.SubmitQuietModeRequest(expiring), "Expired")
 	// Clearing the queue cannot cancel an already selected request.
-	require.Equal(t, quietModeRenewal(t, quietModeStart, quietModeExpiry, 1), env.quietModeRequest)
+	require.Equal(t, quietModeRenewal(t, quietModeExpiry, 1), env.quietModeRequest)
 	block, _, err := w.assembleBlock(env, env.header, &types.Body{})
 	require.NoError(t, err)
 	require.True(t, systemcontracts.IsQuietModeRequestTx(block.Transactions()[0]))
@@ -152,7 +147,7 @@ func TestQuietModeRejectedRequestFallback(t *testing.T) {
 		defer clean.discard()
 		want, wantReceipts, err := w.assembleBlock(clean, clean.header, &types.Body{})
 		require.NoError(t, err)
-		require.NoError(t, m.SubmitQuietModeRequest(quietModeRenewal(t, quietModeStart, quietModeExpiry, 1)))
+		require.NoError(t, m.SubmitQuietModeRequest(quietModeRenewal(t, quietModeExpiry, 1)))
 		env, err := w.prepareWork(params, false)
 		require.NoError(t, err)
 		defer env.discard()
@@ -182,7 +177,7 @@ func TestQuietModeRejectedRequestFallback(t *testing.T) {
 
 		// Force a rejected wallet approval after selection. The fallback must
 		// match a block built without the request, even with Amsterdam's BAL.
-		env.quietModeRequest = quietModeRenewal(t, quietModeStart, quietModeExpiry, 0)
+		env.quietModeRequest = quietModeRenewal(t, quietModeExpiry, 0)
 		originalState := env.state
 		got, receipts, err := w.assembleBlock(env, env.header, &types.Body{})
 		require.NoError(t, err)
@@ -198,7 +193,7 @@ func TestQuietModeRejectedRequestFallback(t *testing.T) {
 func TestQuietModeSigningErrorPropagates(t *testing.T) {
 	w := newQuietModeWorker(t, false)
 	m := &Miner{worker: w, engine: w.engine}
-	require.NoError(t, m.SubmitQuietModeRequest(quietModeRenewal(t, quietModeStart, quietModeExpiry, 1)))
+	require.NoError(t, m.SubmitQuietModeRequest(quietModeRenewal(t, quietModeExpiry, 1)))
 	env, err := w.prepareWork(&generateParams{coinbase: testBankAddress}, false)
 	require.NoError(t, err)
 	defer env.discard()
@@ -223,7 +218,7 @@ func TestQuietModeWorkerTransactions(t *testing.T) {
 	require.ErrorIs(t, err, errQuietModeUpgrade)
 	require.Nil(t, simulated)
 	request := &types.LegacyTx{
-		To: &systemcontracts.QuietModeControllerAddr, Gas: 1_000_000, Data: quietModeRenewal(t, quietModeStart, quietModeExpiry, 1),
+		To: &systemcontracts.QuietModeControllerAddr, Gas: 1_000_000, Data: quietModeRenewal(t, quietModeExpiry, 1),
 	}
 	signer := types.LatestSigner(w.chainConfig)
 	tx := types.MustSignNewTx(testBankKey, signer, request)

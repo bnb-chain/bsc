@@ -97,37 +97,35 @@ func TestQuietModeGovernance(t *testing.T) {
 		call(voter, governor, nil, "execute", []string{"uint256"}, id)
 		return s.Logs()[start:]
 	}
-	check := func(wallet common.Address, appointment int64) {
+	check := func(wallet common.Address, epoch int64) {
 		t.Helper()
 		require.Equal(t, wallet, common.BytesToAddress(call(voter, controller, nil, "council", nil)))
-		require.Equal(t, big.NewInt(appointment), new(big.Int).SetBytes(call(voter, controller, nil, "appointmentID", nil)))
+		require.Equal(t, big.NewInt(epoch), new(big.Int).SetBytes(call(voter, controller, nil, "approvalEpoch", nil)))
 	}
-	appoint := func(wallet common.Address, appointment int64) {
+	appoint := func(wallet common.Address, epoch int64) {
 		t.Helper()
 		logs := propose(wallet)
 		i := slices.IndexFunc(logs, func(l *types.Log) bool { return l.Address == controller })
 		require.GreaterOrEqual(t, i, 0)
 		require.Equal(t, []common.Hash{
 			crypto.Keccak256Hash([]byte("CouncilAppointed(uint256,address)")),
-			common.BigToHash(big.NewInt(appointment)), common.BytesToHash(wallet[:]),
+			common.BigToHash(big.NewInt(epoch)), common.BytesToHash(wallet[:]),
 		}, logs[i].Topics)
 		require.Empty(t, logs[i].Data)
-		check(wallet, appointment)
+		check(wallet, epoch)
 	}
 
 	first := common.HexToAddress("0x6001")
-	second := common.HexToAddress("0x6002")
 	s.SetCode(first, testWalletCode(), tracing.CodeChangeUnspecified)
-	s.SetCode(second, testWalletCode(), tracing.CodeChangeUnspecified)
 	appoint(first, 1)
 
-	// Appointing an EOA must leave the active wallet and appointment unchanged.
-	logs := propose(voter)
+	// A failed appointment must leave the active wallet and approval epoch unchanged.
+	logs := propose(common.Address{})
 	i := slices.IndexFunc(logs, func(l *types.Log) bool { return l.Address == hub })
 	require.GreaterOrEqual(t, i, 0)
 	require.Equal(t, []common.Hash{crypto.Keccak256Hash([]byte("failReasonWithBytes(bytes)"))}, logs[i].Topics)
 	require.Equal(t, encode(t, []string{"bytes"}, callData(t, "InvalidCouncil", nil)), logs[i].Data)
 	require.False(t, slices.ContainsFunc(logs, func(l *types.Log) bool { return l.Address == controller }))
 	check(first, 1)
-	appoint(second, 2)
+	appoint(voter, 2)
 }

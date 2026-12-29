@@ -25,7 +25,7 @@ const quietModeTxGas uint64 = 1_000_000
 var ErrQuietModeTransition = errors.New("local quiet mode transition rejected")
 
 // ValidateQuietModeRequest checks the canonical ABI encoding of a controller
-// transition. The appointed wallet interprets the opaque ERC-1271 signature.
+// transition. The controller verifies the signature against the appointed council.
 func ValidateQuietModeRequest(data []byte) error {
 	if len(data) < 4 {
 		return errors.New("missing quiet mode request selector")
@@ -33,9 +33,9 @@ func ValidateQuietModeRequest(data []byte) error {
 	var headSize byte
 	switch [4]byte(data) {
 	case systemcontracts.QuietModeActivateID:
-		headSize = 5 * 32
+		headSize = 4 * 32
 	case systemcontracts.QuietModeRenewID:
-		headSize = 6 * 32
+		headSize = 5 * 32
 	default:
 		return errors.New("invalid quiet mode request selector")
 	}
@@ -89,8 +89,6 @@ const (
 	QuietPending                   QuietModeStatus = "Pending"
 	QuietInsufficientAuthorization QuietModeStatus = "InsufficientAuthorization"
 	QuietInsufficientReserve       QuietModeStatus = "InsufficientReserve"
-	QuietNotYetValid               QuietModeStatus = "NotYetValid"
-	QuietWaitingForRenewal         QuietModeStatus = "WaitingForRenewalWindow"
 	QuietInvalidApproval           QuietModeStatus = "InvalidApproval"
 	QuietInvalidRequest            QuietModeStatus = "InvalidRequest"
 	QuietExpired                   QuietModeStatus = "Expired"
@@ -98,10 +96,8 @@ const (
 )
 
 var (
-	approvalNotYetValid  = [4]byte(crypto.Keccak256([]byte("ApprovalNotYetValid()")))
-	reserveTooLow        = [4]byte(crypto.Keccak256([]byte("ReserveTooLow()")))
-	invalidApproval      = [4]byte(crypto.Keccak256([]byte("InvalidApproval()")))
-	renewalWindowNotOpen = [4]byte(crypto.Keccak256([]byte("RenewalWindowNotOpen()")))
+	reserveTooLow   = [4]byte(crypto.Keccak256([]byte("ReserveTooLow()")))
+	invalidApproval = [4]byte(crypto.Keccak256([]byte("InvalidApproval()")))
 )
 
 // QuietModeRequestStatus checks the parent and simulates on a copy. Status
@@ -130,7 +126,7 @@ func (p *Parlia) quietModeStatus(chain consensus.ChainHeaderReader, header *type
 	session := common.Hash(request[36:68])
 	current := parentState.GetState(controller, systemcontracts.QuietModeSessionSlot)
 	// Renewal has one additional ABI word (previousExpiry) before deadline.
-	deadlineOffset := 4 + 3*32
+	deadlineOffset := 4 + 2*32
 	if renew {
 		deadlineOffset += 32
 	}
@@ -152,7 +148,7 @@ func (p *Parlia) quietModeStatus(chain consensus.ChainHeaderReader, header *type
 	if deadline.Cmp(uint256.NewInt(header.Time).Bytes32()) <= 0 {
 		return QuietExpired, core.QuietModeStateError(parentState)
 	}
-	if appointment := parentState.GetState(controller, systemcontracts.QuietModeAppointmentSlot); appointment == (common.Hash{}) || appointment != common.Hash(request[4:36]) {
+	if epoch := parentState.GetState(controller, systemcontracts.QuietModeApprovalEpochSlot); epoch == (common.Hash{}) || epoch != common.Hash(request[4:36]) {
 		return QuietInvalidApproval, core.QuietModeStateError(parentState)
 	}
 	if !renew && systemcontracts.InQuietSession(parentState, parent.Time) {
@@ -192,14 +188,10 @@ func (p *Parlia) quietModeStatus(chain consensus.ChainHeaderReader, header *type
 	}
 	if errors.Is(err, vm.ErrExecutionReverted) && len(result) == 4 {
 		switch [4]byte(result) {
-		case approvalNotYetValid:
-			return QuietNotYetValid, nil
 		case reserveTooLow:
 			return QuietInsufficientReserve, nil
 		case invalidApproval:
 			return QuietInvalidApproval, nil
-		case renewalWindowNotOpen:
-			return QuietWaitingForRenewal, nil
 		}
 	}
 	return QuietInvalidRequest, nil

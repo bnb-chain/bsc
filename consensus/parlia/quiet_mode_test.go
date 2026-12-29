@@ -41,9 +41,9 @@ const quietModeTestABI = `[
 {"type":"function","name":"updateParam","inputs":[{"type":"string"},{"type":"bytes"}]},
 {"type":"function","name":"invalidateApprovals","inputs":[]},
 {"type":"function","name":"setAuthorization","inputs":[{"type":"bool"}]},
-{"type":"function","name":"approvalDigest","inputs":[{"type":"uint256"},{"type":"uint256"},{"type":"uint8"},{"type":"uint256"},{"type":"uint256"},{"type":"uint256"}]},
-{"type":"function","name":"activate","inputs":[{"type":"uint256"},{"type":"uint256"},{"type":"uint256"},{"type":"uint256"},{"type":"bytes"}]},
-{"type":"function","name":"renew","inputs":[{"type":"uint256"},{"type":"uint256"},{"type":"uint256"},{"type":"uint256"},{"type":"uint256"},{"type":"bytes"}]}
+{"type":"function","name":"approvalDigest","inputs":[{"type":"uint256"},{"type":"uint256"},{"type":"uint8"},{"type":"uint256"},{"type":"uint256"}]},
+{"type":"function","name":"activate","inputs":[{"type":"uint256"},{"type":"uint256"},{"type":"uint256"},{"type":"bytes"}]},
+{"type":"function","name":"renew","inputs":[{"type":"uint256"},{"type":"uint256"},{"type":"uint256"},{"type":"uint256"},{"type":"bytes"}]}
 ]`
 
 func TestValidateQuietModeRequest(t *testing.T) {
@@ -51,7 +51,7 @@ func TestValidateQuietModeRequest(t *testing.T) {
 	require.NoError(t, err)
 	for _, method := range []string{"activate", "renew"} {
 		t.Run(method, func(t *testing.T) {
-			args := []any{common.Big1, common.Big1, common.Big1, common.Big1}
+			args := []any{common.Big1, common.Big1, common.Big1}
 			if method == "renew" {
 				args = append(args, common.Big1)
 			}
@@ -226,12 +226,11 @@ func testQuietModeBlocks(t *testing.T, amsterdam bool) {
 		id := new(big.Int).SetUint64(session)
 		previous := new(big.Int).SetUint64(previousExpiry)
 		until := new(big.Int).SetUint64(deadline)
-		after := new(big.Int).SetUint64(deadline - min(deadline, uint64(1800)))
-		digest := call(open(h), h, common.Address{}, "approvalDigest", common.Big1, id, operation, previous, after, until)
+		digest := call(open(h), h, common.Address{}, "approvalDigest", common.Big1, id, operation, previous, until)
 		if operation == 2 {
-			return pack("renew", common.Big1, id, previous, after, until, digest)
+			return pack("renew", common.Big1, id, previous, until, digest)
 		}
-		return pack("activate", common.Big1, id, after, until, digest)
+		return pack("activate", common.Big1, id, until, digest)
 	}
 	candidate := func(h *types.Header, timestamp uint64) *types.Header {
 		slot := h.Number.Uint64() + 1
@@ -351,7 +350,6 @@ func testQuietModeBlocks(t *testing.T, amsterdam bool) {
 	})
 	activation := request(parent, 1, 0, start+10)
 	t.Run("cancelQueuedApproval", func(t *testing.T) {
-		// The Safe can invalidate an approval while it is queued.
 		s := open(parent)
 		header := candidate(parent, start)
 		status, err := engine.QuietModeRequestStatus(chain, header, s, activation)
@@ -361,7 +359,7 @@ func testQuietModeBlocks(t *testing.T, amsterdam bool) {
 		status, err = engine.QuietModeRequestStatus(chain, header, s, activation)
 		require.NoError(t, err)
 		require.Equal(t, QuietInvalidApproval, status)
-		require.Equal(t, common.BigToHash(big.NewInt(2)), s.GetState(controller, systemcontracts.QuietModeAppointmentSlot))
+		require.Equal(t, common.BigToHash(big.NewInt(2)), s.GetState(controller, systemcontracts.QuietModeApprovalEpochSlot))
 		for _, v := range validators[:2] {
 			require.Equal(t, common.BigToHash(common.Big1), s.GetState(controller, systemcontracts.QuietModeAuthorizationSlot(v)))
 		}
@@ -576,11 +574,10 @@ func testQuietModeBlocks(t *testing.T, amsterdam bool) {
 		require.Contains(t, dirty, controller)
 	})
 	expiry := uint64(start + duration)
-	checkStatus(parent, expiry-window-1, request(parent, 1, expiry, expiry-1), QuietWaitingForRenewal)
-	checkStatus(parent, expiry-window-1, request(parent, 1, expiry, expiry), QuietNotYetValid)
+	checkStatus(parent, start+1, request(parent, 1, expiry, start+1), QuietExpired)
 	badRenewal := request(parent, 1, expiry, expiry)
 	badRenewal[len(badRenewal)-1] ^= 1
-	checkStatus(parent, expiry-window-1, badRenewal, QuietInvalidApproval)
+	checkStatus(parent, expiry-window, badRenewal, QuietInvalidApproval)
 	for i := 0; i < 3; i++ {
 		// A roster change leaves only two of four grants. Both the producer
 		// and the importing node must still accept a valid renewal.
@@ -588,12 +585,13 @@ func testQuietModeBlocks(t *testing.T, amsterdam bool) {
 			cacheHeader(parent, append(slices.Clone(validators), common.HexToAddress("0x6004")))
 		}
 		renewal := request(parent, 1, expiry, expiry)
+		checkStatus(parent, expiry-window-1, renewal, QuietInvalidRequest)
 		checkStatus(parent, expiry-window, renewal, QuietPending)
 		checkStatus(parent, expiry, renewal, QuietExpired)
 		block, err := assemble(parent, expiry-window, renewal)
 		require.NoError(t, err)
 		parent, _ = importBlock(parent, block)
-		checkStatus(parent, expiry-window+1, renewal, QuietConsumed)
+		checkStatus(parent, parent.Time+1, renewal, QuietConsumed)
 		expiry += duration
 		require.Equal(t, common.BigToHash(new(big.Int).SetUint64(expiry)), open(parent).GetState(controller, systemcontracts.QuietModeExpirySlot))
 	}

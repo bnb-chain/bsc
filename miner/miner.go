@@ -245,7 +245,7 @@ func (miner *Miner) SubmitQuietModeRequest(data []byte) error {
 
 func liveQuietModeRequest(status parlia.QuietModeStatus) bool {
 	switch status {
-	case parlia.QuietPending, parlia.QuietNotYetValid, parlia.QuietInsufficientAuthorization, parlia.QuietInsufficientReserve, parlia.QuietWaitingForRenewal:
+	case parlia.QuietPending, parlia.QuietInsufficientAuthorization, parlia.QuietInsufficientReserve:
 		return true
 	default:
 		return false
