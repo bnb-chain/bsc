@@ -149,6 +149,18 @@ func TestSystemContractQueriesOnParentPostState(t *testing.T) {
 		require.ErrorContains(t, err, vm.ErrExecutionReverted.Error())
 	})
 
+	// Only the speculative path rejects a limit that cannot fit in an int.
+	oversized := new(big.Int).Lsh(big.NewInt(1), 63)
+	check(systemcontracts.StakeHubContract, program.New().ReturnViaCodeCopy(oversized.FillBytes(make([]byte, 32))).Bytes(), func(q queryParent) {
+		limit, err := p.getMaxElectedValidators(q)
+		if q.reader != nil {
+			require.ErrorContains(t, err, "invalid maxElectedValidators")
+			return
+		}
+		require.NoError(t, err)
+		require.Equal(t, oversized, limit)
+	})
+
 	t.Run("candidate query limits", func(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
@@ -169,7 +181,7 @@ func TestSystemContractQueriesOnParentPostState(t *testing.T) {
 		backend.gasCap = 1_000_000
 		tighter, err := p.getMaxElectedValidators(q)
 		require.NoError(t, err)
-		require.Equal(t, params.SystemTxsGasHardLimit-backend.gasCap, bounded.Uint64()-tighter.Uint64())
+		require.Equal(t, candidateQueryGasLimit-backend.gasCap, bounded.Uint64()-tighter.Uint64())
 
 		backend.onCall = func(context.Context) { cancel() }
 		_, err = p.getMaxElectedValidators(q)

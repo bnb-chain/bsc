@@ -4,7 +4,6 @@ import (
 	"container/heap"
 	"errors"
 	"math/big"
-	"strconv"
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core"
@@ -23,14 +22,6 @@ func sameDayInUTC(first, second uint64) bool {
 
 func isBreatheBlock(lastBlockTime, blockTime uint64) bool {
 	return lastBlockTime != 0 && !sameDayInUTC(lastBlockTime, blockTime)
-}
-
-// updatesValidatorSet reports whether this block runs the daily election.
-// The Feynman activation block initializes the election contracts instead.
-func (p *Parlia) updatesValidatorSet(header, parent *types.Header) bool {
-	return p.chainConfig.IsFeynman(header.Number, header.Time) &&
-		isBreatheBlock(parent.Time, header.Time) &&
-		!p.chainConfig.IsOnFeynman(header.Number, parent.Time, header.Time)
 }
 
 // initializeFeynmanContract initialize new contracts of Feynman fork.
@@ -113,11 +104,6 @@ func (p *Parlia) updateValidatorSetV2(state vm.StateDB, header *types.Header, pa
 		return err
 	}
 
-	// The candidate BAL is unverified. Check the limit before converting it to a slice length.
-	if parent.reader != nil && maxElectedValidators.BitLen() >= strconv.IntSize {
-		return errors.New("invalid maxElectedValidators in candidate parent state")
-	}
-
 	// 2. sort by voting power
 	eValidators, eVotingPowers, eVoteAddrs := getTopValidatorsByVotingPower(validatorItems, maxElectedValidators)
 
@@ -186,6 +172,9 @@ func (p *Parlia) getMaxElectedValidators(parent queryParent) (maxElectedValidato
 		return nil, err
 	}
 
+	if err := parent.checkCandidateElectionLimit(maxElectedValidators); err != nil {
+		return nil, err
+	}
 	return maxElectedValidators, nil
 }
 

@@ -319,6 +319,9 @@ func testParliaSystemTransactionBAL(t *testing.T, amsterdam bool) {
 		_, ok := candidateChain.CandidateParentState(parent.Hash())
 		require.False(t, ok)
 		err = engine.Finalize(candidateChain, h, overlay, &types.Body{}, nil, nil, nil, nil)
+		require.ErrorIs(t, err, errCandidateViewInFinalize)
+		// A different parent must not silently fall back to the imported state.
+		_, err = engine.getMaxElectedValidators(buildQueryParent(candidateChain, parent))
 		require.ErrorIs(t, err, ErrParentNotImported)
 
 		childHeader := &types.Header{
