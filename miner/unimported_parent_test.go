@@ -227,12 +227,14 @@ func TestCommitWorkOnUnimportedParent(t *testing.T) {
 	t.Run("PtolemyAndAmsterdam", parallelBuildTest{amsterdam: true}.run)
 	t.Run("sealed BidBlock", parallelBuildTest{bidBlock: true}.run)
 	t.Run("sealed BidBlock with incorrect BAL", parallelBuildTest{bidBlock: true, invalidBAL: true}.run)
+	t.Run("BidBlock after local assembly failure", parallelBuildTest{failAssembly: true}.run)
 }
 
 type parallelBuildTest struct {
-	amsterdam  bool
-	bidBlock   bool
-	invalidBAL bool
+	amsterdam    bool
+	bidBlock     bool
+	invalidBAL   bool
+	failAssembly bool
 }
 
 func (tc parallelBuildTest) run(t *testing.T) {
@@ -295,10 +297,15 @@ func (tc parallelBuildTest) run(t *testing.T) {
 	chain, engine := newChain(t, cfg)
 	signer := types.LatestSigner(&config)
 	var systemTxs int
+	var failNextSign bool
 	engine.Authorize(testBankAddress, func(_ accounts.Account, _ string, data []byte) ([]byte, error) {
 		return crypto.Sign(crypto.Keccak256(data), testBankKey)
 	}, func(_ accounts.Account, tx *types.Transaction, _ *big.Int) (*types.Transaction, error) {
 		systemTxs++
+		if failNextSign {
+			failNextSign = false
+			return nil, errors.New("local deposit signing failed")
+		}
 		return types.SignTx(tx, signer, testBankKey)
 	})
 
@@ -416,9 +423,11 @@ func (tc parallelBuildTest) run(t *testing.T) {
 		result := make(chan error, 1)
 		ctx.importResult = result
 		before := systemTxs
-		go w.commitWork(&newWorkReq{parent: ctx})
+		failNextSign = tc.failAssembly
+		submitted := make(chan bool, 1)
+		go func() { submitted <- w.commitWork(&newWorkReq{parent: ctx}) }()
 		synctest.Wait()
-		require.Equal(t, before+1, systemTxs, "deposit must be signed before parent import")
+		require.Equal(t, before+1, systemTxs, "deposit signing must start before parent import")
 		require.Nil(t, chain.GetBlock(parent.Hash(), parent.NumberU64()))
 		require.Empty(t, w.taskCh, "candidate released before parent import")
 
@@ -429,7 +438,7 @@ func (tc parallelBuildTest) run(t *testing.T) {
 			require.ErrorContains(t, err, "access list hash mismatch, local:")
 			result <- err
 			close(result)
-			synctest.Wait()
+			require.False(t, <-submitted)
 			require.Empty(t, w.taskCh)
 			require.Equal(t, parent.ParentHash(), chain.CurrentBlock().Hash())
 			require.False(t, w.permMgr.IsAllowed(bidTask.bidBlockInfo.builder))
@@ -438,10 +447,19 @@ func (tc parallelBuildTest) run(t *testing.T) {
 		require.NoError(t, err)
 		require.False(t, open)
 		require.Equal(t, parent.Hash(), chain.CurrentBlock().Hash())
+		if tc.failAssembly {
+			// The same transaction pays exactly as much as the failed local block.
+			tc.addBidBlock(t, w, tx)
+		}
 		close(result)
-		synctest.Wait()
+		require.True(t, <-submitted) // Allow the virtual clock to advance through the bid window.
 		require.Len(t, w.taskCh, 1)
 		early := <-w.taskCh
+		if tc.failAssembly {
+			require.NotNil(t, early.bidBlockInfo)
+			child = seal(t, early)
+			return
+		}
 		require.Equal(t, parent.Hash(), early.state.GetState(contract, common.Hash{}))
 		require.Equal(t, parent.ParentHash(), early.state.GetState(contract, common.Hash{31: 1}))
 
@@ -494,18 +512,13 @@ func (tc parallelBuildTest) run(t *testing.T) {
 	require.Equal(t, parent.ParentHash(), stored.GetState(contract, common.Hash{31: 1}))
 }
 
-// winningBidBlockTask packs a private transfer with an unsigned deposit and
-// lets the validator select it over an empty local block.
-func (tc parallelBuildTest) winningBidBlockTask(t *testing.T, w *worker, signer types.Signer) *task {
+func (tc parallelBuildTest) addBidBlock(t *testing.T, w *worker, tx *types.Transaction) *types.Block {
 	t.Helper()
 	engine := w.engine.(*parlia.Parlia)
 	parent := w.importedParent(w.chain.CurrentBlock())
 	env, err := w.prepareWork(&generateParams{parent: parent, coinbase: testBankAddress}, false)
 	require.NoError(t, err)
 	defer env.discard()
-	tx := types.MustSignNewTx(testUserKey, signer, &types.LegacyTx{
-		To: &testBankAddress, Value: big.NewInt(1), Gas: 250_000, GasPrice: big.NewInt(params.InitialBaseFee),
-	})
 	env.state.SetTxContext(tx.Hash(), 0, 1)
 	_, err = w.commitTransaction(env, tx)
 	require.NoError(t, err)
@@ -530,8 +543,18 @@ func (tc parallelBuildTest) winningBidBlockTask(t *testing.T, w *worker, signer 
 	require.NoError(t, sim.preSealVerifyBidBlock(bid))
 	require.NoError(t, sim.AddBidBlock(bid.ParentHash(), bid))
 	w.bidFetcher = sim
+	return block
+}
+
+// winningBidBlockTask lets the validator select a private transfer over an empty local block.
+func (tc parallelBuildTest) winningBidBlockTask(t *testing.T, w *worker, signer types.Signer) *task {
+	t.Helper()
+	tx := types.MustSignNewTx(testUserKey, signer, &types.LegacyTx{
+		To: &testBankAddress, Value: big.NewInt(1), Gas: 250_000, GasPrice: big.NewInt(params.InitialBaseFee),
+	})
+	block := tc.addBidBlock(t, w, tx)
 	defer func() { w.bidFetcher = nil }() // Only the parent slot has bids.
-	require.True(t, w.commitWork(&newWorkReq{parent: parent}))
+	require.True(t, w.commitWork(&newWorkReq{parent: w.importedParent(w.chain.CurrentBlock())}))
 	require.Len(t, w.taskCh, 1)
 	win := <-w.taskCh
 	require.NotNil(t, win.bidBlockInfo)

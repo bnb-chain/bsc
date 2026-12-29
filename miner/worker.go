@@ -1774,14 +1774,9 @@ LOOP:
 	}
 
 	var localCandidate *task
-	var candidateErr error
 	if parent.isUnimported() {
-		candidate, err := w.commit(bestWork, nil, start)
-		if err != nil {
-			log.Debug("Failed to assemble candidate block", "err", err)
-			return false
-		}
-		if candidate == nil {
+		candidate, candidateErr := w.commit(bestWork, nil, start)
+		if candidate == nil && candidateErr == nil {
 			return false
 		}
 		imported, err := w.awaitCandidateParent(parent, interruptCh)
@@ -1789,10 +1784,16 @@ LOOP:
 			log.Debug("Discarding candidate block", "parent", parentHash, "err", err)
 			return false
 		}
-		localCandidate = candidate
-		// Use the remaining bid window to compute the child root. A local
-		// rebuild failure must not prevent a winning builder bid from sealing.
-		candidateErr = w.completeCandidate(imported, parent.candidateState, candidate)
+		if candidateErr == nil {
+			candidateErr = w.completeCandidate(imported, parent.candidateState, candidate)
+		}
+		if candidateErr != nil {
+			// An unusable local block must not outbid a valid Bid or BidBlock.
+			log.Debug("Discarding local candidate", "parent", parentHash, "err", candidateErr)
+			bestReward.Clear()
+		} else {
+			localCandidate = candidate
+		}
 	}
 
 	// when out-turn, use bestWork to prevent bundle leakage.
@@ -1848,7 +1849,7 @@ LOOP:
 		}
 	}
 
-	if localCandidate != nil {
+	if parent.isUnimported() {
 		if !w.isRunning() || w.syncing.Load() {
 			return false
 		}
@@ -1893,7 +1894,6 @@ LOOP:
 				greedyMergeOnchainCounter.Inc(1)
 			}
 			bestWork = bestBid.env
-			localCandidate = nil
 			// Record MEV v1 (bid path) source and builder address.
 			setBidMevInfo(bestWork.header, bestBid.bid.Builder, false)
 			logMsg := "[BUILDER BLOCK]"
@@ -1910,9 +1910,8 @@ LOOP:
 		}
 	}
 
-	if localCandidate != nil {
-		if candidateErr != nil {
-			log.Debug("Failed to rebuild candidate state", "parent", parentHash, "err", candidateErr)
+	if bestWork.parent.isUnimported() {
+		if localCandidate == nil {
 			return false
 		}
 		if err := w.submitCandidate(localCandidate, interruptCh); err != nil {
