@@ -416,8 +416,8 @@ type BlockChain struct {
 	scope                    event.SubscriptionScope
 	genesisBlock             *types.Block
 
-	blockImportMu          sync.Mutex
-	blockImportSubscribers map[*blockImportSubscriber]struct{}
+	blockImportMu sync.Mutex
+	blockImportCh chan<- BlockImportStartedEvent
 
 	// This mutex synchronizes chain write operations.
 	// Readers don't need to take it, they can just read the database.
@@ -2554,24 +2554,22 @@ func (bc *BlockChain) insertChain(ctx context.Context, chain types.Blocks, setHe
 		}
 		// Batch imports emit a head event only for the final canonical block.
 		// Allow miners to build the next block in parallel with a single-block import extending the head.
-		var importResults []chan error
+		var importResult chan error
 		if setHead && len(chain) == 1 && err == nil && bc.chainConfig.IsInBSC() &&
 			block.AccessList() != nil && block.ParentHash() == bc.CurrentBlock().Hash() {
-			importResults = bc.notifyBlockImportStarted(block, parent)
+			importResult = bc.notifyBlockImportStarted(block, parent)
 		}
 		res, err := bc.ProcessBlock(ctx, parent.Root, block, config)
-		if len(importResults) > 0 {
+		if importResult != nil {
 			importedAt := time.Now()
 			importErr := err
 			if importErr == nil && res.status != CanonStatTy {
 				importErr = errors.New("block did not become canonical")
 			}
-			for _, result := range importResults {
-				if importErr != nil {
-					result <- importErr
-				}
-				close(result)
+			if importErr != nil {
+				importResult <- importErr
 			}
+			close(importResult)
 			log.Debug("Parent import finished", "atNs", importedAt.UnixNano(), "parent", block.Hash(),
 				"parentNumber", block.NumberU64(), "canonical", importErr == nil, "err", importErr)
 		}

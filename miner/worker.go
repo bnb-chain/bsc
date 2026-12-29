@@ -147,6 +147,7 @@ type parentContext struct {
 	// Retain the BAL-derived state for root verification after parent import.
 	candidateState *state.StateDB
 	importResult   <-chan error
+	submitted      chan bool // Whether the local block or a builder bid reached the sealing queue.
 }
 
 func (w *worker) importedParent(header *types.Header) *parentContext {
@@ -171,6 +172,7 @@ func (w *worker) unimportedParent(ctx context.Context, ev core.BlockImportStarte
 		chain:          core.NewUnimportedHeaderChain(w.chain, block).WithParentState(ctx, statedb),
 		candidateState: statedb,
 		importResult:   ev.Result,
+		submitted:      make(chan bool, 1), // A superseded build must not block reporting its result.
 		openState: func() (*state.StateDB, error) {
 			return statedb.Copy(), nil
 		},
@@ -273,7 +275,6 @@ type newWorkReq struct {
 	interruptCh chan int32
 	timestamp   int64
 	parent      *parentContext
-	submitted   chan bool // Parallel builds report whether the local block or a builder bid reached the sealing queue.
 }
 
 // newPayloadResult is the result of payload generation.
@@ -518,7 +519,7 @@ func (w *worker) newWorkLoop(recommit time.Duration) {
 		timestamp     int64      // timestamp for each round of sealing.
 		imports       chan core.BlockImportStartedEvent
 		earlyParent   *types.Header
-		submitted     chan bool
+		submitted     <-chan bool
 		headSeen      bool
 		cancelQueries context.CancelFunc
 		importResult  <-chan error
@@ -527,8 +528,9 @@ func (w *worker) newWorkLoop(recommit time.Duration) {
 	engine, _ := w.engine.(*parlia.Parlia)
 	if w.config.BALParallelBuild && engine != nil {
 		imports = make(chan core.BlockImportStartedEvent, 1)
-		sub := w.chain.SubscribeBlockImportStartedEvent(imports)
-		defer sub.Unsubscribe()
+		if sub := w.chain.SubscribeBlockImportStartedEvent(imports); sub != nil {
+			defer sub.Unsubscribe()
+		}
 	}
 
 	timer := time.NewTimer(0)
@@ -555,11 +557,10 @@ func (w *worker) newWorkLoop(recommit time.Duration) {
 	commit := func(parent *parentContext) {
 		interruptCh = make(chan int32, 1)
 		if parent != nil {
-			// A superseded request must never block mainLoop reporting its result.
-			earlyParent, submitted = parent.header, make(chan bool, 1)
+			earlyParent, submitted = parent.header, parent.submitted
 			timer.Stop()
 		}
-		req := &newWorkReq{interruptCh: interruptCh, timestamp: timestamp, parent: parent, submitted: submitted}
+		req := &newWorkReq{interruptCh: interruptCh, timestamp: timestamp, parent: parent}
 		select {
 		case w.newWorkCh <- req:
 			if parent == nil {
@@ -732,14 +733,7 @@ func (w *worker) mainLoop() {
 	for {
 		select {
 		case req := <-w.newWorkCh:
-			if req.parent == nil {
-				// Select the default parent when work starts, after any wait on newWorkCh.
-				req.parent = w.importedParent(w.chain.CurrentBlock())
-			}
-			ok := w.commitWork(req)
-			if req.submitted != nil {
-				req.submitted <- ok
-			}
+			w.commitWork(req)
 
 		case req := <-w.getWorkCh:
 			req.result <- w.generateWork(req.params, false)
@@ -1600,7 +1594,11 @@ func (w *worker) delay(chain consensus.ChainReader, header *types.Header, leftOv
 // commitWork packs several rounds on the same parent and submits the winning work.
 // Work built on an unimported parent waits for import before bid comparison.
 // The result tells newWorkLoop whether to retry on the imported head.
-func (w *worker) commitWork(req *newWorkReq) bool {
+func (w *worker) commitWork(req *newWorkReq) (submitted bool) {
+	parent := req.parent
+	if parent != nil && parent.submitted != nil {
+		defer func() { parent.submitted <- submitted }()
+	}
 	// Abort committing if node is still syncing
 	if w.syncing.Load() {
 		return false
@@ -1629,7 +1627,10 @@ func (w *worker) commitWork(req *newWorkReq) bool {
 	// as long as the timestamp is not reached.
 	workList := make([]*environment, 0, 10)
 	interruptCh := req.interruptCh
-	parent := req.parent
+	if parent == nil {
+		// Select the default parent after any wait on newWorkCh.
+		parent = w.importedParent(w.chain.CurrentBlock())
+	}
 	parentHash := parent.header.Hash()
 	var prevWork *environment
 	// workList clean up
@@ -1800,9 +1801,10 @@ LOOP:
 		if candidate == nil && candidateErr == nil {
 			return false
 		}
-		imported, err := w.awaitCandidateParent(parent, interruptCh)
+		waitStart := time.Now()
+		imported, err := w.awaitImportAndCheck(parent, interruptCh)
+		log.Debug("Waited for parent import", "parent", parentHash, "elapsed", common.PrettyDuration(time.Since(waitStart)), "err", err)
 		if err != nil {
-			log.Debug("Discarding candidate block", "parent", parentHash, "err", err)
 			return false
 		}
 		if candidateErr == nil {
@@ -1954,8 +1956,8 @@ LOOP:
 	return true
 }
 
-// awaitCandidateParent waits for Core's import result before comparing work with builder bids.
-func (w *worker) awaitCandidateParent(parent *parentContext, interrupt <-chan int32) (*types.Header, error) {
+// awaitImportAndCheck waits for Core's import result and checks that the parent is still the canonical head.
+func (w *worker) awaitImportAndCheck(parent *parentContext, interrupt <-chan int32) (*types.Header, error) {
 	select {
 	case err := <-parent.importResult:
 		if err != nil {

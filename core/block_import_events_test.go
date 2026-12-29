@@ -1,19 +1,3 @@
-// Copyright 2026 The go-ethereum Authors
-// This file is part of the go-ethereum library.
-//
-// The go-ethereum library is free software: you can redistribute it and/or modify
-// it under the terms of the GNU Lesser General Public License as published by
-// the Free Software Foundation, either version 3 of the License, or
-// (at your option) any later version.
-//
-// The go-ethereum library is distributed in the hope that it will be useful,
-// but WITHOUT ANY WARRANTY; without even the implied warranty of
-// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
-// GNU Lesser General Public License for more details.
-//
-// You should have received a copy of the GNU Lesser General Public License
-// along with the go-ethereum library. If not, see <http://www.gnu.org/licenses/>.
-
 package core
 
 import (
@@ -25,6 +9,20 @@ import (
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/stretchr/testify/require"
 )
+
+func TestBlockImportSubscription(t *testing.T) {
+	var chain BlockChain
+	ch := make(chan BlockImportStartedEvent)
+	sub := chain.SubscribeBlockImportStartedEvent(ch)
+	require.NotNil(t, sub)
+	require.Nil(t, chain.SubscribeBlockImportStartedEvent(make(chan BlockImportStartedEvent)))
+	// An unread subscriber must not hold up InsertChain.
+	require.Nil(t, chain.notifyBlockImportStarted(nil, &types.Header{}))
+	sub.Unsubscribe()
+	sub = chain.SubscribeBlockImportStartedEvent(ch)
+	require.NotNil(t, sub)
+	sub.Unsubscribe()
+}
 
 func TestBlockImportStartedEvent(t *testing.T) {
 	for _, name := range []string{"canonical", "execution failure", "without attachment", "invalid attachment"} {
@@ -45,9 +43,6 @@ func TestBlockImportStartedEvent(t *testing.T) {
 			events := make(chan BlockImportStartedEvent, 1)
 			sub := chain.SubscribeBlockImportStartedEvent(events)
 			defer sub.Unsubscribe()
-			// An unread subscriber must not hold up InsertChain.
-			idle := chain.SubscribeBlockImportStartedEvent(make(chan BlockImportStartedEvent))
-			defer idle.Unsubscribe()
 
 			var started *BlockImportStartedEvent
 			chain.logger = &tracing.Hooks{OnBlockStart: func(tracing.BlockEvent) {

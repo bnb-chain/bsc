@@ -142,7 +142,7 @@ func TestSealCandidateAfterParentImport(t *testing.T) {
 			work := &task{block: types.NewBlockWithHeader(childHeader).WithAccessList(childList), miningStartAt: time.Now()}
 			done := make(chan error, 1)
 			go func() {
-				imported, err := w.awaitCandidateParent(ctx, interrupt)
+				imported, err := w.awaitImportAndCheck(ctx, interrupt)
 				if err != nil {
 					done <- err
 					return
@@ -426,8 +426,8 @@ func (tc parallelBuildTest) run(t *testing.T) {
 		ctx.importResult = result
 		before := systemTxs
 		failNextSign = tc.failAssembly
-		submitted := make(chan bool, 1)
-		go func() { submitted <- w.commitWork(&newWorkReq{parent: ctx}) }()
+		ctx.submitted = make(chan bool, 1)
+		go w.commitWork(&newWorkReq{parent: ctx})
 		synctest.Wait()
 		require.Equal(t, before+1, systemTxs, "deposit signing must start before parent import")
 		require.Nil(t, chain.GetBlock(parent.Hash(), parent.NumberU64()))
@@ -441,7 +441,7 @@ func (tc parallelBuildTest) run(t *testing.T) {
 			require.ErrorContains(t, err, "access list hash mismatch, local:")
 			result <- err
 			close(result)
-			require.False(t, <-submitted)
+			require.False(t, <-ctx.submitted)
 			require.Empty(t, w.taskCh)
 			require.Equal(t, parent.ParentHash(), chain.CurrentBlock().Hash())
 			require.False(t, w.permMgr.IsAllowed(bidTask.bidBlockInfo.builder))
@@ -456,7 +456,7 @@ func (tc parallelBuildTest) run(t *testing.T) {
 			tc.addBidBlock(t, w, tx)
 		}
 		close(result)
-		require.True(t, <-submitted) // Allow the virtual clock to advance through the bid window.
+		require.True(t, <-ctx.submitted) // Allow the virtual clock to advance through the bid window.
 		require.Len(t, w.taskCh, 1)
 		early := <-w.taskCh
 		if tc.failAssembly {
@@ -469,7 +469,7 @@ func (tc parallelBuildTest) run(t *testing.T) {
 
 		// Build again before advancing the clock for sealing. Parlia chooses
 		// the same millisecond timestamp without overriding either header.
-		w.commitWork(&newWorkReq{parent: w.importedParent(chain.CurrentBlock())})
+		w.commitWork(&newWorkReq{})
 		require.Len(t, w.taskCh, 1)
 		normal := <-w.taskCh
 		require.Len(t, early.block.Transactions(), 2)
@@ -595,7 +595,7 @@ func startTestScheduler(chain *core.BlockChain, engine *parlia.Parlia, enabled b
 func testBALParallelBuildScheduling(t *testing.T, parent *types.Block, newChain func(*testing.T, *core.BlockChainConfig) (*core.BlockChain, *parlia.Parlia)) {
 	t.Helper()
 	// Exercise the scheduler with the same signed parent. Control the order
-	// in which mainLoop reports its result and Core announces the new head.
+	// in which commitWork reports its result and Core announces the new head.
 	for _, tc := range []struct {
 		name                          string
 		enabled, headFirst, submitted bool
@@ -663,8 +663,8 @@ func testBALParallelBuildScheduling(t *testing.T, parent *types.Block, newChain 
 				require.Empty(t, w.newWorkCh)
 			}
 			if req != nil {
-				req.submitted <- tc.submitted
-				require.Eventually(t, func() bool { return len(req.submitted) == 0 }, time.Second, time.Millisecond)
+				req.parent.submitted <- tc.submitted
+				require.Eventually(t, func() bool { return len(req.parent.submitted) == 0 }, time.Second, time.Millisecond)
 			}
 			if !tc.headFirst {
 				w.chainHeadCh <- head
