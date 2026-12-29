@@ -33,6 +33,9 @@ import (
 // another account.
 var DelegationPrefix = []byte{0xef, 0x01, 0x00}
 
+// DelegationOptOutAddress is the BEP-741 target for opting out of EIP-7702 authorizations.
+var DelegationOptOutAddress = common.HexToAddress("0x000000000000000000000000000000000000dEaD")
+
 // ParseDelegation tries to parse the address from a delegation slice.
 func ParseDelegation(b []byte) (common.Address, bool) {
 	if len(b) != 23 || !bytes.HasPrefix(b, DelegationPrefix) {

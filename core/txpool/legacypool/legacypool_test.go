@@ -2614,6 +2614,44 @@ func TestSetCodeTransactions(t *testing.T) {
 	}
 }
 
+func TestBEP741Pool(t *testing.T) {
+	config := *params.MergedTestChainConfig
+	config.Parlia = &params.ParliaConfig{}
+	config.PtolemyTime = new(uint64)
+	pool, key := setupPoolWithConfig(&config)
+	defer pool.Close()
+	addr := crypto.PubkeyToAddress(key.PublicKey)
+	sponsor, _ := crypto.GenerateKey()
+	testAddBalance(pool, addr, big.NewInt(params.Ether))
+	testAddBalance(pool, crypto.PubkeyToAddress(sponsor.PublicKey), big.NewInt(params.Ether))
+	unmarked := pool.currentState.Copy()
+	pool.currentState.SetCode(addr, types.AddressToDelegation(common.HexToAddress("0xdead")), tracing.CodeChangeUnspecified)
+
+	// A pending authorization cannot change an opted-out account's nonce.
+	if err := pool.addRemoteSync(setCodeTx(0, sponsor, []unsignedAuth{{0, key}})); err != nil {
+		t.Fatal(err)
+	}
+	for _, nonce := range []uint64{1, 0} {
+		if err := pool.addRemoteSync(pricedTransaction(nonce, 100000, big.NewInt(1), key)); err != nil {
+			t.Fatalf("nonce %d: %v", nonce, err)
+		}
+	}
+	if got := pool.Nonce(addr); got != 2 {
+		t.Fatalf("pending nonce = %d, want 2", got)
+	}
+	// The sender exemption doesn't change admission rules for sponsors.
+	if err := pool.addRemoteSync(setCodeTx(1, sponsor, []unsignedAuth{{0, key}})); !errors.Is(err, ErrAuthorityReserved) {
+		t.Errorf("busy authority: got %v, want %v", err, ErrAuthorityReserved)
+	}
+
+	// A reorg can remove the marker while a pending authorization remains.
+	pool.chain.(*testBlockChain).statedb = unmarked
+	<-pool.requestReset(nil, nil)
+	if err := pool.addRemoteSync(pricedTransaction(2, 100000, big.NewInt(1), key)); !errors.Is(err, txpool.ErrInflightTxLimitReached) {
+		t.Fatalf("after reorg: got %v, want %v", err, txpool.ErrInflightTxLimitReached)
+	}
+}
+
 func TestSetCodeTransactionsReorg(t *testing.T) {
 	t.Parallel()
 

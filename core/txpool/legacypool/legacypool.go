@@ -620,7 +620,11 @@ func (pool *LegacyPool) checkDelegationLimit(tx *types.Transaction) error {
 	from, _ := types.Sender(pool.signer, tx) // validated
 
 	// Short circuit if the sender has neither delegation nor pending delegation.
-	if pool.currentState.GetCodeHash(from) == types.EmptyCodeHash && !pool.all.hasAuth(from) {
+	codeHash := pool.currentState.GetCodeHash(from)
+	if codeHash == types.EmptyCodeHash && !pool.all.hasAuth(from) {
+		return nil
+	}
+	if txpool.IsDelegationOptOut(pool.chainconfig, pool.currentHead.Load(), codeHash) {
 		return nil
 	}
 	pending := pool.pending[from]

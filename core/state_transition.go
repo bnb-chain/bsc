@@ -1133,7 +1133,7 @@ func (st *stateTransition) settleGas(rules params.Rules, floorDataGas uint64) (g
 }
 
 // validateAuthorization validates an EIP-7702 authorization against the state.
-func (st *stateTransition) validateAuthorization(auth *types.SetCodeAuthorization) (authority common.Address, err error) {
+func (st *stateTransition) validateAuthorization(rules params.Rules, auth *types.SetCodeAuthorization) (authority common.Address, err error) {
 	// Verify chain ID is null or equal to current chain ID.
 	if !auth.ChainID.IsZero() && auth.ChainID.CmpBig(st.evm.ChainConfig().ChainID) != 0 {
 		return authority, ErrAuthorizationWrongChainID
@@ -1151,13 +1151,15 @@ func (st *stateTransition) validateAuthorization(auth *types.SetCodeAuthorizatio
 		return authority, errors.New("block blacklist account")
 	}
 	// Check the authority account
-	//  1) doesn't have code or has existing delegation
+	//  1) doesn't have code or has an existing delegation that permits changes
 	//  2) matches the auth's nonce
 	//
 	// Note it is added to the access list even if the authorization is invalid.
 	st.state.AddAddressToAccessList(authority)
 	code := st.state.GetCode(authority)
-	if _, ok := types.ParseDelegation(code); len(code) != 0 && !ok {
+	target, delegated := types.ParseDelegation(code)
+	// BEP-741 rejects every authorization for a marked account, including clears.
+	if len(code) != 0 && (!delegated || (rules.IsPtolemy && target == types.DelegationOptOutAddress)) {
 		return authority, ErrAuthorizationDestinationHasCode
 	}
 	if have := st.state.GetNonce(authority); have != auth.Nonce {
@@ -1175,7 +1177,7 @@ type authTracking struct {
 
 // applyAuthorization applies an EIP-7702 code delegation to the state.
 func (st *stateTransition) applyAuthorization(rules params.Rules, auth *types.SetCodeAuthorization, authorities map[common.Address]*authTracking) error {
-	authority, err := st.validateAuthorization(auth)
+	authority, err := st.validateAuthorization(rules, auth)
 	if err != nil {
 		return err
 	}

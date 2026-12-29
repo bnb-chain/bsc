@@ -300,6 +300,29 @@ func makeUnsignedTxWithTestBlob(nonce uint64, gasTipCap uint64, gasFeeCap uint64
 	}
 }
 
+func TestBEP741BlobPool(t *testing.T) {
+	config := *params.MergedTestChainConfig
+	config.Parlia = &params.ParliaConfig{}
+	activation := uint64(10)
+	config.PtolemyTime = &activation
+	key, _ := crypto.GenerateKey()
+	addr := crypto.PubkeyToAddress(key.PublicKey)
+	sdb, _ := state.New(types.EmptyRootHash, state.NewDatabaseForTesting())
+	sdb.SetCode(addr, types.AddressToDelegation(common.HexToAddress("0xdead")), tracing.CodeChangeUnspecified)
+	pool := New(Config{}, &testBlockChain{config: &config}, func(common.Address) bool { return true })
+	pool.state = sdb
+	pool.index[addr] = []*blobTxMeta{{nonce: 0}}
+	tx := makeTx(1, 1, 1, 1, key)
+	pool.head.Store(&types.Header{Number: common.Big0, Time: activation - 1})
+	if err := pool.checkDelegationLimit(tx); !errors.Is(err, txpool.ErrInflightTxLimitReached) {
+		t.Fatalf("before activation: %v", err)
+	}
+	pool.head.Store(&types.Header{Number: common.Big0, Time: activation})
+	if err := pool.checkDelegationLimit(tx); err != nil {
+		t.Fatalf("at activation: %v", err)
+	}
+}
+
 func TestValidateTxBasicsRejectsMissingSidecar(t *testing.T) {
 	key, err := crypto.GenerateKey()
 	if err != nil {
