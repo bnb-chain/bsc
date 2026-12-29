@@ -196,7 +196,7 @@ func TestQuietModeControllerUpgrade(t *testing.T) {
 
 	TryUpdateBuildInSystemContract(&config, number, fork-1, fork, statedb, true)
 	codeHash := sha256.Sum256(statedb.GetCode(address))
-	require.Equal(t, "da18d37e32368e35e8670f6f98f3af841cab7704896c5e93b669ab82164ef640", hex.EncodeToString(codeHash[:]))
+	require.Equal(t, "61bdee89b63782cf2064cbd2fbfe0e820a2cf618693353392aea514313f0154d", hex.EncodeToString(codeHash[:]))
 	require.Equal(t, balance, statedb.GetBalance(address))
 	require.Equal(t, uint64(1), statedb.GetNonce(address))
 

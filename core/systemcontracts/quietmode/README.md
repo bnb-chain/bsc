@@ -12,9 +12,10 @@ preserves the existing head. Restore the previous schedule or explicitly
 initialize a separate data directory and replay from genesis. Legacy databases
 without a saved allocation cannot check for a controller address conflict.
 
-The [controller source and build settings](https://github.com/bnb-chain/bsc-genesis-contract/tree/e86cd9a4338cacf7027006b6028f3ee1ac1b5fa5)
-live in `bsc-genesis-contract`. To verify the embedded runtime, check out that
-revision in the contracts repository, set `BSC` to the client checkout, and run
+The [controller source and build settings](https://github.com/bnb-chain/bsc-genesis-contract/tree/0e4fbf7d4d2981947c16c88436ea00a97143f09d)
+are pinned to `0e4fbf7d4`. Check out that revision in `bsc-genesis-contract`
+and install its dependencies. Set `BSC` to the client checkout and run
+the following commands in the contracts repository.
 
 ```sh
 forge build contracts/QuietModeController.sol
@@ -34,6 +35,7 @@ cannot establish that operational capability.
 
 Governance uses the timelock to call
 `GovHub.updateParam("quietModeCouncil", abi.encode(safe), controller)`.
+Encode the Safe address as a 32-byte ABI word. Packed 20-byte addresses are rejected.
 GovHub can catch a target revert and emit `failReasonWithStr` or
 `failReasonWithBytes`. Verify the controller's `CouncilAppointed` event and read
 back `council()` and `appointmentID()`.
