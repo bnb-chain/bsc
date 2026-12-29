@@ -54,9 +54,12 @@ func TestUnimportedParentStateIsIsolatedAcrossBuilds(t *testing.T) {
 		Difficulty: common.Big1,
 		BaseFee:    common.Big0,
 	}
-	first, err := w.makeEnv(ctx, child, common.Address{}, nil, false)
+	first, err := w.makeEnv(ctx, child, common.Address{}, nil, true)
 	require.NoError(t, err)
 	defer first.discard()
+	require.Nil(t, first.witness)
+	require.False(t, ctx.hasParentTrie())
+	require.True(t, w.importedParent(ancestor).hasParentTrie())
 	require.Equal(t, uint64(7), first.state.GetBalance(account).Uint64())
 	first.state.SetBalance(account, uint256.NewInt(9), tracing.BalanceChangeUnspecified)
 	require.Equal(t, ancestor.Hash(), first.evm.Context.GetHash(ancestor.Number.Uint64()))
@@ -66,6 +69,15 @@ func TestUnimportedParentStateIsIsolatedAcrossBuilds(t *testing.T) {
 	defer second.discard()
 	require.Equal(t, uint64(7), second.state.GetBalance(account).Uint64())
 	require.Equal(t, uint64(7), ctx.candidateState.GetBalance(account).Uint64())
+}
+
+func TestParallelBuildFinish(t *testing.T) {
+	header := &types.Header{}
+	b := parallelBuild{work: &parentContext{header: header}, parent: header, headSeen: true}
+	require.Nil(t, b.finish(true))
+	require.Nil(t, b.work)
+	require.Same(t, header, b.parent)
+	require.True(t, b.headSeen)
 }
 
 func TestSealCandidateAfterParentImport(t *testing.T) {
@@ -147,7 +159,7 @@ func TestSealCandidateAfterParentImport(t *testing.T) {
 					done <- err
 					return
 				}
-				done <- w.completeCandidate(imported, ctx.candidateState, work)
+				done <- w.completeCandidate(imported, ctx, work)
 			}()
 			if !tc.parentFirst {
 				select {
@@ -190,16 +202,18 @@ func TestSealCandidateAfterParentImport(t *testing.T) {
 			if tc.builderWins {
 				// No receiver consumes the check when the local task loses.
 				w.wg.Wait()
-				require.Len(t, work.parentCheck, 1)
+				require.Len(t, ctx.parentRootCheck, 1)
 				require.Empty(t, w.taskCh)
 				return
 			}
 			if tc.wrongRoot {
-				require.ErrorContains(t, w.submitCandidate(work, interrupt), "candidate parent state root")
+				require.ErrorContains(t, w.submitCandidate(ctx, work, interrupt), "candidate parent state root")
+				require.Nil(t, ctx.parentRootCheck)
 				require.Empty(t, w.taskCh)
 				return
 			}
-			require.NoError(t, w.submitCandidate(work, interrupt))
+			require.NoError(t, w.submitCandidate(ctx, work, interrupt))
+			require.Nil(t, ctx.parentRootCheck)
 			require.Len(t, w.taskCh, 1)
 			queued := <-w.taskCh
 			require.Same(t, work, queued)
@@ -208,7 +222,7 @@ func TestSealCandidateAfterParentImport(t *testing.T) {
 			require.Equal(t, childList, queued.block.AccessList())
 			require.Equal(t, uint64(11), queued.state.GetBalance(account).Uint64())
 			// The same completed task must not reach the sealing queue again.
-			require.NoError(t, w.submitCandidate(work, interrupt))
+			require.NoError(t, w.submitCandidate(ctx, work, interrupt))
 			require.Empty(t, w.taskCh)
 
 			status, err := w.chain.WriteBlockAndSetHead(queued.block, queued.receipts, nil, queued.state, nil)
@@ -347,10 +361,11 @@ func (tc parallelBuildTest) run(t *testing.T) {
 		env, err := w.prepareWork(&generateParams{parent: w.importedParent(chain.CurrentBlock()), coinbase: testBankAddress}, false)
 		require.NoError(t, err)
 		defer env.discard()
-		_, err = w.commit(env, nil, time.Now())
-		require.NoError(t, err)
+		require.NoError(t, w.commit(env, nil, time.Now()))
 		require.Len(t, w.taskCh, 1)
-		parent = seal(t, <-w.taskCh)
+		ordinary := <-w.taskCh
+		require.Same(t, env.state, ordinary.state)
+		parent = seal(t, ordinary)
 	})
 	require.NotNil(t, parent)
 	require.NotEmpty(t, parent.Transactions())
