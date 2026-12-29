@@ -26,6 +26,7 @@ import (
 	"github.com/ethereum/go-ethereum/core/state"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/core/vm"
+	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/crypto/kzg4844"
 	"github.com/ethereum/go-ethereum/log"
 	"github.com/ethereum/go-ethereum/params"
@@ -36,7 +37,15 @@ var (
 	// blobTxMinBlobGasPrice is the big.Int version of the configured protocol
 	// parameter to avoid constructing a new big integer for every transaction.
 	blobTxMinBlobGasPrice = big.NewInt(params.BlobTxMinBlobGasprice)
+
+	delegationOptOutHash = crypto.Keccak256Hash(types.AddressToDelegation(types.DelegationOptOutAddress))
 )
+
+// IsDelegationOptOut reports whether BEP-741 makes all pending authorizations
+// for this account ineffective at the current head.
+func IsDelegationOptOut(config *params.ChainConfig, head *types.Header, codeHash common.Hash) bool {
+	return codeHash == delegationOptOutHash && config.IsPtolemy(head.Number, head.Time)
+}
 
 // ValidationOptions define certain differences between transaction validation
 // across the different pools without having to duplicate those checks.

@@ -1684,8 +1684,11 @@ func (p *BlobPool) ValidateTxBasics(tx *types.Transaction) error {
 func (p *BlobPool) checkDelegationLimit(tx *types.Transaction) error {
 	from, _ := types.Sender(p.signer, tx) // validated
 
-	// Short circuit if the sender has neither delegation nor pending delegation.
-	if p.state.GetCodeHash(from) == types.EmptyCodeHash {
+	codeHash := p.state.GetCodeHash(from)
+	if txpool.IsDelegationOptOut(p.chain.Config(), p.head.Load(), codeHash) {
+		return nil
+	}
+	if codeHash == types.EmptyCodeHash {
 		// Because there is no exclusive lock held between different subpools
 		// when processing transactions, a blob transaction may be accepted
 		// while other SetCode transactions with pending authorities from the
