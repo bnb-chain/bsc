@@ -1249,7 +1249,7 @@ func TestPrepareOnUnimportedParent(t *testing.T) {
 	genesis := &types.Header{Number: common.Big0}
 	db := rawdb.NewMemoryDatabase()
 	defer db.Close()
-	backend := new(queryBackend)
+	backend := &queryBackend{gasCap: 10_000_000, timeout: time.Second}
 	engine := New(&config, db, ethapi.NewBlockChainAPI(backend), genesis.Hash())
 	backend.engine = engine
 	defer engine.Close()
@@ -1287,7 +1287,7 @@ func TestPrepareOnUnimportedParent(t *testing.T) {
 			child := &types.Header{ParentHash: parentHash, Number: new(big.Int).SetUint64(tc.parentNumber + 1), Time: tc.parentTime, GasLimit: parent.GasLimit, BaseFee: common.Big0}
 			child.ExcessBlobGas, child.BlobGasUsed = new(uint64), new(uint64)
 			normal, candidate := types.CopyHeader(child), parentState.Copy()
-			view := testBuildView{ChainHeaderReader: chain, candidate: candidate}
+			view := testBuildView{ChainHeaderReader: chain, ctx: t.Context(), candidate: candidate}
 			require.NoError(t, engine.Prepare(view, child))
 			if child.Number.Uint64() == snap.EpochLength {
 				require.Equal(t, epochExtra, child.Extra[extraVanity:len(child.Extra)-extraSeal])

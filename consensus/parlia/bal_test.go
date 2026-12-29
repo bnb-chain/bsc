@@ -275,7 +275,7 @@ func testParliaSystemTransactionBAL(t *testing.T, amsterdam bool) {
 			case "bid":
 				packed, _, err = engine.FinalizeAndAssembleBidBlock(chain, miningHeader, miningState, body, []*types.Receipt{receipt}, nil, blockBAL)
 			case "deferred-root":
-				view := core.NewUnimportedHeaderChain(chain, types.NewBlockWithHeader(parent)).WithParentState(parentState)
+				view := core.NewUnimportedHeaderChain(chain, types.NewBlockWithHeader(parent)).WithParentState(t.Context(), parentState)
 				packed, _, err = engine.FinalizeAndAssembleWithoutStateRoot(view, miningHeader, miningState, body, []*types.Receipt{receipt}, nil, blockBAL)
 			}
 			if err != nil {
@@ -315,7 +315,7 @@ func testParliaSystemTransactionBAL(t *testing.T, amsterdam bool) {
 		engine.recentSnaps.Add(unimported.Hash(), newSnapshot(config.Parlia, engine.signatures, unimported.NumberU64(), unimported.Hash(), []common.Address{testAddr}, nil, nil))
 		overlay, err := chain.StateFromBAL(parent, unimported.Header(), unimported.AccessList())
 		require.NoError(t, err)
-		candidateChain := core.NewUnimportedHeaderChain(chain, unimported).WithParentState(overlay)
+		candidateChain := core.NewUnimportedHeaderChain(chain, unimported).WithParentState(t.Context(), overlay)
 		_, ok := candidateChain.CandidateParentState(parent.Hash())
 		require.False(t, ok)
 		err = engine.Finalize(candidateChain, h, overlay, &types.Body{}, nil, nil, nil, nil)

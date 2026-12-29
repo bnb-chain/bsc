@@ -25,8 +25,11 @@ import (
 
 type testBuildView struct {
 	consensus.ChainHeaderReader
+	ctx       context.Context
 	candidate *state.StateDB
 }
+
+func (v testBuildView) ParentQueryContext() context.Context { return v.ctx }
 
 func (v testBuildView) CandidateParentState(common.Hash) (*state.StateDB, bool) {
 	return v.candidate.Copy(), true
@@ -38,12 +41,15 @@ type queryBackend struct {
 	header   *types.Header
 	imported *state.StateDB
 	lookups  int
+	gasCap   uint64
+	timeout  time.Duration
+	onCall   func(context.Context)
 }
 
 func (b *queryBackend) ChainConfig() *params.ChainConfig { return b.engine.chainConfig }
 func (b *queryBackend) Engine() consensus.Engine         { return b.engine }
-func (b *queryBackend) RPCGasCap() uint64                { return 10_000_000 }
-func (b *queryBackend) RPCEVMTimeout() time.Duration     { return time.Second }
+func (b *queryBackend) RPCGasCap() uint64                { return b.gasCap }
+func (b *queryBackend) RPCEVMTimeout() time.Duration     { return b.timeout }
 
 func (b *queryBackend) StateAndHeaderByNumberOrHash(_ context.Context, block rpc.BlockNumberOrHash) (*state.StateDB, *types.Header, error) {
 	b.lookups++
@@ -53,14 +59,17 @@ func (b *queryBackend) StateAndHeaderByNumberOrHash(_ context.Context, block rpc
 	return b.imported.Copy(), b.header, nil
 }
 
-func (b *queryBackend) GetEVM(_ context.Context, db *state.StateDB, _ *types.Header, cfg *vm.Config, block *vm.BlockContext) *vm.EVM {
+func (b *queryBackend) GetEVM(ctx context.Context, db *state.StateDB, _ *types.Header, cfg *vm.Config, block *vm.BlockContext) *vm.EVM {
+	if b.onCall != nil {
+		b.onCall(ctx)
+	}
 	return vm.NewEVM(*block, db, b.ChainConfig(), *cfg)
 }
 
 func TestSystemContractQueriesOnParentPostState(t *testing.T) {
 	parent := &types.Header{Number: big.NewInt(7), Time: 100, Difficulty: big.NewInt(2), BaseFee: common.Big0, GasLimit: 30_000_000}
 	parent.ExcessBlobGas, parent.BlobGasUsed = new(uint64), new(uint64)
-	backend := &queryBackend{header: parent}
+	backend := &queryBackend{header: parent, gasCap: 10_000_000, timeout: time.Second}
 	config := *params.ParliaTestChainConfig
 	config.BohrTime, config.PtolemyTime = new(uint64), new(uint64)
 	p := New(&config, nil, ethapi.NewBlockChainAPI(backend), common.Hash{})
@@ -80,7 +89,7 @@ func TestSystemContractQueriesOnParentPostState(t *testing.T) {
 		require.NoError(t, candidate.ApplyBlockAccessList(list.ToEncodingObj()))
 
 		backend.imported, backend.lookups = nil, 0
-		read(queryParent{header: parent, reader: testBuildView{candidate: candidate}})
+		read(queryParent{header: parent, reader: testBuildView{ctx: t.Context(), candidate: candidate}})
 		require.Zero(t, backend.lookups)
 		require.Equal(t, value, candidate.GetState(addr, slot), "query wrote to the candidate")
 		require.Zero(t, candidate.GetNonce(common.Address{}))
@@ -110,7 +119,7 @@ func TestSystemContractQueriesOnParentPostState(t *testing.T) {
 	require.NoError(t, err)
 	bad := backend.imported.Copy()
 	bad.SetCode(common.HexToAddress(systemcontracts.ValidatorContract), program.New().ReturnViaCodeCopy(invalid).Bytes(), tracing.CodeChangeUnspecified)
-	_, _, err = p.getCurrentValidators(queryParent{header: parent, reader: testBuildView{candidate: bad}})
+	_, _, err = p.getCurrentValidators(queryParent{header: parent, reader: testBuildView{ctx: t.Context(), candidate: bad}})
 	require.ErrorContains(t, err, "mismatched validator and vote address counts")
 
 	power := big.NewInt(42)
@@ -138,6 +147,33 @@ func TestSystemContractQueriesOnParentPostState(t *testing.T) {
 	check(systemcontracts.StakeHubContract, program.New().Push(0).Push(0).Op(vm.REVERT).Bytes(), func(q queryParent) {
 		_, err := p.getMaxElectedValidators(q)
 		require.ErrorContains(t, err, vm.ErrExecutionReverted.Error())
+	})
+
+	t.Run("candidate query limits", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		candidate, err := state.New(types.EmptyRootHash, state.NewDatabaseForTesting())
+		require.NoError(t, err)
+		code := program.New().Op(vm.GAS).Push(0).Op(vm.MSTORE).Return(0, 32).Bytes()
+		candidate.SetCode(common.HexToAddress(systemcontracts.StakeHubContract), code, tracing.CodeChangeUnspecified)
+		q := queryParent{header: parent, reader: testBuildView{ctx: ctx, candidate: candidate}}
+		backend.onCall = func(ctx context.Context) {
+			deadline, ok := ctx.Deadline()
+			require.True(t, ok)
+			require.LessOrEqual(t, time.Until(deadline), candidateQueryTimeout)
+		}
+		// GAS reports the supplied gas less the same intrinsic and opcode costs.
+		backend.gasCap, backend.timeout = 0, 0
+		bounded, err := p.getMaxElectedValidators(q)
+		require.NoError(t, err)
+		backend.gasCap = 1_000_000
+		tighter, err := p.getMaxElectedValidators(q)
+		require.NoError(t, err)
+		require.Equal(t, params.SystemTxsGasHardLimit-backend.gasCap, bounded.Uint64()-tighter.Uint64())
+
+		backend.onCall = func(context.Context) { cancel() }
+		_, err = p.getMaxElectedValidators(q)
+		require.ErrorIs(t, err, context.Canceled)
 	})
 }
 

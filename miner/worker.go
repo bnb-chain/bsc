@@ -159,7 +159,7 @@ func (w *worker) importedParent(header *types.Header) *parentContext {
 	}
 }
 
-func (w *worker) unimportedParent(ev core.BlockImportStartedEvent) (*parentContext, error) {
+func (w *worker) unimportedParent(ctx context.Context, ev core.BlockImportStartedEvent) (*parentContext, error) {
 	block := ev.Block
 	header := block.Header()
 	statedb, err := w.chain.StateFromBAL(ev.Ancestor, header, block.AccessList())
@@ -168,7 +168,7 @@ func (w *worker) unimportedParent(ev core.BlockImportStartedEvent) (*parentConte
 	}
 	return &parentContext{
 		header:         header,
-		chain:          core.NewUnimportedHeaderChain(w.chain, block).WithParentState(statedb),
+		chain:          core.NewUnimportedHeaderChain(w.chain, block).WithParentState(ctx, statedb),
 		candidateState: statedb,
 		importResult:   ev.Result,
 		openState: func() (*state.StateDB, error) {
@@ -513,13 +513,16 @@ func (w *worker) close() {
 func (w *worker) newWorkLoop(recommit time.Duration) {
 	defer w.wg.Done()
 	var (
-		interruptCh chan int32
-		minRecommit = recommit // minimal resubmit interval specified by user.
-		timestamp   int64      // timestamp for each round of sealing.
-		imports     chan core.BlockImportStartedEvent
-		earlyParent *types.Header
-		submitted   chan bool
-		headSeen    bool
+		interruptCh   chan int32
+		minRecommit   = recommit // minimal resubmit interval specified by user.
+		timestamp     int64      // timestamp for each round of sealing.
+		imports       chan core.BlockImportStartedEvent
+		earlyParent   *types.Header
+		submitted     chan bool
+		headSeen      bool
+		cancelQueries context.CancelFunc
+		importResult  <-chan error
+		outcome       chan error
 	)
 	engine, _ := w.engine.(*parlia.Parlia)
 	if w.config.BALParallelBuild && engine != nil {
@@ -532,7 +535,16 @@ func (w *worker) newWorkLoop(recommit time.Duration) {
 	defer timer.Stop()
 	<-timer.C // discard the initial tick
 
+	stopQueries := func() {
+		if cancelQueries != nil {
+			cancelQueries()
+			cancelQueries = nil
+		}
+		importResult, outcome = nil, nil
+	}
+	defer stopQueries()
 	interrupt := func(reason int32) {
+		stopQueries()
 		if interruptCh != nil {
 			interruptCh <- reason
 			close(interruptCh)
@@ -613,18 +625,34 @@ func (w *worker) newWorkLoop(recommit time.Duration) {
 			if recent, err := engine.SignRecently(view, header); err != nil || recent {
 				continue
 			}
-			parent, err := w.unimportedParent(ev)
+			ctx, cancel := context.WithCancel(context.Background())
+			parent, err := w.unimportedParent(ctx, ev)
 			if err != nil || w.chain.CurrentBlock().Hash() != header.ParentHash {
+				cancel()
 				continue
 			}
 			select {
 			case <-ev.Result:
+				cancel()
 				continue // Import finished while preparing the overlay.
 			default:
 			}
 			interrupt(commitInterruptNewHead)
+			// Only the scheduler reads Core's result. Forward the single error
+			// to commitWork so cancellation cannot consume an import failure.
+			cancelQueries = cancel
+			importResult, outcome = ev.Result, make(chan error, 1)
+			parent.importResult = outcome
 			timestamp = time.Now().Unix()
 			commit(parent)
+
+		case err := <-importResult:
+			importResult = nil
+			if err != nil {
+				cancelQueries()
+				outcome <- err
+			}
+			close(outcome)
 
 		case head := <-w.chainHeadCh:
 			if !w.isRunning() {
@@ -647,6 +675,7 @@ func (w *worker) newWorkLoop(recommit time.Duration) {
 			buildOnHead(head.Header)
 
 		case ok := <-submitted:
+			stopQueries()
 			submitted = nil
 			timer.Reset(recommit)
 			if !ok {

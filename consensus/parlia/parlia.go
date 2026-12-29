@@ -2031,20 +2031,32 @@ func buildQueryParent(chain consensus.ChainHeaderReader, header *types.Header) q
 	return queryParent{header: header, reader: reader}
 }
 
+// Bound each query against unverified BAL state even when RPC limits are disabled.
+const candidateQueryTimeout = 100 * time.Millisecond
+
 func (p *Parlia) callSystemContract(parent queryParent, contract string, data hexutil.Bytes) ([]byte, error) {
 	to := common.HexToAddress(contract)
 	gas := hexutil.Uint64(math.MaxUint64 / 2)
 	args := ethapi.TransactionArgs{Gas: &gas, To: &to, Data: &data}
-	ctx := context.Background()
 	if parent.reader != nil {
+		ctx, cancel := context.WithTimeout(parent.reader.ParentQueryContext(), candidateQueryTimeout)
+		defer cancel()
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		statedb, ok := parent.reader.CandidateParentState(parent.header.Hash())
 		if !ok {
 			return nil, ErrParentNotImported
 		}
-		return ethapi.CallWithState(ctx, p.ethAPI, args, parent.header, statedb)
+		gas = hexutil.Uint64(params.SystemTxsGasHardLimit)
+		result, err := ethapi.CallWithState(ctx, p.ethAPI, args, parent.header, statedb)
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return result, err
 	}
 	block := rpc.BlockNumberOrHashWithHash(parent.header.Hash(), false)
-	return p.ethAPI.Call(ctx, args, &block, nil, nil)
+	return p.ethAPI.Call(context.Background(), args, &block, nil, nil)
 }
 
 func (p *Parlia) getCurrentValidators(parent queryParent) ([]common.Address, map[common.Address]*types.BLSPublicKey, error) {

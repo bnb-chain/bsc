@@ -11,6 +11,7 @@ import (
 
 	"github.com/ethereum/go-ethereum/accounts"
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/consensus"
 	"github.com/ethereum/go-ethereum/consensus/parlia"
 	"github.com/ethereum/go-ethereum/core"
 	"github.com/ethereum/go-ethereum/core/rawdb"
@@ -40,7 +41,7 @@ func TestUnimportedParentStateIsIsolatedAcrossBuilds(t *testing.T) {
 	parentHeader.BlockAccessListHash = &hash
 	parent := types.NewBlockWithHeader(parentHeader).WithAccessList(list)
 
-	ctx, err := w.unimportedParent(core.BlockImportStartedEvent{Block: parent, Ancestor: ancestor})
+	ctx, err := w.unimportedParent(t.Context(), core.BlockImportStartedEvent{Block: parent, Ancestor: ancestor})
 	require.NoError(t, err)
 	require.Nil(t, w.chain.GetBlock(parent.Hash(), parent.NumberU64()))
 	require.Same(t, parent, ctx.chain.GetBlock(parent.Hash(), parent.NumberU64()))
@@ -108,7 +109,7 @@ func TestSealCandidateAfterParentImport(t *testing.T) {
 			parentHeader.Root = parentState.IntermediateRoot(config.Rules(parentHeader.Number, false, parentHeader.Time))
 			parent := types.NewBlockWithHeader(parentHeader).WithAccessList(parentList)
 
-			ctx, err := w.unimportedParent(core.BlockImportStartedEvent{Block: parent, Ancestor: ancestor, Result: result})
+			ctx, err := w.unimportedParent(t.Context(), core.BlockImportStartedEvent{Block: parent, Ancestor: ancestor, Result: result})
 			require.NoError(t, err)
 			if tc.wrongRoot {
 				ctx.candidateState.SetBalance(account, uint256.NewInt(8), tracing.BalanceChangeUnspecified)
@@ -408,6 +409,7 @@ func (tc parallelBuildTest) run(t *testing.T) {
 		t.Fatal("missing parent import event")
 	}
 
+	queryCtx := ctx.chain.(consensus.ParentStateReader).ParentQueryContext()
 	var child *types.Block
 	synctest.Test(t, func(t *testing.T) {
 		w.exitCh = make(chan struct{})
@@ -435,6 +437,7 @@ func (tc parallelBuildTest) run(t *testing.T) {
 		require.NoError(t, <-inserted)
 		err, open := <-importResult
 		if tc.invalidBAL {
+			require.ErrorIs(t, queryCtx.Err(), context.Canceled)
 			require.ErrorContains(t, err, "access list hash mismatch, local:")
 			result <- err
 			close(result)
@@ -446,6 +449,7 @@ func (tc parallelBuildTest) run(t *testing.T) {
 		}
 		require.NoError(t, err)
 		require.False(t, open)
+		require.NoError(t, queryCtx.Err())
 		require.Equal(t, parent.Hash(), chain.CurrentBlock().Hash())
 		if tc.failAssembly {
 			// The same transaction pays exactly as much as the failed local block.
@@ -574,6 +578,7 @@ func startTestScheduler(chain *core.BlockChain, engine *parlia.Parlia, enabled b
 		engine:             engine,
 		coinbase:           testBankAddress,
 		pendingTasks:       pending,
+		startCh:            make(chan struct{}),
 		newWorkCh:          make(chan *newWorkReq, 2),
 		chainHeadCh:        make(chan core.ChainHeadEvent),
 		resubmitIntervalCh: make(chan time.Duration),
@@ -596,6 +601,7 @@ func testBALParallelBuildScheduling(t *testing.T, parent *types.Block, newChain 
 		enabled, headFirst, submitted bool
 	}{
 		{"disabled", false, false, false},
+		{"restart", true, false, false},
 		{"head before submission", true, true, true},
 		{"submission before head", true, false, true},
 		{"head before failure", true, true, false},
@@ -639,6 +645,13 @@ func testBALParallelBuildScheduling(t *testing.T, parent *types.Block, newChain 
 				}
 				require.True(t, req.parent.isUnimported())
 				require.Equal(t, parent.Hash(), req.parent.header.Hash())
+			}
+			if tc.name == "restart" {
+				w.start()
+				w.setRecommitInterval(time.Hour)
+				require.ErrorIs(t, req.parent.chain.(consensus.ParentStateReader).ParentQueryContext().Err(), context.Canceled)
+				require.Equal(t, commitInterruptNewHead, <-req.interruptCh)
+				return
 			}
 			release()
 			require.NoError(t, <-imported)

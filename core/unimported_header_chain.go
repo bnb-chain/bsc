@@ -17,6 +17,8 @@
 package core
 
 import (
+	"context"
+
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/consensus"
 	"github.com/ethereum/go-ethereum/core/state"
@@ -78,15 +80,18 @@ func (c *UnimportedHeaderChain) GetBlock(hash common.Hash, number uint64) *types
 // view used for building a child. The backing state stays untouched.
 type BALParallelBuildView struct {
 	*UnimportedHeaderChain
+	ctx       context.Context
 	postState *state.StateDB
 }
 
 var _ consensus.ParentStateReader = (*BALParallelBuildView)(nil)
 
 // WithParentState binds the candidate state after checking proposer eligibility.
-func (c *UnimportedHeaderChain) WithParentState(postState *state.StateDB) *BALParallelBuildView {
-	return &BALParallelBuildView{UnimportedHeaderChain: c, postState: postState}
+func (c *UnimportedHeaderChain) WithParentState(ctx context.Context, postState *state.StateDB) *BALParallelBuildView {
+	return &BALParallelBuildView{UnimportedHeaderChain: c, ctx: ctx, postState: postState}
 }
+
+func (v *BALParallelBuildView) ParentQueryContext() context.Context { return v.ctx }
 
 // CandidateParentState returns an isolated state for one system contract query.
 func (v *BALParallelBuildView) CandidateParentState(hash common.Hash) (*state.StateDB, bool) {
