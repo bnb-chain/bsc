@@ -23,6 +23,15 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+type testBuildView struct {
+	consensus.ChainHeaderReader
+	candidate *state.StateDB
+}
+
+func (v testBuildView) CandidateParentState(common.Hash) (*state.StateDB, bool) {
+	return v.candidate.Copy(), true
+}
+
 type queryBackend struct {
 	ethapi.Backend
 	engine   *Parlia
@@ -71,7 +80,7 @@ func TestSystemContractQueriesOnParentPostState(t *testing.T) {
 		require.NoError(t, candidate.ApplyBlockAccessList(list.ToEncodingObj()))
 
 		backend.imported, backend.lookups = nil, 0
-		read(queryParent{header: parent, postState: candidate})
+		read(queryParent{header: parent, reader: testBuildView{candidate: candidate}})
 		require.Zero(t, backend.lookups)
 		require.Equal(t, value, candidate.GetState(addr, slot), "query wrote to the candidate")
 		require.Zero(t, candidate.GetNonce(common.Address{}))
@@ -101,7 +110,7 @@ func TestSystemContractQueriesOnParentPostState(t *testing.T) {
 	require.NoError(t, err)
 	bad := backend.imported.Copy()
 	bad.SetCode(common.HexToAddress(systemcontracts.ValidatorContract), program.New().ReturnViaCodeCopy(invalid).Bytes(), tracing.CodeChangeUnspecified)
-	_, _, err = p.getCurrentValidators(queryParent{header: parent, postState: bad})
+	_, _, err = p.getCurrentValidators(queryParent{header: parent, reader: testBuildView{candidate: bad}})
 	require.ErrorContains(t, err, "mismatched validator and vote address counts")
 
 	power := big.NewInt(42)

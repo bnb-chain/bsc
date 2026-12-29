@@ -168,7 +168,7 @@ func (w *worker) unimportedParent(ev core.BlockImportStartedEvent) (*parentConte
 	}
 	return &parentContext{
 		header:         header,
-		chain:          core.NewUnimportedHeaderChain(w.chain, block),
+		chain:          core.NewUnimportedHeaderChain(w.chain, block).WithParentState(statedb),
 		candidateState: statedb,
 		importResult:   ev.Result,
 		openState: func() (*state.StateDB, error) {
@@ -1306,15 +1306,7 @@ func (w *worker) prepareWork(genParams *generateParams, witness bool) (*environm
 	}
 	// Run the consensus preparation with the default or customized consensus engine.
 	// Note that the `header.Time` may be changed.
-	if parentCtx.isUnimported() {
-		engine, ok := w.engine.(*parlia.Parlia)
-		if !ok {
-			return nil, errors.New("building on an unimported parent requires Parlia")
-		}
-		if err := engine.PrepareOnUnimportedParent(parentCtx.chain, header, parentCtx.candidateState); err != nil {
-			return nil, err
-		}
-	} else if err := w.engine.Prepare(parentCtx.chain, header); err != nil {
+	if err := w.engine.Prepare(parentCtx.chain, header); err != nil {
 		log.Error("Failed to prepare header for sealing", "err", err)
 		return nil, err
 	}
@@ -2073,7 +2065,7 @@ func (w *worker) commit(env *environment, interval func(), start time.Time) (*ta
 				return nil, errors.New("building on an unimported parent requires Parlia")
 			}
 			block, receipts, err = engine.FinalizeAndAssembleWithoutStateRoot(env.parent.chain, header,
-				env.parent.candidateState, env.state, &body, env.receipts, nil, env.bal)
+				env.state, &body, env.receipts, nil, env.bal)
 		} else {
 			block, receipts, err = core.AssembleBlock(w.engine, env.parent.chain, header, env.state, &body, env.receipts, env.bal)
 		}

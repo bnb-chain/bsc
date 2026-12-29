@@ -114,7 +114,7 @@ func (p *Parlia) updateValidatorSetV2(state vm.StateDB, header *types.Header, pa
 	}
 
 	// The candidate BAL is unverified. Check the limit before converting it to a slice length.
-	if parent.postState != nil && maxElectedValidators.BitLen() >= strconv.IntSize {
+	if parent.reader != nil && maxElectedValidators.BitLen() >= strconv.IntSize {
 		return errors.New("invalid maxElectedValidators in candidate parent state")
 	}
 

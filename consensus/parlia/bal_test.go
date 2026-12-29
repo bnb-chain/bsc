@@ -275,7 +275,8 @@ func testParliaSystemTransactionBAL(t *testing.T, amsterdam bool) {
 			case "bid":
 				packed, _, err = engine.FinalizeAndAssembleBidBlock(chain, miningHeader, miningState, body, []*types.Receipt{receipt}, nil, blockBAL)
 			case "deferred-root":
-				packed, _, err = engine.FinalizeAndAssembleWithoutStateRoot(chain, miningHeader, parentState, miningState, body, []*types.Receipt{receipt}, nil, blockBAL)
+				view := core.NewUnimportedHeaderChain(chain, types.NewBlockWithHeader(parent)).WithParentState(parentState)
+				packed, _, err = engine.FinalizeAndAssembleWithoutStateRoot(view, miningHeader, miningState, body, []*types.Receipt{receipt}, nil, blockBAL)
 			}
 			if err != nil {
 				t.Fatal(err)
@@ -314,7 +315,11 @@ func testParliaSystemTransactionBAL(t *testing.T, amsterdam bool) {
 		engine.recentSnaps.Add(unimported.Hash(), newSnapshot(config.Parlia, engine.signatures, unimported.NumberU64(), unimported.Hash(), []common.Address{testAddr}, nil, nil))
 		overlay, err := chain.StateFromBAL(parent, unimported.Header(), unimported.AccessList())
 		require.NoError(t, err)
-		candidateChain := core.NewUnimportedHeaderChain(chain, unimported)
+		candidateChain := core.NewUnimportedHeaderChain(chain, unimported).WithParentState(overlay)
+		_, ok := candidateChain.CandidateParentState(parent.Hash())
+		require.False(t, ok)
+		err = engine.Finalize(candidateChain, h, overlay, &types.Body{}, nil, nil, nil, nil)
+		require.ErrorIs(t, err, ErrParentNotImported)
 
 		childHeader := &types.Header{
 			ParentHash:    unimported.Hash(),
@@ -353,7 +358,7 @@ func testParliaSystemTransactionBAL(t *testing.T, amsterdam bool) {
 			receipts := []*types.Receipt{receipt}
 			var packed *types.Block
 			if deferRoot {
-				packed, receipts, err = engine.FinalizeAndAssembleWithoutStateRoot(view, child, overlay, statedb, body, receipts, nil, blockBAL)
+				packed, receipts, err = engine.FinalizeAndAssembleWithoutStateRoot(view, child, statedb, body, receipts, nil, blockBAL)
 			} else {
 				packed, receipts, err = core.AssembleBlock(engine, view, child, statedb, body, receipts, blockBAL)
 			}
@@ -362,7 +367,10 @@ func testParliaSystemTransactionBAL(t *testing.T, amsterdam bool) {
 			return packed, receipts
 		}
 
-		early, earlyReceipts := build(candidateChain, overlay.Copy(), true)
+		childState, ok := candidateChain.CandidateParentState(unimported.Hash())
+		require.True(t, ok)
+		require.NotSame(t, overlay, childState)
+		early, earlyReceipts := build(candidateChain, childState, true)
 		require.Equal(t, common.Hash{}, early.Root())
 		require.Nil(t, chain.GetBlock(unimported.Hash(), unimported.NumberU64()))
 

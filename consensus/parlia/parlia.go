@@ -1165,25 +1165,15 @@ func (p *Parlia) NextInTurnValidator(chain consensus.ChainHeaderReader, header *
 // header for running the transactions on top.
 func (p *Parlia) Prepare(chain consensus.ChainHeaderReader, header *types.Header) error {
 	header.Coinbase = p.val
-	return p.prepare(chain, header, nil)
+	return p.prepare(chain, header)
 }
 
 // ErrParentNotImported asks the miner to retry after the parent is imported.
 var ErrParentNotImported = errors.New("block requires imported parent state")
 
-// PrepareOnUnimportedParent uses the BAL-derived parent post-state for epoch
-// queries. The miner keeps this state for root verification after import.
-func (p *Parlia) PrepareOnUnimportedParent(chain consensus.ChainHeaderReader, header *types.Header, parentState *state.StateDB) error {
-	if parentState == nil {
-		return ErrParentNotImported
-	}
-	header.Coinbase = p.val
-	return p.prepare(chain, header, parentState)
-}
-
 // prepare is shared by the local and BidBlock paths. The caller sets
-// Coinbase, Number and ParentHash. A nil parentState selects the imported parent.
-func (p *Parlia) prepare(chain consensus.ChainHeaderReader, header *types.Header, parentState *state.StateDB) error {
+// Coinbase, Number and ParentHash.
+func (p *Parlia) prepare(chain consensus.ChainHeaderReader, header *types.Header) error {
 	header.Nonce = types.BlockNonce{}
 
 	number := header.Number.Uint64()
@@ -1206,7 +1196,7 @@ func (p *Parlia) prepare(chain consensus.ChainHeaderReader, header *types.Header
 	} else {
 		header.MixDigest = common.Hash{}
 	}
-	return p.setExtraData(chain, header, parentState)
+	return p.SetExtraData(chain, header)
 }
 
 // SetExtraData rebuilds the validator-controlled extra-data section:
@@ -1214,10 +1204,6 @@ func (p *Parlia) prepare(chain consensus.ChainHeaderReader, header *types.Header
 // validators bytes (epoch only) + turnLength (epoch only, post-Bohr) + 65 reserved seal bytes.
 // Caller supplies the desired vanity in header.Extra; this function pads/truncates it.
 func (p *Parlia) SetExtraData(chain consensus.ChainHeaderReader, header *types.Header) error {
-	return p.setExtraData(chain, header, nil)
-}
-
-func (p *Parlia) setExtraData(chain consensus.ChainHeaderReader, header *types.Header, parentState *state.StateDB) error {
 	// 32-byte vanity prefix: pad/truncate caller's vanity bytes, then append nextForkHash.
 	if len(header.Extra) < extraVanity-nextForkHashSize {
 		header.Extra = append(header.Extra, bytes.Repeat([]byte{0x00}, extraVanity-nextForkHashSize-len(header.Extra))...)
@@ -1232,7 +1218,7 @@ func (p *Parlia) setExtraData(chain consensus.ChainHeaderReader, header *types.H
 	}
 	if header.Number.Uint64()%epochLength == 0 {
 		// Both reads use N's header and post-state, before any N+1 transactions.
-		parent := queryParent{header: chain.GetHeaderByHash(header.ParentHash), postState: parentState}
+		parent := buildQueryParent(chain, chain.GetHeaderByHash(header.ParentHash))
 		if err := p.prepareValidators(header, parent); err != nil {
 			return err
 		}
@@ -1437,6 +1423,9 @@ func (p *Parlia) EstimateGasReservedForSystemTxs(chain consensus.ChainHeaderRead
 // rewards given.
 func (p *Parlia) Finalize(chain consensus.ChainHeaderReader, header *types.Header, state vm.StateDB, body *types.Body,
 	receipts *[]*types.Receipt, systemTxs *[]*types.Transaction, usedGas *uint64, tracer *tracing.Hooks) error {
+	if _, ok := chain.(consensus.ParentStateReader); ok {
+		return ErrParentNotImported
+	}
 	txs := &body.Transactions
 	// warn if not in majority fork
 	p.detectNewVersionWithFork(chain, header, state)
@@ -1543,13 +1532,12 @@ const (
 
 func (p *Parlia) FinalizeAndAssemble(chain consensus.ChainHeaderReader, header *types.Header, state *state.StateDB,
 	body *types.Body, receipts []*types.Receipt, tracer *tracing.Hooks, blockAccessLists ...*bal.ConstructionBlockAccessList) (*types.Block, []*types.Receipt, error) {
-	return p.finalizeAndAssemble(chain, header, state, body, receipts, tracer, systemTxMining, nil, blockAccessLists...)
+	return p.finalizeAndAssemble(chain, header, state, body, receipts, tracer, systemTxMining, false, blockAccessLists...)
 }
 
-// FinalizeAndAssembleWithoutStateRoot reads election data from the BAL-derived
-// parentState and applies system transactions to the child's writable state.
+// FinalizeAndAssembleWithoutStateRoot assembles a child on a parallel build view.
 // The miner fills the child's root from its BAL after the parent is imported.
-func (p *Parlia) FinalizeAndAssembleWithoutStateRoot(chain consensus.ChainHeaderReader, header *types.Header, parentState, state *state.StateDB,
+func (p *Parlia) FinalizeAndAssembleWithoutStateRoot(chain consensus.ChainHeaderReader, header *types.Header, state *state.StateDB,
 	body *types.Body, receipts []*types.Receipt, tracer *tracing.Hooks, blockAccessLists ...*bal.ConstructionBlockAccessList) (*types.Block, []*types.Receipt, error) {
 	if header == nil || header.Number == nil || header.Number.Sign() <= 0 {
 		return nil, nil, errUnknownBlock
@@ -1557,17 +1545,17 @@ func (p *Parlia) FinalizeAndAssembleWithoutStateRoot(chain consensus.ChainHeader
 	if !p.chainConfig.IsBALEnabled(header.Number, header.Time) {
 		return nil, nil, errors.New("deferred state root requires BAL")
 	}
-	if parentState == nil {
+	if _, ok := chain.(consensus.ParentStateReader); !ok {
 		return nil, nil, ErrParentNotImported
 	}
 	if chain.GetHeader(header.ParentHash, header.Number.Uint64()-1) == nil {
 		return nil, nil, consensus.ErrUnknownAncestor
 	}
-	return p.finalizeAndAssemble(chain, header, state, body, receipts, tracer, systemTxMining, parentState, blockAccessLists...)
+	return p.finalizeAndAssemble(chain, header, state, body, receipts, tracer, systemTxMining, true, blockAccessLists...)
 }
 
 func (p *Parlia) finalizeAndAssemble(chain consensus.ChainHeaderReader, header *types.Header, state *state.StateDB,
-	body *types.Body, receipts []*types.Receipt, tracer *tracing.Hooks, mode systemTxMode, parentState *state.StateDB, blockAccessLists ...*bal.ConstructionBlockAccessList) (*types.Block, []*types.Receipt, error) {
+	body *types.Body, receipts []*types.Receipt, tracer *tracing.Hooks, mode systemTxMode, deferStateRoot bool, blockAccessLists ...*bal.ConstructionBlockAccessList) (*types.Block, []*types.Receipt, error) {
 	// No block rewards in PoA, so the state remains as is and uncles are dropped
 	cx := chainContext{ChainHeaderReader: chain, parlia: p}
 	var (
@@ -1649,7 +1637,7 @@ func (p *Parlia) finalizeAndAssemble(chain consensus.ChainHeaderReader, header *
 
 	if p.updatesValidatorSet(header, parent) {
 		// Election inputs must exclude changes made by the child transactions.
-		electionParent := queryParent{header: parent, postState: parentState}
+		electionParent := buildQueryParent(chain, parent)
 		if err := p.updateValidatorSetV2(finalizeState, header, electionParent, cx, &body.Transactions, &receipts, nil, &header.GasUsed, mode, tracer); err != nil {
 			return nil, nil, err
 		}
@@ -1685,7 +1673,7 @@ func (p *Parlia) finalizeAndAssemble(chain consensus.ChainHeaderReader, header *
 		rootHash common.Hash
 		wg       sync.WaitGroup
 	)
-	if parentState != nil {
+	if deferStateRoot {
 		// Leave the root unset for speculative assembly, but surface state errors.
 		// Fill the root from the child's BAL after the parent is imported.
 		if err := state.Error(); err != nil {
@@ -2032,10 +2020,15 @@ func (p *Parlia) Close() error {
 // ==========================  interaction with contract/account =========
 
 // queryParent binds system contract reads to the parent of the block being built.
-// A nil postState selects the imported state by hash.
+// A nil reader selects the imported state by hash.
 type queryParent struct {
-	header    *types.Header
-	postState *state.StateDB
+	header *types.Header
+	reader consensus.ParentStateReader
+}
+
+func buildQueryParent(chain consensus.ChainHeaderReader, header *types.Header) queryParent {
+	reader, _ := chain.(consensus.ParentStateReader)
+	return queryParent{header: header, reader: reader}
 }
 
 func (p *Parlia) callSystemContract(parent queryParent, contract string, data hexutil.Bytes) ([]byte, error) {
@@ -2043,8 +2036,12 @@ func (p *Parlia) callSystemContract(parent queryParent, contract string, data he
 	gas := hexutil.Uint64(math.MaxUint64 / 2)
 	args := ethapi.TransactionArgs{Gas: &gas, To: &to, Data: &data}
 	ctx := context.Background()
-	if parent.postState != nil {
-		return ethapi.CallWithState(ctx, p.ethAPI, args, parent.header, parent.postState)
+	if parent.reader != nil {
+		statedb, ok := parent.reader.CandidateParentState(parent.header.Hash())
+		if !ok {
+			return nil, ErrParentNotImported
+		}
+		return ethapi.CallWithState(ctx, p.ethAPI, args, parent.header, statedb)
 	}
 	block := rpc.BlockNumberOrHashWithHash(parent.header.Hash(), false)
 	return p.ethAPI.Call(ctx, args, &block, nil, nil)
@@ -2055,7 +2052,7 @@ func (p *Parlia) getCurrentValidators(parent queryParent) ([]common.Address, map
 		return nil, nil, consensus.ErrUnknownAncestor
 	}
 	if !p.chainConfig.IsLuban(parent.header.Number) {
-		if parent.postState != nil {
+		if parent.reader != nil {
 			return nil, nil, ErrParentNotImported
 		}
 		validators, err := p.getCurrentValidatorsBeforeLuban(parent.header.Hash(), parent.header.Number)
@@ -2080,7 +2077,7 @@ func (p *Parlia) getCurrentValidators(parent queryParent) ([]common.Address, map
 	}
 
 	// The candidate BAL has not yet been verified by block execution.
-	if parent.postState != nil && len(valSet) != len(voteAddrSet) {
+	if parent.reader != nil && len(valSet) != len(voteAddrSet) {
 		return nil, nil, errors.New("mismatched validator and vote address counts")
 	}
 	voteAddrMap := make(map[common.Address]*types.BLSPublicKey, len(valSet))

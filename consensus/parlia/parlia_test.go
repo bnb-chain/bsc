@@ -1287,8 +1287,8 @@ func TestPrepareOnUnimportedParent(t *testing.T) {
 			child := &types.Header{ParentHash: parentHash, Number: new(big.Int).SetUint64(tc.parentNumber + 1), Time: tc.parentTime, GasLimit: parent.GasLimit, BaseFee: common.Big0}
 			child.ExcessBlobGas, child.BlobGasUsed = new(uint64), new(uint64)
 			normal, candidate := types.CopyHeader(child), parentState.Copy()
-			require.ErrorIs(t, engine.PrepareOnUnimportedParent(chain, child, nil), ErrParentNotImported)
-			require.NoError(t, engine.PrepareOnUnimportedParent(chain, child, candidate))
+			view := testBuildView{ChainHeaderReader: chain, candidate: candidate}
+			require.NoError(t, engine.Prepare(view, child))
 			if child.Number.Uint64() == snap.EpochLength {
 				require.Equal(t, epochExtra, child.Extra[extraVanity:len(child.Extra)-extraSeal])
 			}
@@ -1298,7 +1298,7 @@ func TestPrepareOnUnimportedParent(t *testing.T) {
 			rules := config.Rules(child.Number, false, child.Time)
 			childState.Finalise(rules)
 			normalState := childState.Copy()
-			block, receipts, err := engine.FinalizeAndAssembleWithoutStateRoot(chain, child, candidate, childState, &types.Body{}, nil, nil, bal.NewConstructionBlockAccessList())
+			block, receipts, err := engine.FinalizeAndAssembleWithoutStateRoot(view, child, childState, &types.Body{}, nil, nil, bal.NewConstructionBlockAccessList())
 			require.NoError(t, err)
 			require.Zero(t, backend.lookups)
 			require.Zero(t, block.Root())
