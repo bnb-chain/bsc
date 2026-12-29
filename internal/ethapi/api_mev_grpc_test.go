@@ -39,6 +39,7 @@ import (
 	buildertypes "github.com/ethereum/go-ethereum/core/types/builder"
 	"github.com/ethereum/go-ethereum/core/types/builder/mevpb"
 	"github.com/ethereum/go-ethereum/rlp"
+	"github.com/ethereum/go-ethereum/rpc"
 )
 
 type testMevBidBlockAPI struct {
@@ -95,6 +96,27 @@ func TestMevGRPCSendBidBlock(t *testing.T) {
 	require.Equal(t, original.Transactions, api.args.BidBlock.Transactions)
 	require.Equal(t, signature, []byte(api.args.Signature))
 	require.Equal(t, requestCount+1, grpcBidBlockRequests.Snapshot().Count())
+}
+
+// Preserve the explicit empty BAL (0xc0) across both MEV transports.
+func TestMevBidBlockEmptyAccessList(t *testing.T) {
+	block, _ := testGRPCBidBlock(t)
+	block.BlockAccessList = rlp.EmptyList
+	api := new(testMevBidBlockAPI)
+	server := rpc.NewServer()
+	defer server.Stop()
+	require.NoError(t, server.RegisterName("mev", api))
+	client := rpc.DialInProc(server)
+	defer client.Close()
+	require.NoError(t, client.Call(nil, "mev_sendBidBlock", buildertypes.BidBlockArgs{BidBlock: block}))
+	require.Equal(t, block.BlockAccessList, api.args.BidBlock.BlockAccessList)
+
+	encoded, err := rlp.EncodeToBytes(api.args.BidBlock)
+	require.NoError(t, err)
+	receiver := new(testMevBidBlockAPI)
+	_, err = (&MevGRPCServer{api: receiver}).SendBidBlock(t.Context(), &mevpb.BidBlockRequest{BidBlockRlp: encoded})
+	require.NoError(t, err)
+	require.Equal(t, block.BlockAccessList, receiver.args.BidBlock.BlockAccessList)
 }
 
 func TestMevGRPCHandlerRejectsBeforeBusinessCall(t *testing.T) {

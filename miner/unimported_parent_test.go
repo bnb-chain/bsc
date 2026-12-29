@@ -19,8 +19,10 @@ import (
 	"github.com/ethereum/go-ethereum/core/txpool/legacypool"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/core/types/bal"
+	buildertypes "github.com/ethereum/go-ethereum/core/types/builder"
 	"github.com/ethereum/go-ethereum/core/vm"
 	"github.com/ethereum/go-ethereum/crypto"
+	"github.com/ethereum/go-ethereum/event"
 	"github.com/ethereum/go-ethereum/miner/minerconfig"
 	"github.com/ethereum/go-ethereum/params"
 	"github.com/ethereum/go-ethereum/rlp"
@@ -221,18 +223,30 @@ func TestSealCandidateAfterParentImport(t *testing.T) {
 // TestCommitWorkOnUnimportedParent compares two builds of the same Parlia
 // slot. Only the first build starts before its signed parent is imported.
 func TestCommitWorkOnUnimportedParent(t *testing.T) {
-	t.Run("Ptolemy", func(t *testing.T) { testCommitWorkOnUnimportedParent(t, false) })
-	t.Run("PtolemyAndAmsterdam", func(t *testing.T) { testCommitWorkOnUnimportedParent(t, true) })
+	t.Run("Ptolemy", parallelBuildTest{}.run)
+	t.Run("PtolemyAndAmsterdam", parallelBuildTest{amsterdam: true}.run)
+	t.Run("sealed BidBlock", parallelBuildTest{bidBlock: true}.run)
+	t.Run("sealed BidBlock with incorrect BAL", parallelBuildTest{bidBlock: true, invalidBAL: true}.run)
 }
 
-func testCommitWorkOnUnimportedParent(t *testing.T, amsterdam bool) {
+type parallelBuildTest struct {
+	amsterdam  bool
+	bidBlock   bool
+	invalidBAL bool
+}
+
+func (tc parallelBuildTest) run(t *testing.T) {
 	t.Helper()
+	parentNumber := uint64(1)
+	if tc.bidBlock {
+		parentNumber++ // Block 1 initializes the system contracts before bidding starts.
+	}
 	config := *params.ParliaTestChainConfig
 	config.Parlia = &params.ParliaConfig{}
 	config.HaberTime, config.HaberFixTime, config.BohrTime, config.PascalTime = new(uint64), new(uint64), new(uint64), new(uint64)
 	config.PragueTime, config.LorentzTime, config.MaxwellTime, config.FermiTime = new(uint64), new(uint64), new(uint64), new(uint64)
 	config.OsakaTime, config.MendelTime, config.PasteurTime, config.PtolemyTime = new(uint64), new(uint64), new(uint64), new(uint64)
-	if amsterdam {
+	if tc.amsterdam {
 		config.AmsterdamTime = new(uint64)
 	}
 	config.BlobScheduleConfig = &params.BlobScheduleConfig{Cancun: params.DefaultCancunBlobConfig, Prague: params.DefaultPragueBlobConfigBSC}
@@ -251,11 +265,10 @@ func testCommitWorkOnUnimportedParent(t *testing.T, amsterdam bool) {
 		Alloc: types.GenesisAlloc{
 			testUserAddress:              {Balance: testBankFunds},
 			params.HistoryStorageAddress: {Code: params.HistoryStorageCode, Nonce: 1},
-			// BLOCKHASH(1) uses ParentHash directly. BLOCKHASH(0) must
-			// look up the signed, still unimported header at height 1.
+			// BLOCKHASH(N-1) must look up the signed, still unimported header N.
 			contract: {Nonce: 1, Code: []byte{
-				byte(vm.PUSH1), 1, byte(vm.BLOCKHASH), byte(vm.PUSH1), 0, byte(vm.SSTORE),
-				byte(vm.PUSH1), 0, byte(vm.BLOCKHASH), byte(vm.PUSH1), 1, byte(vm.SSTORE),
+				byte(vm.PUSH1), byte(parentNumber), byte(vm.BLOCKHASH), byte(vm.PUSH1), 0, byte(vm.SSTORE),
+				byte(vm.PUSH1), byte(parentNumber - 1), byte(vm.BLOCKHASH), byte(vm.PUSH1), 1, byte(vm.SSTORE),
 			}},
 		},
 	}
@@ -275,7 +288,7 @@ func testCommitWorkOnUnimportedParent(t *testing.T, amsterdam bool) {
 	resume := make(chan struct{})
 	cfg := core.DefaultConfig()
 	cfg.VmConfig.Tracer = &tracing.Hooks{OnBlockStart: func(ev tracing.BlockEvent) {
-		if ev.Block.NumberU64() == 1 {
+		if ev.Block.NumberU64() == parentNumber {
 			<-resume
 		}
 	}}
@@ -334,31 +347,54 @@ func testCommitWorkOnUnimportedParent(t *testing.T, amsterdam bool) {
 	require.NotNil(t, parent)
 	require.NotEmpty(t, parent.Transactions())
 	require.NotNil(t, parent.Header().BlockAccessListHash)
-	require.Equal(t, amsterdam, parent.Header().SlotNumber != nil)
+	require.Equal(t, tc.amsterdam, parent.Header().SlotNumber != nil)
 
-	testBALParallelBuildScheduling(t, parent, newChain)
-
-	tx := types.MustSignNewTx(testUserKey, signer, &types.LegacyTx{To: &contract, Gas: 1_000_000, GasPrice: big.NewInt(params.InitialBaseFee)})
+	var bidTask *task
+	var ancestors types.Blocks
+	if tc.bidBlock {
+		ancestors = append(ancestors, parent)
+		_, err := chain.InsertChain(ancestors)
+		require.NoError(t, err)
+		synctest.Test(t, func(t *testing.T) {
+			bidTask = tc.winningBidBlockTask(t, w, signer)
+			parent = seal(t, bidTask)
+		})
+		// Keep the task as taskLoop would. Unlike a local build, it has no state.
+		w.pendingTasks = map[common.Hash]*task{engine.SealHash(parent.Header()): bidTask}
+		w.mux = new(event.TypeMux)
+		w.permMgr = NewBidBlockPermissionManager("")
+		// Keep both nonces pending until the BidBlock consumes the first one.
+		require.NoError(t, pool.Add([]*types.Transaction{parent.Transactions()[0]}, true)[0])
+	} else {
+		testBALParallelBuildScheduling(t, parent, newChain)
+	}
+	tx := types.MustSignNewTx(testUserKey, signer, &types.LegacyTx{Nonce: parentNumber - 1, To: &contract, Gas: 1_000_000, GasPrice: big.NewInt(params.InitialBaseFee)})
 	require.NoError(t, pool.Add([]*types.Transaction{tx}, true)[0])
 
-	events := make(chan core.BlockImportStartedEvent, 1)
-	sub := chain.SubscribeBlockImportStartedEvent(events)
-	defer sub.Unsubscribe()
+	// Keep the scheduler on the real clock and the packing rounds on synctest's clock.
+	scheduler := startTestScheduler(chain, engine, true, w.pendingTasks)
+	defer scheduler.close()
 	inserted := make(chan error, 1)
 	go func() {
+		defer close(inserted)
+		if bidTask != nil {
+			w.handleBidBlockResult(parent, bidTask)
+			return
+		}
 		_, err := chain.InsertChain(types.Blocks{parent})
 		inserted <- err
-		close(inserted)
 	}()
 	release := sync.OnceFunc(func() { close(resume) })
 	defer func() {
 		release()
 		<-inserted
 	}()
-	var event core.BlockImportStartedEvent
+	var ctx *parentContext
 	select {
-	case event = <-events:
-		require.Equal(t, parent.Hash(), event.Block.Hash())
+	case req := <-scheduler.newWorkCh:
+		ctx = req.parent
+		require.True(t, ctx.isUnimported())
+		require.Equal(t, parent.Hash(), ctx.header.Hash())
 	case err := <-inserted:
 		t.Fatalf("parent import finished without an event: %v", err)
 	case <-time.After(5 * time.Second):
@@ -376,9 +412,8 @@ func testCommitWorkOnUnimportedParent(t *testing.T, amsterdam bool) {
 		}()
 		// Relay Core's result through a local channel so synctest.Wait can
 		// observe commitWork blocked on import without relying on sleeps.
-		ctx, err := w.unimportedParent(event)
-		require.NoError(t, err)
-		result := make(chan error)
+		importResult := ctx.importResult
+		result := make(chan error, 1)
 		ctx.importResult = result
 		before := systemTxs
 		go w.commitWork(&newWorkReq{parent: ctx})
@@ -389,9 +424,20 @@ func testCommitWorkOnUnimportedParent(t *testing.T, amsterdam bool) {
 
 		release()
 		require.NoError(t, <-inserted)
-		err, open := <-event.Result
+		err, open := <-importResult
+		if tc.invalidBAL {
+			require.ErrorContains(t, err, "access list hash mismatch, local:")
+			result <- err
+			close(result)
+			synctest.Wait()
+			require.Empty(t, w.taskCh)
+			require.Equal(t, parent.ParentHash(), chain.CurrentBlock().Hash())
+			require.False(t, w.permMgr.IsAllowed(bidTask.bidBlockInfo.builder))
+			return
+		}
 		require.NoError(t, err)
 		require.False(t, open)
+		require.Equal(t, parent.Hash(), chain.CurrentBlock().Hash())
 		close(result)
 		synctest.Wait()
 		require.Len(t, w.taskCh, 1)
@@ -406,7 +452,7 @@ func testCommitWorkOnUnimportedParent(t *testing.T, amsterdam bool) {
 		normal := <-w.taskCh
 		require.Len(t, early.block.Transactions(), 2)
 		require.Equal(t, tx.Hash(), early.block.Transactions()[0].Hash())
-		require.Equal(t, uint64(len(parent.Transactions())), early.block.Transactions()[1].Nonce())
+		require.Equal(t, parent.Transactions()[len(parent.Transactions())-1].Nonce()+1, early.block.Transactions()[1].Nonce())
 		require.Equal(t, normal.block.Header(), early.block.Header())
 		require.Len(t, normal.block.Transactions(), len(early.block.Transactions()))
 		for i, tx := range normal.block.Transactions() {
@@ -427,10 +473,13 @@ func testCommitWorkOnUnimportedParent(t *testing.T, amsterdam bool) {
 		require.Equal(t, want, got)
 	})
 
-	// Replay both signed blocks on a fresh node without the miner's state,
+	if tc.invalidBAL {
+		return
+	}
+	// Replay the signed blocks on a fresh node without the miner's state,
 	// signature cache or snapshots. BALs travel separately from block RLP.
 	peer, _ := newChain(t, core.DefaultConfig())
-	for _, block := range []*types.Block{parent, child} {
+	for _, block := range append(ancestors, parent, child) {
 		encoded, err := rlp.EncodeToBytes(block)
 		require.NoError(t, err)
 		var received types.Block
@@ -443,6 +492,76 @@ func testCommitWorkOnUnimportedParent(t *testing.T, amsterdam bool) {
 	require.NoError(t, err)
 	require.Equal(t, parent.Hash(), stored.GetState(contract, common.Hash{}))
 	require.Equal(t, parent.ParentHash(), stored.GetState(contract, common.Hash{31: 1}))
+}
+
+// winningBidBlockTask packs a private transfer with an unsigned deposit and
+// lets the validator select it over an empty local block.
+func (tc parallelBuildTest) winningBidBlockTask(t *testing.T, w *worker, signer types.Signer) *task {
+	t.Helper()
+	engine := w.engine.(*parlia.Parlia)
+	parent := w.importedParent(w.chain.CurrentBlock())
+	env, err := w.prepareWork(&generateParams{parent: parent, coinbase: testBankAddress}, false)
+	require.NoError(t, err)
+	defer env.discard()
+	tx := types.MustSignNewTx(testUserKey, signer, &types.LegacyTx{
+		To: &testBankAddress, Value: big.NewInt(1), Gas: 250_000, GasPrice: big.NewInt(params.InitialBaseFee),
+	})
+	env.state.SetTxContext(tx.Hash(), 0, 1)
+	_, err = w.commitTransaction(env, tx)
+	require.NoError(t, err)
+	if tc.invalidBAL {
+		// Commit to a well-formed change that re-execution will not reproduce.
+		env.bal.BalanceChange(1, common.Address{0xaa}, uint256.NewInt(1))
+	}
+	body := &types.Body{Transactions: env.txs, Withdrawals: types.Withdrawals{}}
+	block, _, err := engine.FinalizeAndAssembleBidBlock(w.chain, env.header, env.state, body, env.receipts, nil, env.bal)
+	require.NoError(t, err)
+
+	w.config.Mev = minerconfig.DefaultMevConfig
+	w.config.GasPrice = big.NewInt(1)
+	bid := &buildertypes.DecodedBidBlock{
+		Builder: testUserAddress, Header: block.Header(), Txs: block.Transactions(), BlockAccessList: block.AccessList(),
+	}
+	setBidMevInfo(bid.Header, bid.Builder, true)
+	sim := &bidSimulator{
+		chain: w.chain, chainConfig: w.chainConfig, engine: engine, bidWorker: w,
+		bestBidBlock: make(map[common.Hash]*buildertypes.DecodedBidBlock),
+	}
+	require.NoError(t, sim.preSealVerifyBidBlock(bid))
+	require.NoError(t, sim.AddBidBlock(bid.ParentHash(), bid))
+	w.bidFetcher = sim
+	defer func() { w.bidFetcher = nil }() // Only the parent slot has bids.
+	require.True(t, w.commitWork(&newWorkReq{parent: parent}))
+	require.Len(t, w.taskCh, 1)
+	win := <-w.taskCh
+	require.NotNil(t, win.bidBlockInfo)
+	require.Nil(t, win.state)
+	require.NotEqual(t, block.TxHash(), win.block.TxHash())
+	require.Equal(t, block.Root(), win.block.Root())
+	require.Equal(t, block.AccessList(), win.block.AccessList())
+	require.Equal(t, block.Header().BlockAccessListHash, win.block.Header().BlockAccessListHash)
+	return win
+}
+
+func startTestScheduler(chain *core.BlockChain, engine *parlia.Parlia, enabled bool, pending map[common.Hash]*task) *worker {
+	w := &worker{
+		config:             &minerconfig.Config{BALParallelBuild: enabled},
+		chain:              chain,
+		chainConfig:        chain.Config(),
+		engine:             engine,
+		coinbase:           testBankAddress,
+		pendingTasks:       pending,
+		newWorkCh:          make(chan *newWorkReq, 2),
+		chainHeadCh:        make(chan core.ChainHeadEvent),
+		resubmitIntervalCh: make(chan time.Duration),
+		exitCh:             make(chan struct{}),
+	}
+	w.running.Store(true)
+	w.wg.Add(1)
+	go w.newWorkLoop(time.Hour)
+	// Barrier: the scheduler has subscribed and entered its select loop.
+	w.setRecommitInterval(time.Hour)
+	return w
 }
 
 func testBALParallelBuildScheduling(t *testing.T, parent *types.Block, newChain func(*testing.T, *core.BlockChainConfig) (*core.BlockChain, *parlia.Parlia)) {
@@ -468,23 +587,8 @@ func testBALParallelBuildScheduling(t *testing.T, parent *types.Block, newChain 
 			}}
 			chain, engine := newChain(t, cfg)
 			engine.Authorize(testBankAddress, nil, nil)
-			w := &worker{
-				config:             &minerconfig.Config{BALParallelBuild: tc.enabled},
-				chain:              chain,
-				chainConfig:        chain.Config(),
-				engine:             engine,
-				coinbase:           testBankAddress,
-				newWorkCh:          make(chan *newWorkReq, 2),
-				chainHeadCh:        make(chan core.ChainHeadEvent),
-				resubmitIntervalCh: make(chan time.Duration),
-				exitCh:             make(chan struct{}),
-			}
-			w.running.Store(true)
-			w.wg.Add(1)
-			go w.newWorkLoop(time.Hour)
+			w := startTestScheduler(chain, engine, tc.enabled, nil)
 			defer w.close()
-			// Barrier: the scheduler has subscribed and entered its select loop.
-			w.setRecommitInterval(time.Hour)
 			imported := make(chan error, 1)
 			go func() {
 				_, err := chain.InsertChain(types.Blocks{parent})
