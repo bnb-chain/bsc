@@ -162,9 +162,6 @@ func (w *worker) prepareBidBlockTask(
 		if parent == nil {
 			return nil, consensus.ErrUnknownAncestor
 		}
-		if systemcontracts.IsQuietModeInstallation(w.chainConfig, decoded.Header.Number, parent.Time, decoded.Header.Time) {
-			return nil, errQuietModeUpgrade
-		}
 		parentState, err := w.chain.StateWithCacheAt(parent.Root)
 		if err != nil {
 			return nil, err

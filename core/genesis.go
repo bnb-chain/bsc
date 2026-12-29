@@ -454,13 +454,14 @@ func SetupGenesisBlockWithOverride(db ethdb.Database, triedb *triedb.Database, g
 		return nil, common.Hash{}, nil, errors.New("missing head header")
 	}
 	newCfg := genesis.chainConfigOrDefault(ghash, storedCfg)
+	runtimeCfg := newCfg
 	if newCfg == storedCfg && overrides != nil && overrides.OverridePtolemy != nil &&
 		(storedCfg.PtolemyTime == nil || *storedCfg.PtolemyTime != *overrides.OverridePtolemy) {
-		// Restarting a private chain without a genesis file. Keep the saved
-		// schedule intact for CheckCompatible, even on legacy databases that
-		// lack the original allocation.
-		cfg := *storedCfg
-		newCfg = &cfg
+		// On private restarts without a genesis file, only the controller
+		// installation schedule is persisted. Other overrides remain local.
+		saved, runtime := *storedCfg, *storedCfg
+		saved.PtolemyTime = overrides.OverridePtolemy
+		newCfg, runtimeCfg = &saved, &runtime
 		header := rawdb.ReadHeader(db, ghash, 0)
 		if header == nil {
 			return nil, common.Hash{}, nil, errors.New("missing genesis header")
@@ -474,7 +475,7 @@ func SetupGenesisBlockWithOverride(db ethdb.Database, triedb *triedb.Database, g
 		}
 		genesis = &Genesis{Timestamp: header.Time, Alloc: alloc}
 	}
-	if err := overrides.apply(newCfg); err != nil {
+	if err := overrides.apply(runtimeCfg); err != nil {
 		return nil, common.Hash{}, nil, err
 	}
 
@@ -483,28 +484,30 @@ func SetupGenesisBlockWithOverride(db ethdb.Database, triedb *triedb.Database, g
 		return nil, common.Hash{}, nil, err
 	}
 
-	if err := genesis.checkQuietModeAllocation(newCfg); err != nil {
+	if err := genesis.checkQuietModeAllocation(runtimeCfg); err != nil {
 		return nil, common.Hash{}, nil, err
 	}
 
 	// TODO(rjl493456442) better to define the comparator of chain config
 	// and short circuit if the chain config is not changed.
 	compatErr := storedCfg.CheckCompatible(newCfg, head.Number.Uint64(), head.Time)
-	if compatErr != nil && genesis != nil && compatErr.RewindToTime <= genesis.Timestamp {
+	if compatErr != nil && genesis != nil {
 		// The controller is first installed at block one. Do not let a
 		// Ptolemy schedule change automatically rewind a running chain to
 		// genesis. Leave compatibility checks for other forks untouched.
 		check := *newCfg
 		check.PtolemyTime = storedCfg.PtolemyTime
 		if storedCfg.CheckCompatible(&check, head.Number.Uint64(), head.Time) == nil {
-			if head.Number.Sign() > 0 {
+			first := rawdb.ReadHeader(db, rawdb.ReadCanonicalHash(db, 1), 1)
+			if head.Number.Sign() == 0 {
+				compatErr = nil
+			} else if compatErr.RewindToTime <= genesis.Timestamp || (first != nil && compatErr.RewindToTime < first.Time) {
 				return nil, ghash, nil, fmt.Errorf("Ptolemy change requires replay from genesis, restore the previous schedule or reinitialize explicitly: %w", compatErr)
 			}
-			compatErr = nil
 		}
 	}
 	if compatErr != nil && ((head.Number.Uint64() != 0 && compatErr.RewindToBlock != 0) || (head.Time != 0 && compatErr.RewindToTime != 0)) {
-		return newCfg, ghash, compatErr, nil
+		return runtimeCfg, ghash, compatErr, nil
 	}
 	// Don't overwrite if the old is identical to the new. It's useful
 	// for the scenarios that database is opened in the read-only mode.
@@ -512,7 +515,7 @@ func SetupGenesisBlockWithOverride(db ethdb.Database, triedb *triedb.Database, g
 	if newData, _ := json.Marshal(newCfg); !bytes.Equal(storedData, newData) {
 		rawdb.WriteChainConfig(db, ghash, newCfg)
 	}
-	return newCfg, ghash, nil, nil
+	return runtimeCfg, ghash, nil, nil
 }
 
 // LoadChainConfig retrieves the predefined chain configuration for the built-in network.

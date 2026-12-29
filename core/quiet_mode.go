@@ -97,15 +97,7 @@ func ApplyQuietModeSystemMessage(evm *vm.EVM, msg *Message) (uint64, []byte, err
 // IsQuietModeSystemTransaction identifies the privileged transaction envelope
 // consistently across production, import and RPC replay.
 func IsQuietModeSystemTransaction(engine consensus.Engine, header *types.Header, tx *types.Transaction) bool {
-	if !systemcontracts.IsQuietModeRequestTx(tx) {
-		return false
-	}
-	posa, ok := engine.(consensus.PoSA)
-	if !ok {
-		return false
-	}
-	system, err := posa.IsSystemTransaction(tx, header)
-	return system && err == nil
+	return systemcontracts.IsQuietModeRequestTx(tx) && systemTxOracle(engine, header)(tx)
 }
 
 // ReplayParliaMessage replays a transaction from a recorded block for debug

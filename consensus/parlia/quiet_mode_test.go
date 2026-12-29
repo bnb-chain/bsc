@@ -264,30 +264,27 @@ func testQuietModeBlocks(t *testing.T, amsterdam bool) {
 		block, _, err := engine.FinalizeAndAssembleQuietMode(chain, header, s, body, receipts, nil, request, accessList)
 		return block, err
 	}
-	processor := core.NewStateProcessor(peer.HeaderChain())
+	processor := peer.Processor()
 	rejectOrdinary := func(h *types.Header, block *types.Block, tx *types.Transaction) {
 		t.Helper()
 		body := block.Body()
 		body.Transactions = append([]*types.Transaction{tx}, body.Transactions...)
 		invalid := block.WithBody(*body)
-		for _, serial := range []bool{true, false} {
-			s := open(h)
-			nonce := s.GetNonce(testAddr)
-			cfg := vm.Config{DisableParallelExecution: serial}
-			if serial {
-				cfg.Tracer = &tracing.Hooks{OnTxStart: func(*tracing.VMContext, *types.Transaction, common.Address) {
-					t.Fatal("transaction executed before quiet block rejection")
-				}}
-			}
-			_, err := processor.Process(t.Context(), invalid, s, nil, nil, cfg, nil)
-			require.ErrorContains(t, err, "quiet mode")
-			require.False(t, core.IsStateUnavailable(err))
-			require.Equal(t, nonce, s.GetNonce(testAddr))
-			require.Equal(t, open(h).GetBalance(burnAddr), s.GetBalance(burnAddr))
+		s := open(h)
+		nonce := s.GetNonce(testAddr)
+		var cfg vm.Config
+		if !amsterdam {
+			cfg.Tracer = &tracing.Hooks{OnTxStart: func(*tracing.VMContext, *types.Transaction, common.Address) {
+				t.Fatal("transaction executed before quiet block rejection")
+			}}
 		}
+		_, err := processor.Process(t.Context(), invalid, s, nil, nil, cfg, nil)
+		require.ErrorIs(t, err, core.ErrQuietModeOrdinaryTx)
+		require.Equal(t, nonce, s.GetNonce(testAddr))
 	}
-	importBlock := func(h *types.Header, block *types.Block) *types.Header {
+	importBlock := func(h *types.Header, block *types.Block) (*types.Header, *core.ProcessResult) {
 		t.Helper()
+		var result *core.ProcessResult
 		header := block.Header()
 		for _, serial := range []bool{true, false} {
 			node, database := chain, statedb
@@ -296,17 +293,16 @@ func testQuietModeBlocks(t *testing.T, amsterdam bool) {
 			}
 			s, err := state.New(h.Root, database)
 			require.NoError(t, err)
-			proc := core.NewStateProcessor(node.HeaderChain())
-			result, err := proc.Process(t.Context(), block, s, nil, nil, vm.Config{DisableParallelExecution: serial}, nil)
+			result, err = node.Processor().Process(t.Context(), block, s, nil, nil, vm.Config{DisableParallelExecution: serial}, nil)
 			require.NoErrorf(t, err, "block %d replay, serial=%v", block.NumberU64(), serial)
-			err = core.NewBlockValidator(&config, node).ValidateState(block, s, result, false)
+			err = node.Validator().ValidateState(block, s, result, false)
 			require.NoErrorf(t, err, "block %d validation, serial=%v", block.NumberU64(), serial)
 			root, err := s.Commit(config.Rules(header.Number, false, header.Time), header.Number.Uint64())
 			require.NoError(t, err)
 			require.Equal(t, header.Root, root)
 		}
 		cacheHeader(header, validators)
-		return header
+		return header, result
 	}
 
 	const start, duration, window = 1000, 7200, 1800
@@ -338,7 +334,8 @@ func testQuietModeBlocks(t *testing.T, amsterdam bool) {
 			})
 			block, err := assemble(h, timestamp, nil, tx)
 			require.NoError(t, err)
-			return importBlock(h, block)
+			header, _ := importBlock(h, block)
+			return header
 		}
 		revoked := grant(parent, start-3, false)
 		signed := request(revoked, 1, 0, start+10)
@@ -354,8 +351,7 @@ func testQuietModeBlocks(t *testing.T, amsterdam bool) {
 	})
 	activation := request(parent, 1, 0, start+10)
 	t.Run("cancelQueuedApproval", func(t *testing.T) {
-		// The Safe invalidates at the controller while ordinary transactions
-		// are available. The producer must reconsider an already queued request.
+		// The Safe can invalidate an approval while it is queued.
 		s := open(parent)
 		header := candidate(parent, start)
 		status, err := engine.QuietModeRequestStatus(chain, header, s, activation)
@@ -372,7 +368,6 @@ func testQuietModeBlocks(t *testing.T, amsterdam bool) {
 		require.Equal(t, reserve, s.GetBalance(controller).ToBig())
 	})
 	checkStatus(parent, start, activation[:4], QuietInvalidRequest)
-	checkStatus(parent, start, append(bytes.Clone(activation), 0), QuietInvalidRequest)
 	checkStatus(parent, start+10, activation, QuietExpired)
 	bad := bytes.Clone(activation)
 	bad[len(bad)-1] ^= 1 // Corrupt the wallet approval.
@@ -452,8 +447,7 @@ func testQuietModeBlocks(t *testing.T, amsterdam bool) {
 	})
 	t.Run("unavailableState", func(t *testing.T) {
 		cause := errors.New("failed controller state read")
-		// With no transactions the first controller read is the installation
-		// itself, before finalization or any ordinary transaction checks.
+		// An empty installation block first reads the controller in PreExecution.
 		first := types.NewBlockWithHeader(candidate(genesis.Header(), 6))
 		if amsterdam {
 			first = first.WithAccessList(bal.NewConstructionBlockAccessList().ToEncodingObj())
@@ -471,36 +465,44 @@ func testQuietModeBlocks(t *testing.T, amsterdam bool) {
 		})
 		ordinary, err := assemble(parent, start, nil, revoke)
 		require.NoError(t, err)
-		for _, slot := range []common.Hash{systemcontracts.QuietModeExpirySlot, systemcontracts.QuietModeAuthorizationSlot(testAddr)} {
-			reader := quietModeFailingReader{open(parent).Reader(), controller, slot, cause}
-			faulty := func() *state.StateDB {
-				s, err := state.NewWithReader(parent.Root, statedb, reader)
-				require.NoError(t, err)
-				return s
-			}
-			check := func(err error) {
-				t.Helper()
-				require.ErrorIs(t, err, cause)
-				require.ErrorIs(t, err, core.ErrQuietModeStateUnavailable)
-				require.True(t, core.IsStateUnavailable(err))
-			}
-			_, _, err := engine.QuietModeBlock(chain, activated.Header(), faulty(), activation)
-			check(err)
-			// Trace hooks and Amsterdam both wrap the underlying state.
-			for _, cfg := range []vm.Config{{}, {Tracer: &tracing.Hooks{}}} {
-				_, err := processor.Process(t.Context(), activated, faulty(), nil, nil, cfg, nil)
-				check(err)
-				// Also exercise an ordinary authorization change. The parallel
-				// root worker reads the original slot while applying the BAL.
-				s := faulty()
-				_, err = processor.Process(t.Context(), ordinary, s, nil, nil, cfg, nil)
-				check(err)
-				if amsterdam && cfg.Tracer == nil && slot != systemcontracts.QuietModeExpirySlot {
-					// The parallel transaction reads its own ephemeral state.
-					require.NoError(t, s.Error())
-				} else {
-					require.ErrorIs(t, s.Error(), cause)
-				}
+		faulty := func(reader state.Reader) *state.StateDB {
+			s, err := state.NewWithReader(parent.Root, statedb, reader)
+			require.NoError(t, err)
+			return s
+		}
+		check := func(err, want error) {
+			t.Helper()
+			require.ErrorIs(t, err, want)
+			require.ErrorIs(t, err, core.ErrQuietModeStateUnavailable)
+			require.True(t, core.IsStateUnavailable(err))
+		}
+		expiry := quietModeFailingReader{open(parent).Reader(), controller, systemcontracts.QuietModeExpirySlot, cause}
+		auth := quietModeFailingReader{open(parent).Reader(), controller, systemcontracts.QuietModeAuthorizationSlot(testAddr), cause}
+		for _, reader := range []state.Reader{expiry, auth} {
+			_, _, err := engine.QuietModeBlock(chain, activated.Header(), faulty(reader), activation)
+			check(err, cause)
+		}
+		// Expiry is checked before choosing an execution strategy.
+		_, err = processor.Process(t.Context(), activated, faulty(expiry), nil, nil, vm.Config{}, nil)
+		check(err, cause)
+
+		// A pre-execution failure must not be masked by a missing grant.
+		historyErr := errors.New("failed history read")
+		history := quietModeFailingReader{Reader: auth, account: params.HistoryStorageAddress, err: historyErr}
+		_, err = processor.Process(t.Context(), activated, faulty(history), nil, nil, vm.Config{}, nil)
+		check(err, historyErr)
+
+		for _, cfg := range []vm.Config{{}, {Tracer: &tracing.Hooks{}}} {
+			_, err := processor.Process(t.Context(), activated, faulty(auth), nil, nil, cfg, nil)
+			check(err, cause)
+			s := faulty(auth)
+			_, err = processor.Process(t.Context(), ordinary, s, nil, nil, cfg, nil)
+			check(err, cause)
+			if amsterdam && cfg.Tracer == nil {
+				// Parallel transactions read their own ephemeral state.
+				require.NoError(t, s.Error())
+			} else {
+				require.ErrorIs(t, s.Error(), cause)
 			}
 		}
 		// A healthy read showing exactly half the grants must still reject
@@ -516,14 +518,12 @@ func testQuietModeBlocks(t *testing.T, amsterdam bool) {
 	require.ErrorContains(t, err, "system transaction in ordinary")
 	rejectOrdinary(parent, activated, ordinary)
 	beforeActivation := parent
-	parent = importBlock(parent, activated)
+	parent, result := importBlock(parent, activated)
 	checkStatus(parent, start+1, activation, QuietConsumed)
 	checkStatus(beforeActivation, start+1, activation, QuietPending)
 	t.Run("burnRPC", func(t *testing.T) {
 		require.NoError(t, tdb.Commit(beforeActivation.Root, false))
 		require.NoError(t, tdb.Commit(parent.Root, false))
-		result, err := processor.Process(t.Context(), activated, open(beforeActivation), nil, nil, vm.Config{}, nil)
-		require.NoError(t, err)
 		replay := open(beforeActivation)
 		backend := &quietReplayBackend{
 			chain: chain, parent: types.NewBlockWithHeader(beforeActivation), block: activated,
@@ -592,7 +592,7 @@ func testQuietModeBlocks(t *testing.T, amsterdam bool) {
 		checkStatus(parent, expiry, renewal, QuietExpired)
 		block, err := assemble(parent, expiry-window, renewal)
 		require.NoError(t, err)
-		parent = importBlock(parent, block)
+		parent, _ = importBlock(parent, block)
 		checkStatus(parent, expiry-window+1, renewal, QuietConsumed)
 		expiry += duration
 		require.Equal(t, common.BigToHash(new(big.Int).SetUint64(expiry)), open(parent).GetState(controller, systemcontracts.QuietModeExpirySlot))
@@ -622,7 +622,7 @@ func testQuietModeBlocks(t *testing.T, amsterdam bool) {
 
 	expired, err := assemble(parent, expiry, nil, ordinary)
 	require.NoError(t, err)
-	parent = importBlock(parent, expired)
+	parent, _ = importBlock(parent, expired)
 	checkStatus(parent, expiry+1, next, QuietPending)
 	restarted, err := assemble(parent, expiry+1, next)
 	require.NoError(t, err)

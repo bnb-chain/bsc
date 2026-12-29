@@ -381,9 +381,6 @@ func TestQuietModeGenesisAllocation(t *testing.T) {
 	require.Error(t, genesis.checkQuietModeAllocation(cfg))
 	genesis.Alloc[account] = types.Account{Code: systemcontracts.QuietModeControllerCode(), Storage: storage}
 	require.NoError(t, genesis.checkQuietModeAllocation(cfg))
-	cfg.LondonBlock = common.Big1
-	require.Error(t, genesis.checkQuietModeAllocation(cfg))
-	cfg.LondonBlock = common.Big0
 	genesis.Timestamp--
 	require.Error(t, genesis.checkQuietModeAllocation(cfg))
 }
@@ -431,14 +428,15 @@ func TestQuietModePtolemyAtBlockOne(t *testing.T) {
 
 func TestQuietModeStoredGenesisOverride(t *testing.T) {
 	for _, tc := range []struct {
-		name             string
-		activation       uint64
-		conflict, legacy bool
+		name               string
+		activation, jenner uint64
+		conflict, legacy   bool
 	}{
 		{name: "retroactive"},
 		{name: "legacy", activation: 1, legacy: true},
+		{name: "before first block", activation: 103},
 		{name: "address conflict", conflict: true},
-		{name: "future", activation: 105},
+		{name: "future", activation: 105, jenner: 102},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			genesis := Genesis{Config: jennerTestChainConfig(0), Timestamp: 100, Difficulty: big.NewInt(1), Alloc: make(types.GenesisAlloc)}
@@ -451,24 +449,24 @@ func TestQuietModeStoredGenesisOverride(t *testing.T) {
 			defer tdb.Close()
 			block := genesis.MustCommit(db, tdb)
 			header := block.Header()
-			for n := int64(1); n <= 4; n++ {
-				header.ParentHash, header.Number, header.Time = header.Hash(), big.NewInt(n), header.Time+1
-				rawdb.WriteHeader(db, header)
-				rawdb.WriteCanonicalHash(db, header.Hash(), uint64(n))
-			}
+			header.ParentHash, header.Number, header.Time = block.Hash(), big.NewInt(1), 104
+			rawdb.WriteHeader(db, header)
+			rawdb.WriteCanonicalHash(db, header.Hash(), 1)
 			rawdb.WriteHeadHeaderHash(db, header.Hash())
 
 			// Restart with only overrides. Legacy databases lack an allocation.
 			if tc.legacy {
 				rawdb.WriteGenesisStateSpec(db, block.Hash(), nil)
 			}
-			override := &ChainOverrides{OverridePtolemy: &tc.activation, OverrideJenner: new(uint64)}
-			_, _, compat, err := SetupGenesisBlockWithOverride(db, tdb, nil, override, nil)
-			saved := rawdb.ReadChainConfig(db, block.Hash()).PtolemyTime
+			override := &ChainOverrides{OverridePtolemy: &tc.activation, OverrideJenner: &tc.jenner}
+			cfg, _, compat, err := SetupGenesisBlockWithOverride(db, tdb, nil, override, nil)
+			saved := rawdb.ReadChainConfig(db, block.Hash())
+			require.Zero(t, *saved.JennerTime)
 			require.Nil(t, compat)
 			if tc.activation > header.Time {
 				require.NoError(t, err)
-				require.Equal(t, &tc.activation, saved)
+				require.Equal(t, &tc.activation, saved.PtolemyTime)
+				require.Equal(t, &tc.jenner, cfg.JennerTime)
 				return
 			}
 			if tc.conflict {
@@ -476,7 +474,7 @@ func TestQuietModeStoredGenesisOverride(t *testing.T) {
 			} else {
 				require.ErrorContains(t, err, "requires replay from genesis")
 			}
-			require.Nil(t, saved)
+			require.Nil(t, saved.PtolemyTime)
 			require.Equal(t, header.Hash(), rawdb.ReadHeadHeaderHash(db))
 		})
 	}

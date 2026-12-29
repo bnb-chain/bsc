@@ -1044,7 +1044,7 @@ func (b *bidSimulator) simBid(interruptCh chan int32, bidRuntime *BidRuntime) {
 			logCtx = append(logCtx, "err", err)
 			log.Info("BidSimulator: simulation failed", logCtx...)
 			// Local state failures and protocol restrictions are not builder faults.
-			if !errors.Is(err, errBetterBid) && !errors.Is(err, errNoTimeLeft) && !core.IsStateUnavailable(err) &&
+			if err != errBetterBid && err != errNoTimeLeft && !core.IsStateUnavailable(err) &&
 				!errors.Is(err, errQuietModeUpgrade) && !errors.Is(err, core.ErrQuietModeOrdinaryTx) {
 				go b.reportIssue(bidRuntime, err)
 			}

@@ -669,13 +669,22 @@ func NewBlockChain(db ethdb.Database, genesis *Genesis, engine consensus.Engine,
 
 	// Rewind the chain in case of an incompatible config upgrade.
 	if compatErr != nil {
+		toStore := chainConfig
+		if genesis == nil && params.GetBuiltInChainConfig(genesisHash) == nil {
+			// Only the Ptolemy override is persisted on a private restart.
+			toStore = rawdb.ReadChainConfig(db, genesisHash)
+			if toStore == nil {
+				return nil, errors.New("missing chain configuration before rewind")
+			}
+			toStore.PtolemyTime = chainConfig.PtolemyTime
+		}
 		log.Warn("Rewinding chain to upgrade configuration", "err", compatErr)
 		if compatErr.RewindToTime > 0 {
 			bc.SetHeadWithTimestamp(compatErr.RewindToTime)
 		} else {
 			bc.SetHead(compatErr.RewindToBlock)
 		}
-		rawdb.WriteChainConfig(db, genesisHash, chainConfig)
+		rawdb.WriteChainConfig(db, genesisHash, toStore)
 	}
 
 	// Start tx indexer if it's enabled.

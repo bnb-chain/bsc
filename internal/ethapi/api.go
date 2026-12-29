@@ -1423,13 +1423,12 @@ func (api *BlockChainAPI) replay(ctx context.Context, block *types.Block, accoun
 		}
 
 		if !skip {
-			// Record account balance
+			// Snapshot balances before distributing system fees.
 			for _, account := range accounts {
 				diffTx.Accounts[account] = statedb.GetBalance(account).ToBig()
 			}
 		}
 
-		// Take the balance snapshot before distributing system fees.
 		msg, _ := core.TransactionToMessage(tx, signer, block.BaseFee())
 		mode := replay.PrepareWithFeeCheck(statedb, tx)
 		if mode.System {

@@ -14,7 +14,7 @@ import (
 // of a single recorded block. RPCs prepare transactions in order, before
 // copying the transaction's prestate or executing it.
 type ParliaReplay struct {
-	engine      consensus.PoSA
+	isSystem    func(*types.Transaction) bool
 	config      *params.ChainConfig
 	header      *types.Header
 	parentTime  uint64
@@ -24,8 +24,7 @@ type ParliaReplay struct {
 
 // NewParliaReplay starts a fresh replay for the given block header.
 func NewParliaReplay(engine consensus.Engine, config *params.ChainConfig, header *types.Header, parentTime uint64) *ParliaReplay {
-	posa, _ := engine.(consensus.PoSA)
-	return &ParliaReplay{engine: posa, config: config, header: header, parentTime: parentTime}
+	return &ParliaReplay{isSystem: systemTxOracle(engine, header), config: config, header: header, parentTime: parentTime}
 }
 
 // ParliaReplayTx separates the historical block-tracing phase from the
@@ -49,10 +48,7 @@ func (r *ParliaReplay) PrepareWithFeeCheck(s *state.StateDB, tx *types.Transacti
 }
 
 func (r *ParliaReplay) prepare(s *state.StateDB, tx *types.Transaction, checkFees bool) ParliaReplayTx {
-	if r.engine == nil {
-		return ParliaReplayTx{SystemPhase: r.upgraded}
-	}
-	if ok, err := r.engine.IsSystemTransaction(tx, r.header); err != nil || !ok {
+	if r.isSystem == nil || !r.isSystem(tx) {
 		return ParliaReplayTx{SystemPhase: r.upgraded}
 	}
 	// The controller runs after the upgrade but before fee distribution.

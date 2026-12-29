@@ -212,7 +212,10 @@ func (p *StateProcessor) Process(ctx context.Context, block *types.Block, stated
 	if recordSystemBAL {
 		finalizeState = NewSystemTxStateDB(tracingStateDB, blockAccessList)
 	}
-	quietRequest := len(systemTxs) > 0 && systemcontracts.IsQuietModeRequestTx(systemTxs[0]) && statedb.Error() == nil
+	quietRequest := len(systemTxs) > 0 && systemcontracts.IsQuietModeRequestTx(systemTxs[0])
+	if quietRequest && statedb.Error() != nil {
+		return nil, quietReadError(p.chain.Engine(), statedb)
+	}
 	err = p.chain.Engine().Finalize(p.chain, header, finalizeState, body, &receipts, &systemTxs, &gasUsed, cfg.Tracer)
 	if quietRequest && statedb.Error() != nil {
 		return nil, QuietModeStateError(statedb)

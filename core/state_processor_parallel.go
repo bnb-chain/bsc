@@ -178,6 +178,8 @@ func (p *StateProcessor) processParallel(ctx context.Context, block *types.Block
 		txs = slices.Clone(txs[:len(txs)-len(systemTxs)])
 	}
 
+	quietRequest := len(systemTxs) > 0 && systemcontracts.IsQuietModeRequestTx(systemTxs[0])
+
 	// The base reader: the underlying state reader wrapped with a shared
 	// cache and an access-list-hint prefetcher. This reader is shared by
 	// all tx-executors.
@@ -236,7 +238,7 @@ func (p *StateProcessor) processParallel(ctx context.Context, block *types.Block
 	blockAccessList.Merge(PreExecution(ctx, block.BeaconRoot(), parent, config, preEVM, header.Number, header.Time))
 	preEVM.Release()
 	if err := preState.Error(); err != nil {
-		if systemcontracts.IsQuietModeInstallation(config, header.Number, parent.Time, header.Time) {
+		if quietRequest || systemcontracts.IsQuietModeInstallation(config, header.Number, parent.Time, header.Time) {
 			return nil, quietReadError(p.chain.Engine(), preState)
 		}
 		return nil, fmt.Errorf("database error in pre-execution system calls: %w", err)
@@ -327,7 +329,6 @@ func (p *StateProcessor) processParallel(ctx context.Context, block *types.Block
 	if config.IsInBSC() {
 		numUserReceipts := len(receipts)
 		body := &types.Body{Transactions: txs, Uncles: block.Uncles(), Withdrawals: block.Withdrawals()}
-		quietRequest := len(systemTxs) > 0 && systemcontracts.IsQuietModeRequestTx(systemTxs[0])
 		err := p.chain.Engine().Finalize(p.chain, header, NewSystemTxStateDB(postState, blockAccessList), body, &receipts, &systemTxs, &gasUsed, cfg.Tracer)
 		if quietRequest && postState.Error() != nil {
 			postEVM.Release()

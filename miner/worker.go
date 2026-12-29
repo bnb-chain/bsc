@@ -1687,7 +1687,6 @@ LOOP:
 	var simBidBlockReward *uint256.Int
 	var simBidValidatorReward *uint256.Int
 	var localValidatorReward *uint256.Int
-	// Cached builder bids must not replace a quiet block or a locally produced upgrade block.
 	if bestWork.quietModeBidError() == nil &&
 		w.bidFetcher != nil && bestWork.header.Difficulty.Cmp(diffInTurn) == 0 &&
 		!w.chainConfig.IsOnAmsterdam(bestWork.header.Number, parent.Time, bestWork.header.Time) {

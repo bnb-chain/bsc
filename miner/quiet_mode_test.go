@@ -160,16 +160,18 @@ func TestQuietModeRejectedRequestFallback(t *testing.T) {
 		// A failed read before or during assembly must not trigger a fallback.
 		cause := errors.New("account unavailable")
 		reader := quietModeReadFailure{env.state.Reader(), cause}
-		checkReadFailure := func(prior bool, request []byte, body types.Body) {
-			t.Helper()
+		for _, prior := range []bool{true, false} {
+			var body types.Body
 			broken, err := state.NewWithReader(w.chain.CurrentBlock().Root, env.state.Database(), reader)
 			require.NoError(t, err)
 			if prior {
 				broken.GetBalance(testBankAddress)
+				// The read error takes precedence over an invalid request block.
+				body.Transactions = types.Transactions{types.NewTx(&types.LegacyTx{})}
 			}
 			failed := &environment{
 				state: broken, header: types.CopyHeader(env.header),
-				bal: bal.NewConstructionBlockAccessList(), quietModeRequest: request,
+				bal: bal.NewConstructionBlockAccessList(), quietModeRequest: env.quietModeRequest,
 			}
 			_, _, err = w.assembleBlock(failed, failed.header, &body)
 			require.ErrorIs(t, err, errStateReadFailure)
@@ -177,11 +179,6 @@ func TestQuietModeRejectedRequestFallback(t *testing.T) {
 			require.Equal(t, !prior, errors.Is(err, core.ErrQuietModeStateUnavailable))
 			require.Same(t, broken, failed.state)
 		}
-		checkReadFailure(true, nil, types.Body{})
-		// The existing read error takes precedence over an invalid request block.
-		checkReadFailure(true, env.quietModeRequest, types.Body{Transactions: []*types.Transaction{types.NewTx(&types.LegacyTx{})}})
-		// This chain has no pending upgrades. The first read is of the controller.
-		checkReadFailure(false, env.quietModeRequest, types.Body{})
 
 		// Force a rejected wallet approval after selection. The fallback must
 		// match a block built without the request, even with Amsterdam's BAL.
@@ -222,9 +219,6 @@ func TestQuietModeWorkerTransactions(t *testing.T) {
 	env, err := w.prepareWork(&generateParams{coinbase: testBankAddress}, false)
 	require.NoError(t, err)
 	defer env.discard()
-	bid := &buildertypes.DecodedBidBlock{Header: types.CopyHeader(env.header)}
-	_, err = w.prepareBidBlockTask(bid, time.Now())
-	require.ErrorIs(t, err, errQuietModeUpgrade)
 	simulated, err := w.prepareWork(&generateParams{coinbase: testBankAddress, forBid: true}, false)
 	require.ErrorIs(t, err, errQuietModeUpgrade)
 	require.Nil(t, simulated)
@@ -243,6 +237,7 @@ func TestQuietModeWorkerTransactions(t *testing.T) {
 	require.NoError(t, err)
 	_, err = w.chain.WriteBlockAndSetHead(block, receipts, nil, env.state, nil)
 	require.NoError(t, err)
+	bid := &buildertypes.DecodedBidBlock{Header: types.CopyHeader(env.header)}
 	bid.Header.ParentHash, bid.Header.Number = block.Hash(), big.NewInt(2)
 	bid.Header.Time = quietModeExpiry - 1
 	_, err = w.prepareBidBlockTask(bid, time.Now())
