@@ -1150,11 +1150,15 @@ func (st *stateTransition) validateAuthorization(rules params.Rules, auth *types
 	if slices.Contains(types.NanoBlackList, authority) {
 		return authority, errors.New("block blacklist account")
 	}
-	// Warm the authority even if its code or nonce invalidates this tuple.
+	// Check the authority account
+	//  1) doesn't have code or has an existing delegation that permits changes
+	//  2) matches the auth's nonce
+	//
+	// Note it is added to the access list even if the authorization is invalid.
 	st.state.AddAddressToAccessList(authority)
 	code := st.state.GetCode(authority)
 	target, delegated := types.ParseDelegation(code)
-	// BEP-741 also blocks clearing a marker installed earlier in this list.
+	// BEP-741 rejects every authorization for a marked account, including clears.
 	if len(code) != 0 && (!delegated || (rules.IsPtolemy && target == types.DelegationOptOutAddress)) {
 		return authority, ErrAuthorizationDestinationHasCode
 	}

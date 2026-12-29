@@ -2624,6 +2624,7 @@ func TestBEP741Pool(t *testing.T) {
 	sponsor, _ := crypto.GenerateKey()
 	testAddBalance(pool, addr, big.NewInt(params.Ether))
 	testAddBalance(pool, crypto.PubkeyToAddress(sponsor.PublicKey), big.NewInt(params.Ether))
+	unmarked := pool.currentState.Copy()
 	pool.currentState.SetCode(addr, types.AddressToDelegation(common.HexToAddress("0xdead")), tracing.CodeChangeUnspecified)
 
 	// A pending authorization cannot change an opted-out account's nonce.
@@ -2638,8 +2639,16 @@ func TestBEP741Pool(t *testing.T) {
 	if got := pool.Nonce(addr); got != 2 {
 		t.Fatalf("pending nonce = %d, want 2", got)
 	}
-	if err := pool.addRemoteSync(setCodeTx(1, sponsor, []unsignedAuth{{0, key}})); err != nil {
-		t.Fatalf("ignored authorization reserved a busy account: %v", err)
+	// The sender exemption doesn't change admission rules for sponsors.
+	if err := pool.addRemoteSync(setCodeTx(1, sponsor, []unsignedAuth{{0, key}})); !errors.Is(err, ErrAuthorityReserved) {
+		t.Errorf("busy authority: got %v, want %v", err, ErrAuthorityReserved)
+	}
+
+	// A reorg can remove the marker while a pending authorization remains.
+	pool.chain.(*testBlockChain).statedb = unmarked
+	<-pool.requestReset(nil, nil)
+	if err := pool.addRemoteSync(pricedTransaction(2, 100000, big.NewInt(1), key)); !errors.Is(err, txpool.ErrInflightTxLimitReached) {
+		t.Fatalf("after reorg: got %v, want %v", err, txpool.ErrInflightTxLimitReached)
 	}
 }
 

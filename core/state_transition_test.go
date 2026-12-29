@@ -34,29 +34,34 @@ func TestBEP741Authorization(t *testing.T) {
 	config.PtolemyTime = &activation
 
 	target := common.HexToAddress("0xdead")
-	optOut, authority := signAuth(t, authKeyA, target, 0)
-	clearAuth, _ := signAuth(t, authKeyA, common.Address{}, 1)
-	replace, _ := signAuth(t, authKeyA, delegate8037, 1)
+	optOut, authority := signAuth(t, authKeyA, target, 1)
+	clearAuth, _ := signAuth(t, authKeyA, common.Address{}, 2)
+	replace, _ := signAuth(t, authKeyA, delegate8037, 2)
 	// The sender's nonce is incremented before processing the list.
 	self, err := types.SignSetCode(senderKey, types.SetCodeAuthorization{Address: target, Nonce: 1})
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, timestamp := range []uint64{activation - 1, activation} {
-		sdb := mkState(senderAlloc(nil))
+		// An ordinary delegation must remain replaceable after activation.
+		sdb := mkState(senderAlloc(types.GenesisAlloc{
+			authority: {Nonce: 1, Code: types.AddressToDelegation(delegate8037)},
+		}))
 		ctx := amsterdamCoreEVM(sdb).Context
 		ctx.Time = timestamp
 		evm := vm.NewEVM(ctx, sdb, &config, vm.Config{NoBaseFee: true})
-		apply := func(tx *types.Transaction) {
+		apply := func(tx *types.Transaction) uint64 {
 			t.Helper()
 			msg, err := TransactionToMessage(tx, signer8037, ctx.BaseFee)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if res, err := ApplyMessage(evm, msg, nil); err != nil || res.Failed() {
+			res, err := ApplyMessage(evm, msg, nil)
+			if err != nil || res.Failed() {
 				t.Fatalf("time %d: result %v, err %v", timestamp, res, err)
 			}
 			sdb.Finalise(evm.GetRules())
+			return res.UsedGas
 		}
 		to := common.HexToAddress("0xbeef")
 		apply(setCodeTx(0, to, []types.SetCodeAuthorization{optOut, clearAuth, replace, self}))
@@ -65,16 +70,19 @@ func TestBEP741Authorization(t *testing.T) {
 			t.Fatal("later authorization for a different authority was skipped")
 		}
 		if timestamp < activation {
-			if len(sdb.GetCode(authority)) != 0 || sdb.GetNonce(authority) != 2 {
+			if len(sdb.GetCode(authority)) != 0 || sdb.GetNonce(authority) != 3 {
 				t.Fatal("pre-fork delegation could not be cleared")
 			}
 			continue
 		}
-		if !bytes.Equal(sdb.GetCode(authority), marker) || sdb.GetNonce(authority) != 1 {
+		if !bytes.Equal(sdb.GetCode(authority), marker) || sdb.GetNonce(authority) != 2 {
 			t.Fatal("later tuple changed the opt-out or nonce")
 		}
-		apply(setCodeTx(2, to, []types.SetCodeAuthorization{replace}))
-		if !sdb.AddressInAccessList(authority) || !bytes.Equal(sdb.GetCode(authority), marker) || sdb.GetNonce(authority) != 1 {
+		used := apply(setCodeTx(2, to, []types.SetCodeAuthorization{replace}))
+		if want := params.TxGas + params.CallNewAccountGas; used != want {
+			t.Fatalf("ignored authorization used %d gas, want %d without a refund", used, want)
+		}
+		if !sdb.AddressInAccessList(authority) || !bytes.Equal(sdb.GetCode(authority), marker) || sdb.GetNonce(authority) != 2 {
 			t.Fatal("opted-out authority must be warmed but unchanged")
 		}
 		apply(callTx(3, to, 1, params.TxGas, nil))

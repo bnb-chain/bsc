@@ -619,6 +619,7 @@ func (pool *LegacyPool) validateTx(tx *types.Transaction) ([]common.Address, err
 func (pool *LegacyPool) checkDelegationLimit(tx *types.Transaction) error {
 	from, _ := types.Sender(pool.signer, tx) // validated
 
+	// Short circuit if the sender has neither delegation nor pending delegation.
 	codeHash := pool.currentState.GetCodeHash(from)
 	if codeHash == types.EmptyCodeHash && !pool.all.hasAuth(from) {
 		return nil
@@ -661,6 +662,9 @@ func (pool *LegacyPool) validateAuth(tx *types.Transaction) ([]common.Address, e
 			if queue, ok := pool.queue.get(auth); ok {
 				count += queue.Len()
 			}
+			if count > 1 {
+				return nil, ErrAuthorityReserved
+			}
 			// Because there is no exclusive lock held between different subpools
 			// when processing transactions, the SetCode transaction may be accepted
 			// while other transactions with the same sender address are also
@@ -669,10 +673,8 @@ func (pool *LegacyPool) validateAuth(tx *types.Transaction) ([]common.Address, e
 			// This scenario is considered acceptable, as the rule primarily ensures
 			// that attackers cannot easily stack a SetCode transaction when the sender
 			// is reserved by other pools.
-			if count > 1 || pool.reserver.Has(auth) {
-				if !txpool.IsDelegationOptOut(pool.chainconfig, pool.currentHead.Load(), pool.currentState.GetCodeHash(auth)) {
-					return nil, ErrAuthorityReserved
-				}
+			if pool.reserver.Has(auth) {
+				return nil, ErrAuthorityReserved
 			}
 		}
 	}

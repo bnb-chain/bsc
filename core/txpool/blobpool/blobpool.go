@@ -1688,6 +1688,7 @@ func (p *BlobPool) checkDelegationLimit(tx *types.Transaction) error {
 	if txpool.IsDelegationOptOut(p.chain.Config(), p.head.Load(), codeHash) {
 		return nil
 	}
+	// Short circuit if the sender has neither delegation nor pending delegation.
 	if codeHash == types.EmptyCodeHash {
 		// Because there is no exclusive lock held between different subpools
 		// when processing transactions, a blob transaction may be accepted
