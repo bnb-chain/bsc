@@ -62,7 +62,9 @@ func (c *metaCache) loadOrStore(key metaCacheKey, load func() (*Meta, error)) (*
 }
 
 func canCacheMeta(statedb *state.StateDB) bool {
-	return statedb.Witness() == nil && !statedb.NoTries() && statedb.Database().Type().Is(state.TypeMPT)
+	// Applying a BAL can change the lane configuration before its storage root is updated.
+	return statedb.Witness() == nil && !statedb.NoTries() && statedb.Database().Type().Is(state.TypeMPT) &&
+		!statedb.HasUncommittedStorage(paymentlane.ContractAddress)
 }
 
 func metaCacheKeyFromStateDB(statedb *state.StateDB) metaCacheKey {

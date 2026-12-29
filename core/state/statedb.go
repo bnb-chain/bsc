@@ -397,6 +397,13 @@ func (s *StateDB) GetStorageRoot(addr common.Address) common.Hash {
 	return common.Hash{}
 }
 
+// HasUncommittedStorage reports whether the account has writes that may not
+// be reflected in GetStorageRoot yet.
+func (s *StateDB) HasUncommittedStorage(addr common.Address) bool {
+	obj := s.stateObjects[addr]
+	return obj != nil && (len(obj.dirtyStorage) != 0 || len(obj.uncommittedStorage) != 0)
+}
+
 // TxIndex returns the current transaction index set by SetTxContext.
 func (s *StateDB) TxIndex() int {
 	return s.txIndex
