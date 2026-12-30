@@ -2561,7 +2561,6 @@ func (bc *BlockChain) insertChain(ctx context.Context, chain types.Blocks, setHe
 		}
 		res, err := bc.ProcessBlock(ctx, parent.Root, block, config)
 		if importResult != nil {
-			importedAt := time.Now()
 			importErr := err
 			if importErr == nil && res.status != CanonStatTy {
 				importErr = errors.New("block did not become canonical")
@@ -2570,8 +2569,6 @@ func (bc *BlockChain) insertChain(ctx context.Context, chain types.Blocks, setHe
 				importResult <- importErr
 			}
 			close(importResult)
-			log.Debug("Parent import finished", "atNs", importedAt.UnixNano(), "parent", block.Hash(),
-				"parentNumber", block.NumberU64(), "canonical", importErr == nil, "err", importErr)
 		}
 		if err != nil {
 			return nil, it.index, err

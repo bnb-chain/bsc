@@ -1583,7 +1583,7 @@ LOOP:
 			log.Debug("Not enough time for commitWork")
 			break
 		} else {
-			if !w.inTurn(parent) && len(workList) == 1 {
+			if !w.inTurnOn(parent.chain, parent.header) && len(workList) == 1 {
 				if parliaEngine, ok := w.engine.(*parlia.Parlia); ok {
 					// When mining out of turn, continuous access to the txpool and trie database
 					// may cause lock contention, slowing down transaction insertion and block importing.
@@ -1626,11 +1626,6 @@ LOOP:
 		fillStart := time.Now()
 		err = w.fillTransactions(interruptCh, work, stopTimer, nil)
 		fillDuration := time.Since(fillStart)
-		if parent.isUnimported() && len(workList) == 1 {
-			// Record the start of the first round without logging on the way into execution.
-			log.Debug("Candidate first packing round", "startNs", fillStart.UnixNano(), "endNs", fillStart.Add(fillDuration).UnixNano(),
-				"parent", parentHash, "number", work.header.Number, "txs", work.tcount, "err", err)
-		}
 		switch {
 		case errors.Is(err, errBlockInterruptedByNewHead):
 			// work.discard()
@@ -1864,9 +1859,13 @@ LOOP:
 	return true
 }
 
-// inTurn reports whether the worker is in turn to build on parent.
-func (w *worker) inTurn(parent *parentContext) bool {
-	validator, _ := w.engine.NextInTurnValidator(parent.chain, parent.header)
+// inTurn reports whether the worker is in turn to build on the current head.
+func (w *worker) inTurn() bool {
+	return w.inTurnOn(w.chain, w.chain.CurrentBlock())
+}
+
+func (w *worker) inTurnOn(chain consensus.ChainHeaderReader, parent *types.Header) bool {
+	validator, _ := w.engine.NextInTurnValidator(chain, parent)
 	return validator != common.Address{} && validator == w.etherbase()
 }
 

@@ -26,7 +26,6 @@ type unimportedParentBuild struct {
 
 // prepareUnimportedParentBuild leaves the current work running until a replacement is ready.
 func (w *worker) prepareUnimportedParentBuild(engine *parlia.Parlia, ev core.BlockImportStartedEvent, activeParent *types.Header) unimportedParentBuild {
-	log.Debug("Received parent import event", "atNs", time.Now().UnixNano(), "parent", ev.Block.Hash(), "parentNumber", ev.Block.NumberU64())
 	if !w.isRunning() || w.syncing.Load() || ev.Block.ParentHash() != w.chain.CurrentBlock().Hash() ||
 		!w.chainConfig.IsBALEnabled(ev.Block.Number(), ev.Block.Time()) ||
 		(activeParent != nil && activeParent.Hash() == ev.Block.Hash()) {
