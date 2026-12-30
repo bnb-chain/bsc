@@ -1609,13 +1609,16 @@ LOOP:
 			stopTimer.Reset(*delay)
 		}
 
-		// Only multi-round builds wait for new transactions after filling.
+		// Subscribe before filling only if we can wait for new transactions afterwards.
+		multiRound := interruptCh != nil && stopTimer != nil
 		var sub event.Subscription
 		var txsCh chan core.NewTxsEvent
-		if interruptCh != nil && stopTimer != nil {
+		if multiRound {
 			txsCh = make(chan core.NewTxsEvent, txChanSize)
 			sub = w.eth.TxPool().SubscribeTransactions(txsCh, true)
-			if sub != nil {
+			if sub == nil {
+				log.Info("commitWork SubscribeTransactions return nil")
+			} else {
 				defer sub.Unsubscribe()
 			}
 		}
@@ -1644,8 +1647,7 @@ LOOP:
 			break LOOP
 		}
 
-		if interruptCh == nil || stopTimer == nil {
-			// it is single commit work, no need to try several time.
+		if !multiRound {
 			log.Info("commitWork interruptCh or stopTimer is nil")
 			break
 		}
