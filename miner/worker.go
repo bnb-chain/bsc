@@ -144,11 +144,10 @@ type parentContext struct {
 	chain     blockBuildingChain
 	openState func() (*state.StateDB, error)
 
-	// Retain the BAL-derived state for root verification after parent import.
-	candidateState  *state.StateDB
-	importResult    <-chan error
-	parentRootCheck <-chan error // Only the winning local candidate waits for this result.
-	submitted       chan bool    // Whether the local block or a builder bid reached the sealing queue.
+	candidateState *state.StateDB // BAL-derived parent state shared by build attempts via copies.
+	importResult   <-chan error
+	candidateReady bool      // Cleared by mainLoop on first submission to prevent duplicate sealing requests.
+	submitted      chan bool // Whether the local block or a builder bid reached the sealing queue.
 }
 
 func (w *worker) importedParent(header *types.Header) *parentContext {

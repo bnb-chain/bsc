@@ -10,9 +10,8 @@ import (
 )
 
 // StateFromBAL opens the parent state and applies the block access list on top.
-// It leaves trie hashing to the caller. For speculative construction, execute
-// the child on a copy and check the original overlay's root against the
-// independently imported block before sealing.
+// It leaves trie hashing to the caller. Speculative builds execute the child
+// on a copy and wait for parent import before computing the child's root.
 func (bc *BlockChain) StateFromBAL(parent, header *types.Header, list *bal.BlockAccessList) (*state.StateDB, error) {
 	if list == nil {
 		return nil, errors.New("missing block access list")

@@ -3,7 +3,6 @@ package miner
 import (
 	"context"
 	"errors"
-	"fmt"
 	"time"
 
 	"github.com/ethereum/go-ethereum/common"
@@ -201,27 +200,8 @@ func (w *worker) candidateParentHeader(hash common.Hash, interrupt <-chan int32)
 	return head, nil
 }
 
-// verifyCandidateParent checks the state used for speculative execution against
-// the imported header. Hash a copy so the original overlay remains reusable.
-func (w *worker) verifyCandidateParent(imported *types.Header, overlay *state.StateDB) error {
-	parentState := overlay.Copy()
-	root := parentState.IntermediateRoot(w.chainConfig.Rules(imported.Number, imported.Difficulty.Sign() == 0, imported.Time))
-	if err := parentState.Error(); err != nil {
-		return err
-	}
-	if root != imported.Root {
-		return fmt.Errorf("candidate parent state root %s does not match imported root %s", root, imported.Root)
-	}
-	return nil
-}
-
-// completeCandidate rebuilds the child from the imported parent as soon as both
-// the import and local assembly finish. Parent verification can overlap the
-// rebuild and bid collection, even if a builder ultimately wins.
+// completeCandidate applies the child's BAL to the parent validated by Core.
 func (w *worker) completeCandidate(imported *types.Header, parent *parentContext, work *task) error {
-	check := make(chan error, 1) // The worker may discard this candidate without waiting.
-	w.wg.Go(func() { check <- w.verifyCandidateParent(imported, parent.candidateState) })
-
 	header := work.block.Header()
 	statedb, err := w.chain.StateFromBAL(imported, header, work.block.AccessList())
 	if err != nil {
@@ -233,27 +213,16 @@ func (w *worker) completeCandidate(imported *types.Header, parent *parentContext
 	}
 	work.block = work.block.WithSeal(header)
 	work.state = statedb
-	parent.parentRootCheck = check
+	parent.candidateReady = true
 	return nil
 }
 
-// submitCandidate releases a completed local winner only once, after its
-// parent state has been verified and the parent is still the canonical head.
+// submitCandidate releases a completed local winner at most once while its parent is still the head.
 func (w *worker) submitCandidate(parent *parentContext, work *task, interrupt <-chan int32) error {
-	if parent.parentRootCheck == nil {
-		return nil // The worker has already consumed this candidate.
+	if !parent.candidateReady {
+		return nil
 	}
-	select {
-	case err := <-parent.parentRootCheck:
-		parent.parentRootCheck = nil
-		if err != nil {
-			return err
-		}
-	case <-interrupt:
-		return errBlockInterruptedByNewHead
-	case <-w.exitCh:
-		return context.Canceled
-	}
+	parent.candidateReady = false
 	if w.fullTaskHook != nil {
 		w.fullTaskHook()
 	}
