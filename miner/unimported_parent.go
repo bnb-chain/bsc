@@ -79,11 +79,9 @@ func (w *worker) unimportedParent(ctx context.Context, ev core.BlockImportStarte
 		return nil, err
 	}
 	return &parentContext{
-		header:         header,
-		chain:          core.NewUnimportedParentView(w.chain, block).WithParentState(ctx, statedb),
-		candidateState: statedb,
-		importResult:   ev.Result,
-		submitted:      make(chan bool, 1), // A superseded build must not block reporting its result.
+		header:    header,
+		chain:     core.NewUnimportedParentView(w.chain, block).WithParentState(ctx, statedb),
+		submitted: make(chan bool, 1), // A superseded build must not block reporting its result.
 		openState: func() (*state.StateDB, error) {
 			return statedb.Copy(), nil
 		},
@@ -218,7 +216,8 @@ func (w *worker) completeCandidate(imported *types.Header, parent *parentContext
 }
 
 // submitCandidate releases a completed local winner at most once while its parent is still the head.
-func (w *worker) submitCandidate(parent *parentContext, work *task, interrupt <-chan int32) error {
+func (w *worker) submitCandidate(env *environment, work *task, interrupt <-chan int32) error {
+	parent := env.parent
 	if !parent.candidateReady {
 		return nil
 	}
@@ -232,6 +231,7 @@ func (w *worker) submitCandidate(parent *parentContext, work *task, interrupt <-
 	if err := w.queueTask(work, interrupt); err != nil {
 		return err
 	}
+	recordPaymentLaneMetrics(env.laneBudget(), w.chainConfig.IsAmsterdam(env.header.Number, env.header.Time))
 	log.Info("Commit candidate sealing work", "number", work.block.Number(), "parent", work.block.ParentHash(),
 		"root", work.block.Root(), "elapsed", common.PrettyDuration(time.Since(work.miningStartAt)))
 	return nil

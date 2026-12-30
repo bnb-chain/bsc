@@ -144,7 +144,6 @@ type parentContext struct {
 	chain     blockBuildingChain
 	openState func() (*state.StateDB, error)
 
-	candidateState *state.StateDB // BAL-derived parent state shared by build attempts via copies.
 	importResult   <-chan error
 	candidateReady bool      // Cleared by mainLoop on first submission to prevent duplicate sealing requests.
 	submitted      chan bool // Whether the local block or a builder bid reached the sealing queue.
@@ -161,7 +160,8 @@ func (w *worker) importedParent(header *types.Header) *parentContext {
 }
 
 func (parent *parentContext) isUnimported() bool {
-	return parent.candidateState != nil
+	_, ok := parent.chain.(consensus.ParentStateReader)
+	return ok
 }
 
 // A BAL overlay uses the grandparent trie, so it cannot support parent
@@ -1845,7 +1845,7 @@ LOOP:
 		if localCandidate == nil {
 			return false
 		}
-		if err := w.submitCandidate(bestWork.parent, localCandidate, interruptCh); err != nil {
+		if err := w.submitCandidate(bestWork, localCandidate, interruptCh); err != nil {
 			log.Debug("Discarding candidate block", "parent", parentHash, "err", err)
 			return false
 		}
@@ -1914,7 +1914,6 @@ func (w *worker) buildTask(env *environment, start time.Time) (*task, error) {
 		log.Error("Payment lane refused to seal", "number", block.Number(), "err", err)
 		return nil, err
 	}
-	recordPaymentLaneMetrics(env.laneBudget(), w.chainConfig.IsAmsterdam(env.header.Number, env.header.Time))
 
 	// If Cancun enabled, sidecars can't be nil then.
 	if w.chainConfig.IsCancun(env.header.Number, env.header.Time) && env.sidecars == nil {
@@ -1956,6 +1955,7 @@ func (w *worker) commit(env *environment, interval func(), start time.Time) erro
 	}
 	block := work.block
 	amsterdam := w.chainConfig.IsAmsterdam(env.header.Number, env.header.Time)
+	recordPaymentLaneMetrics(env.laneBudget(), amsterdam)
 	logContext := []any{"number", block.Number(), "sealhash", w.engine.SealHash(block.Header()),
 		"txs", len(env.txs), "blobs", env.blobs, "gas", block.GasUsed(), "generalLaneYielded", env.generalLaneYielded,
 		"fees", feesInEther, "elapsed", common.PrettyDuration(time.Since(start))}

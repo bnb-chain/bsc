@@ -68,7 +68,10 @@ func TestUnimportedParentStateIsIsolatedAcrossBuilds(t *testing.T) {
 	require.NoError(t, err)
 	defer second.discard()
 	require.Equal(t, uint64(7), second.state.GetBalance(account).Uint64())
-	require.Equal(t, uint64(7), ctx.candidateState.GetBalance(account).Uint64())
+	second.state.SetBalance(account, uint256.NewInt(11), tracing.BalanceChangeUnspecified)
+	fresh, err := ctx.openState()
+	require.NoError(t, err)
+	require.Equal(t, uint64(7), fresh.GetBalance(account).Uint64())
 }
 
 func TestUnimportedParentBuildFinish(t *testing.T) {
@@ -118,8 +121,9 @@ func TestSealCandidateAfterParentImport(t *testing.T) {
 			parentHeader.Root = parentState.IntermediateRoot(config.Rules(parentHeader.Number, false, parentHeader.Time))
 			parent := types.NewBlockWithHeader(parentHeader).WithAccessList(parentList)
 
-			ctx, err := w.unimportedParent(t.Context(), core.BlockImportStartedEvent{Block: parent, Ancestor: ancestor, Result: result})
+			ctx, err := w.unimportedParent(t.Context(), core.BlockImportStartedEvent{Block: parent, Ancestor: ancestor})
 			require.NoError(t, err)
+			ctx.importResult = result
 			finishImport := func() {
 				if tc.importErr != nil {
 					result <- tc.importErr
@@ -195,13 +199,14 @@ func TestSealCandidateAfterParentImport(t *testing.T) {
 			require.NotNil(t, work.state)
 			require.True(t, ctx.candidateReady)
 			rebuilt := work.state
+			env := &environment{parent: ctx, header: childHeader}
 			if tc.lateInterrupt {
 				interrupt <- commitInterruptNewHead
-				require.ErrorIs(t, w.submitCandidate(ctx, work, interrupt), errBlockInterruptedByNewHead)
+				require.ErrorIs(t, w.submitCandidate(env, work, interrupt), errBlockInterruptedByNewHead)
 				require.Empty(t, w.taskCh)
 				return
 			}
-			require.NoError(t, w.submitCandidate(ctx, work, interrupt))
+			require.NoError(t, w.submitCandidate(env, work, interrupt))
 			require.False(t, ctx.candidateReady)
 			require.Len(t, w.taskCh, 1)
 			queued := <-w.taskCh
@@ -211,7 +216,7 @@ func TestSealCandidateAfterParentImport(t *testing.T) {
 			require.Equal(t, childList, queued.block.AccessList())
 			require.Equal(t, uint64(11), queued.state.GetBalance(account).Uint64())
 			// The same completed task must not reach the sealing queue again.
-			require.NoError(t, w.submitCandidate(ctx, work, interrupt))
+			require.NoError(t, w.submitCandidate(env, work, interrupt))
 			require.Empty(t, w.taskCh)
 
 			status, err := w.chain.WriteBlockAndSetHead(queued.block, queued.receipts, nil, queued.state, nil)
@@ -431,11 +436,15 @@ func (tc unimportedParentBuildTest) run(t *testing.T) {
 		before := systemTxs
 		failNextSign = tc.failAssembly
 		ctx.submitted = make(chan bool, 1)
+		// A speculative build must not publish its lane quota before queueing.
+		defer paymentLaneQuotaGauge.Update(paymentLaneQuotaGauge.Snapshot().Value())
+		paymentLaneQuotaGauge.Update(-1)
 		go w.commitWork(&newWorkReq{parent: ctx})
 		synctest.Wait()
 		require.Equal(t, before+1, systemTxs, "deposit signing must start before parent import")
 		require.Nil(t, chain.GetBlock(parent.Hash(), parent.NumberU64()))
 		require.Empty(t, w.taskCh, "candidate released before parent import")
+		require.Equal(t, int64(-1), paymentLaneQuotaGauge.Snapshot().Value())
 
 		release()
 		require.NoError(t, <-inserted)
@@ -447,6 +456,7 @@ func (tc unimportedParentBuildTest) run(t *testing.T) {
 			close(result)
 			require.False(t, <-ctx.submitted)
 			require.Empty(t, w.taskCh)
+			require.Equal(t, int64(-1), paymentLaneQuotaGauge.Snapshot().Value())
 			require.Equal(t, parent.ParentHash(), chain.CurrentBlock().Hash())
 			require.False(t, w.permMgr.IsAllowed(bidTask.bidBlockInfo.builder))
 			return
@@ -465,16 +475,20 @@ func (tc unimportedParentBuildTest) run(t *testing.T) {
 		early := <-w.taskCh
 		if tc.failAssembly {
 			require.NotNil(t, early.bidBlockInfo)
+			require.Equal(t, int64(-1), paymentLaneQuotaGauge.Snapshot().Value())
 			child = seal(t, early)
 			return
 		}
+		require.Equal(t, int64(w.current.laneBudget().PaymentLaneQuota), paymentLaneQuotaGauge.Snapshot().Value())
 		require.Equal(t, parent.Hash(), early.state.GetState(contract, common.Hash{}))
 		require.Equal(t, parent.ParentHash(), early.state.GetState(contract, common.Hash{31: 1}))
 
 		// Build again before advancing the clock for sealing. Parlia chooses
 		// the same millisecond timestamp without overriding either header.
+		paymentLaneQuotaGauge.Update(-1)
 		w.commitWork(&newWorkReq{})
 		require.Len(t, w.taskCh, 1)
+		require.Equal(t, int64(w.current.laneBudget().PaymentLaneQuota), paymentLaneQuotaGauge.Snapshot().Value())
 		normal := <-w.taskCh
 		require.Len(t, early.block.Transactions(), 2)
 		require.Equal(t, tx.Hash(), early.block.Transactions()[0].Hash())
