@@ -12,9 +12,8 @@ preserves the existing head. Restore the previous schedule or explicitly
 initialize a separate data directory and replay from genesis. Legacy databases
 without a saved allocation cannot check for a controller address conflict.
 
-The [controller source and build settings](https://github.com/bnb-chain/bsc-genesis-contract/tree/cd115e56d6b28c4c5ebecdc574dc3c22d6c8a4d8)
-are pinned to `cd115e56d`. Check out that revision in `bsc-genesis-contract`
-and install its dependencies. Set `BSC` to the client checkout and run
+Use the matching [controller source and build settings](https://github.com/bnb-chain/bsc-genesis-contract/pull/710)
+with Solidity 0.8.17. Set `BSC` to the client checkout and run
 the following commands in the contracts repository.
 
 ```sh
@@ -25,19 +24,19 @@ jq -r '.deployedBytecode.object | sub("^0x"; "")' out/QuietModeController.sol/Qu
 
 ## Appoint and monitor the Guardian Council
 
-Governance selects the Council signer and is responsible for the intended 3-of-5 Safe policy.
-The controller accepts an EOA or an ERC-1271 wallet. An appointed EOA can approve with a
-single key. For BSC, use a dedicated Safe separate from the Protector.
+Governance appoints a dedicated 3-of-5 ERC-1271 wallet, separate from the Protector.
+The controller checks for code at appointment and validates each approval by
+`STATICCALL`. Governance must verify the wallet's signer set and policy.
 
 Before appointment and regularly afterwards, verify the five expected owners,
 the threshold of three, the implementation and the ERC-1271 fallback handler.
 Review all enabled modules and guards.
 Test that at least three owners can sign a new message off-chain and complete
-a renewal with no ordinary transactions. A check of owner addresses alone
+a renewal in a single ordinary transaction. A check of owner addresses alone
 cannot establish that operational capability.
 
 Governance uses the timelock to call
-`GovHub.updateParam("quietModeCouncil", abi.encode(signer), controller)`.
+`GovHub.updateParam("quietModeCouncil", abi.encode(wallet), controller)`.
 Encode the signer address as a 32-byte ABI word. Packed 20-byte addresses are rejected.
 GovHub can catch a target revert and emit `failReasonWithStr` or
 `failReasonWithBytes`. Verify the controller's `CouncilAppointed` event and read
@@ -49,7 +48,7 @@ nonce does not cancel a Safe message.
 
 The current Council can call `invalidateApprovals()` by ordinary transaction before a
 pause or after ordinary transactions resume. Check the `ApprovalsInvalidated` event
-and the new `approvalEpoch()` after inclusion. Appointing a signer, even the same one,
+and the new `approvalEpoch()` after inclusion. Appointing a wallet, even the same one,
 also advances the epoch. Both actions invalidate earlier approvals and preserve
 validator grants and any active session.
 
@@ -70,7 +69,8 @@ and before retiring the old key. It would count again on re-entry.
 Fund the controller in advance with BNB earmarked for future burns. A successful
 activation transfers exactly 100,000 BNB to
 `0x000000000000000000000000000000000000dEaD`. Reconcile the transfer with the
-planned burn off-chain. The activation block excludes ordinary transactions.
+planned burn off-chain. The activation block can contain other ordinary
+transactions. The pause starts with the next block.
 Each of up to three renewals requires a fresh approval bound to the current expiry.
 A renewal adds two hours to that expiry, for at most eight hours per session.
 Renewals require no additional burn or validator check. Ordinary transactions become
@@ -88,55 +88,24 @@ following arguments in order.
 | `sessionID` | uint256 | Next session for activation, current session for renewal |
 | `operation` | uint8 | 1 for activation, 2 for renewal |
 | `previousExpiry` | uint256 | Zero for activation, current expiry for renewal |
-| `deadline` | uint256 | Exclusive deadline in Unix seconds |
 
-Use a short deadline. The controller checks `block.timestamp < deadline`
-and imposes no maximum approval lifetime.
-Submit renewals only in the final 30 minutes, when
-`previousExpiry - 1800 <= block.timestamp < previousExpiry`. The producer rejects
-early submissions as `InvalidRequest` and does not queue them for later execution.
-
-1. Independently verify all fields and the domain before signing.
-2. For an EOA, sign the EIP-712 digest directly without a `personal_sign` prefix.
-   Submit a 65-byte low-s signature in `r || s || v` order with `v` equal to 27 or 28.
-   Verify that the recovered address matches `council()`.
-   For Safe v1.4.1 with the compatibility fallback handler, call
+1. Verify the domain and all fields before signing. Unused activation approvals
+   have no deadline. Revoke a cancelled approval on chain with `invalidateApprovals()`.
+2. For Safe v1.4.1 with the compatibility fallback handler, call
    `getMessageHash(abi.encode(digest))` on the Safe. Collect signatures
    for that Safe message in Safe format, ordered by owner address.
-3. For a Safe, verify that `isValidSignature(digest, signatures)` returns `0x1626ba7e`.
-   For either signer type, supply 1 to 4,096 signature bytes and test the entire
-   transition within the 1,000,000 gas system transaction budget.
-4. Submit the ABI calldata for `activate(approvalEpoch, sessionID, deadline, signatures)`
-   or `renew(approvalEpoch, sessionID, previousExpiry, deadline, signatures)` to a producer.
-   The producer includes it as the first Parlia system transaction.
+3. Verify that `isValidSignature(digest, signatures)` returns `0x1626ba7e`.
+   The controller accepts 1 to 4,096 signature bytes.
+4. Submit a zero-value, EIP-155 protected legacy transaction directly to the
+   controller via `eth_sendRawTransaction`. Use canonical ABI encoding without
+   trailing bytes for `activate(approvalEpoch, sessionID, signatures)` or
+   `renew(approvalEpoch, sessionID, previousExpiry, signatures)`.
 
-## Producer operations
+## Block production
 
-Keep the miner RPC restricted to trusted operators. Submit the calldata via
-`miner_submitQuietModeRequest`. The queue holds one request in memory per node.
-Resubmit after a restart. Passing `0x` clears only that producer's slot for future
-selection. It does not retract work already selected, clear other producers or
-revoke a signed approval.
-
-`miner_getQuietModeRequestStatus` estimates the next local proposal on top
-of the canonical head. The console exposes `miner.submitQuietModeRequest`
-and `miner.getQuietModeRequestStatus` for the same operations.
-The worker rechecks the actual candidate after pre-execution and simulates
-system upgrades before verifying the approval. Validators verify again on import.
-
-| Status | Meaning |
-| --- | --- |
-| `Empty` | No local request |
-| `Pending` | Ready if the conditions still hold at production |
-| `InsufficientAuthorization` | Awaiting a strict majority |
-| `InsufficientReserve` | Awaiting funding |
-| `Consumed` | The session or expiry advanced |
-| `Expired` | The deadline or renewal expiry was reached |
-| `InvalidApproval` | The epoch or approval failed validation |
-| `InvalidRequest` | Malformed request, session mismatch or renewal before the final 30 minutes |
-| `Disabled` | The controller is unavailable at this head |
-
-Pending requests and those awaiting authorization or funding occupy the slot
-until cleared or no longer live.
-Consumed and expired requests skip EVM simulation and can be replaced. Until
-replacement the retained bytes allow reconsideration after a reorg.
+A quiet block permits at most one ordinary transaction, a successful renewal
+during `previousExpiry - 1800 <= block.timestamp < previousExpiry`. Use a funded
+sender with no pending lower nonce. The sender pays ordinary transaction fees.
+A reverted renewal cannot be included while the pause is active. A producer
+can skip it and try another account or seal with protocol transactions only.
+Validators still execute the scheduled Parlia system transactions.

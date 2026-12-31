@@ -24,6 +24,7 @@ import (
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/state"
+	"github.com/ethereum/go-ethereum/core/systemcontracts"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/core/vm"
 	"github.com/ethereum/go-ethereum/params"
@@ -70,7 +71,7 @@ func (p *statePrefetcher) Prefetch(block *types.Block, statedb *state.StateDB, j
 		txs     = block.Transactions()
 	)
 	if p.config.IsPtolemy(header.Number, header.Time) {
-		if quiet, err := quietBlock(p.chain.Engine(), header, txs, statedb); quiet || err != nil {
+		if systemcontracts.InQuietSession(statedb, header.Time) || statedb.Error() != nil {
 			return
 		}
 	}

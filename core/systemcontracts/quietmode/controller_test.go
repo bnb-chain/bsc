@@ -98,7 +98,7 @@ func TestQuietModeController(t *testing.T) {
 
 	// Compute the digest independently. The test wallet only accepts the exact
 	// ERC-1271 calldata, including the shortest and longest valid signatures.
-	approve := func(operation uint8, expiry, deadline int64, signature []byte) {
+	approve := func(operation uint8, expiry int64, signature []byte) {
 		t.Helper()
 		digest, _, err := apitypes.TypedDataAndHash(apitypes.TypedData{
 			Types: apitypes.Types{
@@ -109,7 +109,6 @@ func TestQuietModeController(t *testing.T) {
 				"QuietModeApproval": {
 					{Name: "approvalEpoch", Type: "uint256"}, {Name: "sessionID", Type: "uint256"},
 					{Name: "operation", Type: "uint8"}, {Name: "previousExpiry", Type: "uint256"},
-					{Name: "deadline", Type: "uint256"},
 				},
 			},
 			PrimaryType: "QuietModeApproval",
@@ -120,7 +119,6 @@ func TestQuietModeController(t *testing.T) {
 			Message: apitypes.TypedDataMessage{
 				"approvalEpoch": common.Big1, "sessionID": common.Big1,
 				"operation": big.NewInt(int64(operation)), "previousExpiry": big.NewInt(expiry),
-				"deadline": big.NewInt(deadline),
 			},
 		})
 		require.NoError(t, err)
@@ -129,19 +127,19 @@ func TestQuietModeController(t *testing.T) {
 	}
 
 	sig := []byte{0xa5}
-	approve(1, 0, start+600, sig)
-	call(params.SystemAddress, start, callData(t, "activate",
-		[]string{"uint256", "uint256", "uint256", "bytes"},
-		common.Big1, common.Big1, big.NewInt(start+600), sig))
+	approve(1, 0, sig)
+	call(validator, start, callData(t, "activate",
+		[]string{"uint256", "uint256", "bytes"},
+		common.Big1, common.Big1, sig))
 	require.Equal(t, common.Hash{31: 1}, s.GetState(controller, systemcontracts.QuietModeSessionSlot))
 	const expiry = start + 7200
 	require.True(t, systemcontracts.InQuietSession(s, expiry-1))
 	require.False(t, systemcontracts.InQuietSession(s, expiry))
 
 	sig = bytes.Repeat([]byte{0x12, 0x34}, 2048)
-	approve(2, expiry, expiry, sig)
-	call(params.SystemAddress, expiry-1800, callData(t, "renew",
-		[]string{"uint256", "uint256", "uint256", "uint256", "bytes"},
-		common.Big1, common.Big1, big.NewInt(expiry), big.NewInt(expiry), sig))
+	approve(2, expiry, sig)
+	call(validator, expiry-1800, callData(t, "renew",
+		[]string{"uint256", "uint256", "uint256", "bytes"},
+		common.Big1, common.Big1, big.NewInt(expiry), sig))
 	require.Equal(t, common.BigToHash(big.NewInt(expiry+7200)), s.GetState(controller, systemcontracts.QuietModeExpirySlot))
 }

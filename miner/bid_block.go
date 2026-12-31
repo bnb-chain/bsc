@@ -18,7 +18,6 @@ import (
 	"github.com/ethereum/go-ethereum/consensus"
 	"github.com/ethereum/go-ethereum/consensus/parlia"
 	"github.com/ethereum/go-ethereum/core"
-	"github.com/ethereum/go-ethereum/core/paymentlane"
 	"github.com/ethereum/go-ethereum/core/systemcontracts"
 	"github.com/ethereum/go-ethereum/core/txpool"
 	"github.com/ethereum/go-ethereum/core/types"
@@ -162,6 +161,9 @@ func (w *worker) prepareBidBlockTask(
 		if parent == nil {
 			return nil, consensus.ErrUnknownAncestor
 		}
+		if systemcontracts.IsQuietModeInstallation(w.chainConfig, decoded.Header.Number, parent.Time, decoded.Header.Time) {
+			return nil, errQuietModeUpgrade
+		}
 		parentState, err := w.chain.StateWithCacheAt(parent.Root)
 		if err != nil {
 			return nil, err
@@ -173,12 +175,11 @@ func (w *worker) prepareBidBlockTask(
 		if quiet {
 			return nil, core.ErrQuietModeOrdinaryTx
 		}
-		// Only the system suffix will be signed locally. In the signed
-		// prefix, a matching selector alone does not confer system privileges.
-		for i, tx := range decoded.Txs {
-			if systemcontracts.IsQuietModeRequestTx(tx) &&
-				(i >= decoded.SystemTxStart || core.IsQuietModeSystemTransaction(p, decoded.Header, tx)) {
-				return nil, errQuietModeSystemTx
+		// Cached bids are signed before execution. Leave controller transitions
+		// to the local worker or a fully simulated bid.
+		for _, tx := range decoded.Txs {
+			if systemcontracts.IsQuietModeRequestTx(tx) {
+				return nil, errors.New("quiet mode transition in unexecuted bid")
 			}
 		}
 	}
@@ -422,7 +423,7 @@ func (w *worker) handleBidBlockResult(block *types.Block, task *task) {
 		bidBlockVerifyFailedGauge.Inc(1)
 		// A failed local state read left the block unjudged, so it says nothing about the builder.
 		var violationCount int
-		if !errors.Is(insertErr, paymentlane.ErrStateUnavailable) {
+		if !core.IsStateUnavailable(insertErr) {
 			reason := fmt.Sprintf("InsertChain err: %v", insertErr)
 			violationCount = w.permMgr.RevokeForViolation(task.bidBlockInfo.builder, reason, hash, block.NumberU64())
 			w.afterBidBlockRevoke()

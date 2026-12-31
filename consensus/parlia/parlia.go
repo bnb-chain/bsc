@@ -322,12 +322,7 @@ func New(
 }
 
 func (p *Parlia) IsSystemTransaction(tx *types.Transaction, header *types.Header) (bool, error) {
-	if systemcontracts.IsQuietModeRequestTx(tx) {
-		if !p.chainConfig.IsPtolemy(header.Number, header.Time) || tx.Type() != types.LegacyTxType ||
-			!tx.Protected() || tx.Gas() != quietModeTxGas || tx.Value().Sign() != 0 {
-			return false, nil
-		}
-	} else if tx.To() == nil || !isToSystemContract(*tx.To()) {
+	if tx.To() == nil || !isToSystemContract(*tx.To()) {
 		return false, nil
 	}
 	if tx.EffectiveGasPriceForBSC().Sign() != 0 {
@@ -1200,15 +1195,7 @@ func (p *Parlia) Prepare(chain consensus.ChainHeaderReader, header *types.Header
 // prepare is shared by Prepare and PrepareForBidBlock; caller sets Coinbase/Number/ParentHash.
 func (p *Parlia) prepare(chain consensus.ChainHeaderReader, header *types.Header) error {
 	header.Nonce = types.BlockNonce{}
-	if err := p.PrepareBlockContext(chain, header); err != nil {
-		return err
-	}
-	return p.SetExtraData(chain, header)
-}
 
-// PrepareBlockContext computes the difficulty and proposal time for the supplied
-// coinbase without fetching the epoch validator list or constructing extra data.
-func (p *Parlia) PrepareBlockContext(chain consensus.ChainHeaderReader, header *types.Header) error {
 	number := header.Number.Uint64()
 	snap, err := p.snapshot(chain, number-1, header.ParentHash, nil)
 	if err != nil {
@@ -1229,7 +1216,7 @@ func (p *Parlia) PrepareBlockContext(chain consensus.ChainHeaderReader, header *
 	} else {
 		header.MixDigest = common.Hash{}
 	}
-	return nil
+	return p.SetExtraData(chain, header)
 }
 
 // SetExtraData rebuilds the validator-controlled extra-data section:
@@ -1472,10 +1459,6 @@ func (p *Parlia) Finalize(chain consensus.ChainHeaderReader, header *types.Heade
 
 	systemcontracts.TryUpdateBuildInSystemContract(p.chainConfig, header.Number, parent.Time, header.Time, state, false)
 
-	if err := p.finalizeQuietMode(chain, header, parent, state, txs, receipts, systemTxs, usedGas, systemTxImporting, tracer, nil); err != nil {
-		return err
-	}
-
 	if p.chainConfig.IsOnFeynman(header.Number, parent.Time, header.Time) {
 		err := p.initializeFeynmanContract(state, header, cx, txs, receipts, systemTxs, usedGas, systemTxImporting, tracer)
 		if err != nil {
@@ -1563,17 +1546,14 @@ const (
 
 func (p *Parlia) FinalizeAndAssemble(chain consensus.ChainHeaderReader, header *types.Header, state *state.StateDB,
 	body *types.Body, receipts []*types.Receipt, tracer *tracing.Hooks, blockAccessLists ...*bal.ConstructionBlockAccessList) (*types.Block, []*types.Receipt, error) {
-	return p.FinalizeAndAssembleQuietMode(chain, header, state, body, receipts, tracer, nil, blockAccessLists...)
-}
-
-// FinalizeAndAssembleQuietMode includes the request selected before choosing the block's transactions.
-func (p *Parlia) FinalizeAndAssembleQuietMode(chain consensus.ChainHeaderReader, header *types.Header, state *state.StateDB,
-	body *types.Body, receipts []*types.Receipt, tracer *tracing.Hooks, request []byte, blockAccessLists ...*bal.ConstructionBlockAccessList) (*types.Block, []*types.Receipt, error) {
-	return p.finalizeAndAssemble(chain, header, state, body, receipts, tracer, systemTxMining, request, blockAccessLists...)
+	return p.finalizeAndAssemble(chain, header, state, body, receipts, tracer, systemTxMining, blockAccessLists...)
 }
 
 func (p *Parlia) finalizeAndAssemble(chain consensus.ChainHeaderReader, header *types.Header, state *state.StateDB,
-	body *types.Body, receipts []*types.Receipt, tracer *tracing.Hooks, mode systemTxMode, request []byte, blockAccessLists ...*bal.ConstructionBlockAccessList) (*types.Block, []*types.Receipt, error) {
+	body *types.Body, receipts []*types.Receipt, tracer *tracing.Hooks, mode systemTxMode, blockAccessLists ...*bal.ConstructionBlockAccessList) (*types.Block, []*types.Receipt, error) {
+	if err := state.Error(); err != nil && p.chainConfig.IsPtolemy(header.Number, header.Time) {
+		return nil, nil, err
+	}
 	// No block rewards in PoA, so the state remains as is and uncles are dropped
 	cx := chainContext{ChainHeaderReader: chain, parlia: p}
 	var (
@@ -1602,18 +1582,6 @@ func (p *Parlia) finalizeAndAssemble(chain consensus.ChainHeaderReader, header *
 	}
 
 	systemcontracts.TryUpdateBuildInSystemContract(p.chainConfig, header.Number, parent.Time, header.Time, finalizeState, false)
-
-	// Abort on existing read failures without attributing them to the controller.
-	if err := state.Error(); err != nil && p.chainConfig.IsPtolemy(header.Number, header.Time) {
-		return nil, nil, err
-	}
-	err := p.finalizeQuietMode(chain, header, parent, finalizeState, &body.Transactions, &receipts, nil, &header.GasUsed, mode, tracer, request)
-	if state.Error() != nil && p.chainConfig.IsPtolemy(header.Number, header.Time) {
-		return nil, nil, core.QuietModeStateError(state)
-	}
-	if err != nil {
-		return nil, nil, err
-	}
 
 	if p.chainConfig.IsOnFeynman(header.Number, parent.Time, header.Time) {
 		err := p.initializeFeynmanContract(finalizeState, header, cx, &body.Transactions, &receipts, nil, &header.GasUsed, mode, tracer)
@@ -1654,7 +1622,7 @@ func (p *Parlia) finalizeAndAssemble(chain consensus.ChainHeaderReader, header *
 		}
 	}
 
-	err = p.distributeIncoming(header.Coinbase, finalizeState, header, cx, &body.Transactions, &receipts, nil, &header.GasUsed, mode, tracer)
+	err := p.distributeIncoming(header.Coinbase, finalizeState, header, cx, &body.Transactions, &receipts, nil, &header.GasUsed, mode, tracer)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -2295,18 +2263,7 @@ func (p *Parlia) applyTransaction(
 		}
 	}
 
-	var gasUsed uint64
-	var err error
-	if *msg.To == systemcontracts.QuietModeControllerAddr {
-		gasUsed, _, err = core.ApplyQuietModeSystemMessage(evm, msg)
-		if err != nil && mode == systemTxMining {
-			// Only a failed controller execution is eligible for a fresh local
-			// candidate. Signing, database and consensus failures must propagate.
-			return fmt.Errorf("%w: %w", ErrQuietModeTransition, err)
-		}
-	} else {
-		gasUsed, err = applyMessage(msg, evm, state, header, p.chainConfig, chainContext)
-	}
+	gasUsed, err := applyMessage(msg, evm, state, header, p.chainConfig, chainContext)
 	if err != nil {
 		return err
 	}
@@ -2332,6 +2289,9 @@ func (p *Parlia) applyTransaction(
 
 	// Set the receipt logs and create a bloom for filtering
 	tracingReceipt.Logs = state.GetLogs(expectedTx.Hash(), header.Number.Uint64(), header.Hash(), header.Time)
+	if p.chainConfig.IsPtolemy(header.Number, header.Time) && systemcontracts.QuietModeTransition(tracingReceipt.Logs) != (common.Hash{}) {
+		return core.ErrQuietModeTransition
+	}
 	tracingReceipt.Bloom = types.CreateBloom(tracingReceipt)
 	tracingReceipt.BlockHash = header.Hash()
 	tracingReceipt.BlockNumber = header.Number

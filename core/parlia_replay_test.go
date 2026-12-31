@@ -16,7 +16,7 @@ import (
 )
 
 func TestQuietModeReplayOrder(t *testing.T) {
-	// Simulate a built-in contract upgrade coinciding with a system request.
+	// Simulate a built-in contract upgrade coinciding with a system transaction.
 	// Reuse the Jenner upgrade as a concrete observable change to the state.
 	previous := systemcontracts.GenesisHash
 	systemcontracts.GenesisHash = params.BSCGenesisHash
@@ -30,18 +30,18 @@ func TestQuietModeReplayOrder(t *testing.T) {
 	tx := func(n uint64) *types.Transaction {
 		return types.NewTransaction(n, systemcontracts.QuietModeControllerAddr, common.Big0, 1_000_000, common.Big0, systemcontracts.QuietModeActivateID[:])
 	}
-	ordinary, quiet := tx(0), tx(1)
+	ordinary := tx(0)
 	payout := types.NewTransaction(2, common.HexToAddress(systemcontracts.ValidatorContract), big.NewInt(11), 100_000, common.Big0, nil)
-	engine := posaFaker{system: map[common.Hash]struct{}{quiet.Hash(): {}, payout.Hash(): {}}}
+	engine := posaFaker{system: map[common.Hash]struct{}{payout.Hash(): {}}}
 	replay := NewParliaReplay(engine, &cfg, header, header.Time-1)
 
 	require.Equal(t, ParliaReplayTx{}, replay.Prepare(s, ordinary))
 	require.Empty(t, s.GetCode(payment))
 
-	require.Equal(t, ParliaReplayTx{SystemPhase: true, System: true, Quiet: true}, replay.Prepare(s, quiet))
+	require.Equal(t, ParliaReplayTx{SystemPhase: true, System: true}, replay.Prepare(s, payout))
 	require.NotEmpty(t, s.GetCode(payment))
-	require.Equal(t, uint64(11), s.GetBalance(consensus.SystemAddress).Uint64())
-	require.True(t, s.GetBalance(header.Coinbase).IsZero())
+	require.True(t, s.GetBalance(consensus.SystemAddress).IsZero())
+	require.Equal(t, uint64(11), s.GetBalance(header.Coinbase).Uint64())
 
 	// Subsequent transactions must see any intervening state, without
 	// reapplying the same upgrade or moving rewards a second time.

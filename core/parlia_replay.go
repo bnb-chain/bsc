@@ -29,11 +29,10 @@ func NewParliaReplay(engine consensus.Engine, config *params.ChainConfig, header
 
 // ParliaReplayTx separates the historical block-tracing phase from the
 // classification of this transaction. Before Cancun an ordinary transaction
-// could follow a system transaction. It must never inherit the protocol caller.
+// could follow a system transaction.
 type ParliaReplayTx struct {
 	SystemPhase bool // At or after the first system transaction.
 	System      bool // This transaction has a valid system envelope.
-	Quiet       bool // This system transaction calls the Quiet Mode controller.
 }
 
 // Prepare applies upgrades and distributes fees once for block tracing.
@@ -51,10 +50,7 @@ func (r *ParliaReplay) prepare(s *state.StateDB, tx *types.Transaction, checkFee
 	if r.isSystem == nil || !r.isSystem(tx) {
 		return ParliaReplayTx{SystemPhase: r.upgraded}
 	}
-	// The controller runs after the upgrade but before fee distribution.
-	// Keep the original payout order for all other system transactions.
-	quiet := systemcontracts.IsQuietModeRequestTx(tx)
-	if !quiet && checkFees {
+	if checkFees {
 		balance := s.GetBalance(consensus.SystemAddress)
 		if !balance.IsZero() {
 			s.SetBalance(consensus.SystemAddress, common.U2560, tracing.BalanceChangeUnspecified)
@@ -66,5 +62,5 @@ func (r *ParliaReplay) prepare(s *state.StateDB, tx *types.Transaction, checkFee
 		systemcontracts.TryUpdateBuildInSystemContract(r.config, r.header.Number, r.parentTime, r.header.Time, s, false)
 		r.upgraded = true
 	}
-	return ParliaReplayTx{SystemPhase: true, System: true, Quiet: quiet}
+	return ParliaReplayTx{SystemPhase: true, System: true}
 }

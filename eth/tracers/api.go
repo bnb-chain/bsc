@@ -544,7 +544,7 @@ func (api *API) IntermediateRoots(ctx context.Context, hash common.Hash, config 
 			msg.SkipNonceCheck().SkipEOACheck().SkipGasLimitCapCheck().SkipExecutionGasCapCheck()
 		}
 		statedb.SetTxContext(tx.Hash(), i, uint32(i+1))
-		if _, err := core.ReplayParliaMessage(evm, msg, mode.Quiet); err != nil {
+		if _, err := core.ApplyMessage(evm, msg, nil); err != nil {
 			log.Warn("Tracing intermediate roots did not complete", "txindex", i, "txhash", tx.Hash(), "err", err)
 			// We intentionally don't return the error here: if we do, then the RPC server will not
 			// return the roots. Most likely, the caller already knows that a certain transaction fails to
@@ -710,7 +710,7 @@ txloop:
 			msg.SkipNonceCheck().SkipEOACheck().SkipGasLimitCapCheck().SkipExecutionGasCapCheck()
 		}
 		statedb.SetTxContext(tx.Hash(), i, uint32(i+1))
-		if _, err := core.ReplayParliaMessage(evm, msg, mode.Quiet); err != nil {
+		if _, err := core.ApplyMessage(evm, msg, nil); err != nil {
 			failed = err
 			break txloop
 		}
@@ -796,7 +796,7 @@ func (api *API) standardTraceBlockToFile(ctx context.Context, block *types.Block
 		}
 		if txHash != (common.Hash{}) && tx.Hash() != txHash {
 			// Process the tx to update state, but don't trace it.
-			_, err := core.ReplayParliaMessage(evm, msg, mode.Quiet)
+			_, err := core.ApplyMessage(evm, msg, nil)
 			if err != nil {
 				return dumps, err
 			}
@@ -831,7 +831,7 @@ func (api *API) standardTraceBlockToFile(ctx context.Context, block *types.Block
 		if tracer.OnTxStart != nil {
 			tracer.OnTxStart(evm.GetVMContext(), tx, msg.From)
 		}
-		_, err = core.ReplayParliaMessage(evm, msg, mode.Quiet)
+		_, err = core.ApplyMessage(evm, msg, nil)
 		evm.Release()
 		if writer != nil {
 			writer.Flush()
@@ -899,7 +899,7 @@ func (api *API) TraceTransaction(ctx context.Context, hash common.Hash, config *
 	var mode core.ParliaReplayTx
 	if posa, ok := api.backend.Engine().(consensus.PoSA); ok {
 		if isSystem, _ := posa.IsSystemTransaction(tx, block.Header()); isSystem {
-			mode = core.ParliaReplayTx{SystemPhase: true, System: true, Quiet: systemcontracts.IsQuietModeRequestTx(tx)}
+			mode = core.ParliaReplayTx{SystemPhase: true, System: true}
 		}
 	}
 
@@ -1072,27 +1072,6 @@ func (api *API) traceTx(ctx context.Context, tx *types.Transaction, message *cor
 	defer cancel()
 
 	statedb.SetTxContext(txctx.TxHash, txctx.TxIndex, uint32(txctx.TxIndex+1))
-	// A quiet transition has no intrinsic gas and increments the proposer's
-	// nonce after calling the controller from the protocol address.
-	if mode.Quiet {
-		if tracer.OnTxStart != nil {
-			tracer.OnTxStart(evm.GetVMContext(), tx, message.From)
-		}
-		result, err := core.ReplayParliaMessage(evm, message, true)
-		var receipt *types.Receipt
-		if err == nil {
-			evm.StateDB.Finalise(evm.GetRules())
-			receipt = core.MakeReceipt(evm, result, statedb, vmctx.BlockNumber, txctx.BlockHash, vmctx.Time, tx, result.UsedGas, nil)
-		}
-		if tracer.OnTxEnd != nil {
-			tracer.OnTxEnd(receipt, err)
-		}
-		if err != nil {
-			return nil, fmt.Errorf("tracing quiet mode transaction: %w", err)
-		}
-		return tracer.GetResult()
-	}
-
 	var intrinsicGas uint64
 	// Run the transaction with tracing enabled.
 	if mode.SystemPhase {

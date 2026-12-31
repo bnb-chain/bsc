@@ -10,6 +10,7 @@ import (
 	"github.com/ethereum/go-ethereum/accounts"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/consensus"
+	"github.com/ethereum/go-ethereum/core"
 	"github.com/ethereum/go-ethereum/core/state"
 	"github.com/ethereum/go-ethereum/core/systemcontracts"
 	"github.com/ethereum/go-ethereum/core/systemcontracts/lorentz"
@@ -39,38 +40,20 @@ func TestQuietModePtolemyBoundary(t *testing.T) {
 	statedb.SetState(controller, systemcontracts.QuietModeExpirySlot, common.BigToHash(big.NewInt(101)))
 	for _, now := range []uint64{fork - 1, fork, fork + 1} {
 		header := &types.Header{Number: big.NewInt(42), Time: now, Coinbase: testAddr}
-		quiet, _, err := engine.QuietModeBlock(nil, header, statedb, nil)
+		parent := &types.Header{Number: big.NewInt(41), Time: now - 1}
+		header.ParentHash = parent.Hash()
+		chain := &finalizedHeaderChain{cfg: &cfg, current: parent}
+		quiet, err := core.ResolveQuietMode(chain, engine, parent, header, statedb, types.Transactions{})
 		require.NoError(t, err)
-		require.Equal(t, now == fork, quiet)
+		require.Equal(t, now == fork, quiet != nil && quiet.Active)
 		for _, selector := range [][4]byte{systemcontracts.QuietModeActivateID, systemcontracts.QuietModeRenewID} {
 			tx := types.MustSignNewTx(testKey, engine.signer, &types.LegacyTx{
-				To: &controller, Gas: quietModeTxGas, Data: selector[:],
+				To: &controller, Gas: 1_000_000, Data: selector[:],
 			})
 			system, err := engine.IsSystemTransaction(tx, header)
 			require.NoError(t, err)
-			require.Equal(t, now >= fork, system)
+			require.False(t, system)
 		}
-	}
-
-	// A matching selector alone cannot make an ordinary transaction privileged.
-	header := &types.Header{Number: big.NewInt(42), Time: fork, Coinbase: testAddr}
-	data := systemcontracts.QuietModeActivateID[:]
-	sign := func(tx types.TxData) *types.Transaction { return types.MustSignNewTx(testKey, engine.signer, tx) }
-	valid := &types.LegacyTx{To: &controller, Gas: quietModeTxGas, Data: data}
-	other, err := crypto.GenerateKey()
-	require.NoError(t, err)
-	for name, tx := range map[string]*types.Transaction{
-		"lower gas":    sign(&types.LegacyTx{To: &controller, Gas: quietModeTxGas - 1, Data: data}),
-		"higher gas":   sign(&types.LegacyTx{To: &controller, Gas: quietModeTxGas + 1, Data: data}),
-		"typed":        sign(&types.DynamicFeeTx{ChainID: cfg.ChainID, To: &controller, Gas: quietModeTxGas, Data: data}),
-		"unprotected":  types.MustSignNewTx(testKey, types.HomesteadSigner{}, valid),
-		"value":        sign(&types.LegacyTx{To: &controller, Gas: quietModeTxGas, Data: data, Value: common.Big1}),
-		"gas price":    sign(&types.LegacyTx{To: &controller, Gas: quietModeTxGas, Data: data, GasPrice: common.Big1}),
-		"other sender": types.MustSignNewTx(other, engine.signer, valid),
-	} {
-		system, err := engine.IsSystemTransaction(tx, header)
-		require.NoError(t, err, name)
-		require.False(t, system, name)
 	}
 }
 
@@ -112,7 +95,7 @@ func TestQuietModeValidatorRotation(t *testing.T) {
 	}
 	eligible := func(parent *types.Header) bool {
 		t.Helper()
-		ok, err := p.quietModeRequestEligible(chain, parent.Time+1, parent, s, systemcontracts.QuietModeActivateID[:])
+		ok, err := p.QuietModeAuthorized(chain, parent, s)
 		require.NoError(t, err)
 		return ok
 	}

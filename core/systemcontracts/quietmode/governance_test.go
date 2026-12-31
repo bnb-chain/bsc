@@ -127,5 +127,7 @@ func TestQuietModeGovernance(t *testing.T) {
 	require.Equal(t, encode(t, []string{"bytes"}, callData(t, "InvalidCouncil", nil)), logs[i].Data)
 	require.False(t, slices.ContainsFunc(logs, func(l *types.Log) bool { return l.Address == controller }))
 	check(first, 1)
-	appoint(voter, 2)
+	second := common.HexToAddress("0x6002")
+	s.SetCode(second, testWalletCode(), tracing.CodeChangeUnspecified)
+	appoint(second, 2)
 }

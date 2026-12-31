@@ -40,6 +40,7 @@ import (
 	"github.com/ethereum/go-ethereum/core/forkid"
 	"github.com/ethereum/go-ethereum/core/rawdb"
 	"github.com/ethereum/go-ethereum/core/state"
+	"github.com/ethereum/go-ethereum/core/systemcontracts"
 	"github.com/ethereum/go-ethereum/core/types"
 	buildertypes "github.com/ethereum/go-ethereum/core/types/builder"
 	"github.com/ethereum/go-ethereum/core/vm"
@@ -1413,7 +1414,7 @@ func (api *BlockChainAPI) replay(ctx context.Context, block *types.Block, accoun
 			skip = true
 		} else if to := tx.To(); to != nil {
 			if _, exists := accountSet[*to]; exists {
-				skip = !core.IsQuietModeSystemTransaction(engine, header, tx)
+				skip = !config.IsPtolemy(header.Number, header.Time) || !systemcontracts.IsQuietModeActivation(tx)
 			}
 		}
 
@@ -1434,7 +1435,7 @@ func (api *BlockChainAPI) replay(ctx context.Context, block *types.Block, accoun
 		if mode.System {
 			msg.SkipNonceCheck().SkipEOACheck().SkipGasLimitCapCheck().SkipExecutionGasCapCheck()
 		}
-		if _, err := core.ReplayParliaMessage(evm, msg, mode.Quiet); err != nil {
+		if _, err := core.ApplyMessage(evm, msg, nil); err != nil {
 			return nil, nil, fmt.Errorf("transaction %#x failed: %v", tx.Hash(), err)
 		}
 		statedb.Finalise(evm.GetRules())

@@ -26,6 +26,7 @@ import (
 	"github.com/ethereum/go-ethereum/core/vm"
 	"github.com/ethereum/go-ethereum/core/vm/program"
 	"github.com/ethereum/go-ethereum/core/vm/runtime"
+	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/eth/tracers"
 	_ "github.com/ethereum/go-ethereum/eth/tracers/native"
 	"github.com/ethereum/go-ethereum/internal/ethapi"
@@ -41,17 +42,24 @@ const quietModeTestABI = `[
 {"type":"function","name":"updateParam","inputs":[{"type":"string"},{"type":"bytes"}]},
 {"type":"function","name":"invalidateApprovals","inputs":[]},
 {"type":"function","name":"setAuthorization","inputs":[{"type":"bool"}]},
-{"type":"function","name":"approvalDigest","inputs":[{"type":"uint256"},{"type":"uint256"},{"type":"uint8"},{"type":"uint256"},{"type":"uint256"}]},
-{"type":"function","name":"activate","inputs":[{"type":"uint256"},{"type":"uint256"},{"type":"uint256"},{"type":"bytes"}]},
-{"type":"function","name":"renew","inputs":[{"type":"uint256"},{"type":"uint256"},{"type":"uint256"},{"type":"uint256"},{"type":"bytes"}]}
+{"type":"function","name":"approvalDigest","inputs":[{"type":"uint256"},{"type":"uint256"},{"type":"uint8"},{"type":"uint256"}]},
+{"type":"function","name":"activate","inputs":[{"type":"uint256"},{"type":"uint256"},{"type":"bytes"}]},
+{"type":"function","name":"renew","inputs":[{"type":"uint256"},{"type":"uint256"},{"type":"uint256"},{"type":"bytes"}]}
 ]`
 
-func TestValidateQuietModeRequest(t *testing.T) {
+func TestQuietModeCalldata(t *testing.T) {
 	contractABI, err := abi.JSON(strings.NewReader(quietModeTestABI))
 	require.NoError(t, err)
 	for _, method := range []string{"activate", "renew"} {
 		t.Run(method, func(t *testing.T) {
-			args := []any{common.Big1, common.Big1, common.Big1}
+			valid := func(data []byte) bool {
+				tx := types.MustSignNewTx(testKey, types.NewEIP155Signer(common.Big1), &types.LegacyTx{To: &systemcontracts.QuietModeControllerAddr, Data: data})
+				if method == "renew" {
+					return systemcontracts.IsQuietModeRenewal(tx)
+				}
+				return systemcontracts.IsQuietModeActivation(tx)
+			}
+			args := []any{common.Big1, common.Big1}
 			if method == "renew" {
 				args = append(args, common.Big1)
 			}
@@ -62,23 +70,23 @@ func TestValidateQuietModeRequest(t *testing.T) {
 				return data
 			}
 			for _, size := range []int{1, 31, 32, 33, 256, 4095, 4096} {
-				require.NoError(t, ValidateQuietModeRequest(request(size)), "size %d", size)
+				require.True(t, valid(request(size)), "size %d", size)
 			}
-			require.Error(t, ValidateQuietModeRequest(request(0)))
-			require.Error(t, ValidateQuietModeRequest(request(4097)))
+			require.False(t, valid(request(0)))
+			require.False(t, valid(request(4097)))
 
 			data := request(33)
 			for i := range data {
-				require.Error(t, ValidateQuietModeRequest(data[:i]), "truncated to %d bytes", i)
+				require.False(t, valid(data[:i]), "truncated to %d bytes", i)
 			}
-			require.Error(t, ValidateQuietModeRequest(append(bytes.Clone(data), make([]byte, 32)...)))
+			require.False(t, valid(append(bytes.Clone(data), make([]byte, 32)...)))
 			// Corrupt the selector, high and low bytes of both ABI words,
 			// and both ends of the padding.
 			offset := 4 + len(args)*32
 			for _, i := range []int{0, offset, offset + 31, offset + 32, offset + 63, len(data) - 31, len(data) - 1} {
 				bad := bytes.Clone(data)
 				bad[i] ^= 1
-				require.Error(t, ValidateQuietModeRequest(bad), "changed byte %d", i)
+				require.False(t, valid(bad), "changed byte %d", i)
 			}
 		})
 	}
@@ -129,11 +137,13 @@ func testQuietModeBlocks(t *testing.T, amsterdam bool) {
 	controller := systemcontracts.QuietModeControllerAddr
 	validatorSet := common.HexToAddress(systemcontracts.ValidatorContract)
 	burnAddr := common.HexToAddress("0xdead")
+	recipient := common.HexToAddress("0x7000")
 	burnAmount := new(big.Int).Mul(big.NewInt(100_000), big.NewInt(params.Ether))
 	reserve := new(big.Int).Mul(burnAmount, big.NewInt(2))
 	// This ERC-1271 stub accepts the 32-byte digest itself as the signature.
 	// isValidSignature(bytes32,bytes) places the digest at byte 4, the length
-	// at byte 68, and the signature at byte 100.
+	// at byte 68, and the signature at byte 100. It only reads calldata, so
+	// it answers the controller's read-only STATICCALL.
 	wallet := common.HexToAddress("0x6000")
 	walletCode := program.New().
 		Push(4).Op(vm.CALLDATALOAD).Push(100).Op(vm.CALLDATALOAD, vm.EQ).
@@ -145,6 +155,7 @@ func testQuietModeBlocks(t *testing.T, amsterdam bool) {
 		validatorSet:                 {Code: []byte{byte(vm.STOP)}, Nonce: 1},
 		params.HistoryStorageAddress: {Code: params.HistoryStorageCode, Nonce: 1},
 		consensus.SystemAddress:      {Balance: common.Big1},
+		testAddr:                     {Balance: big.NewInt(params.Ether)},
 	}}
 	genesis := gspec.MustCommit(db, tdb)
 	engine := New(&config, db, nil, genesis.Hash())
@@ -153,7 +164,7 @@ func testQuietModeBlocks(t *testing.T, amsterdam bool) {
 	require.NoError(t, err)
 	defer chain.Stop()
 	// Import with an independent database and engine. The follower has no
-	// local signing key, request queue or access to the producer's state.
+	// local signing key or access to the producer's state.
 	peerDB := rawdb.NewMemoryDatabase()
 	defer peerDB.Close()
 	peerTrie := triedb.NewDatabase(peerDB, nil)
@@ -193,11 +204,15 @@ func testQuietModeBlocks(t *testing.T, amsterdam bool) {
 		require.NoError(t, err)
 		return data
 	}
+	exec := func(s *state.StateDB, h *types.Header, from common.Address, data []byte) ([]byte, error) {
+		ret, _, err := runtime.Call(controller, data, &runtime.Config{ChainConfig: &config, State: s, Origin: from, BlockNumber: h.Number, Time: h.Time, GasLimit: 10_000_000})
+		s.Finalise(config.Rules(h.Number, false, h.Time))
+		return ret, err
+	}
 	call := func(s *state.StateDB, h *types.Header, from common.Address, method string, args ...any) []byte {
 		t.Helper()
-		ret, _, err := runtime.Call(controller, pack(method, args...), &runtime.Config{ChainConfig: &config, State: s, Origin: from, BlockNumber: h.Number, Time: h.Time, GasLimit: 10_000_000})
+		ret, err := exec(s, h, from, pack(method, args...))
 		require.NoErrorf(t, err, "%s returned %x", method, ret)
-		s.Finalise(config.Rules(h.Number, false, h.Time))
 		return ret
 	}
 	initialize := func(s *state.StateDB) common.Hash {
@@ -217,20 +232,25 @@ func testQuietModeBlocks(t *testing.T, amsterdam bool) {
 	require.Equal(t, root, peerRoot)
 	parent.Root = root
 	cacheHeader(parent, validators)
-	request := func(h *types.Header, session, previousExpiry, deadline uint64) []byte {
+	request := func(h *types.Header, session, previousExpiry uint64) []byte {
 		t.Helper()
 		operation := uint8(1)
 		if previousExpiry != 0 {
 			operation = 2
 		}
-		id := new(big.Int).SetUint64(session)
-		previous := new(big.Int).SetUint64(previousExpiry)
-		until := new(big.Int).SetUint64(deadline)
-		digest := call(open(h), h, common.Address{}, "approvalDigest", common.Big1, id, operation, previous, until)
+		id, previous := new(big.Int).SetUint64(session), new(big.Int).SetUint64(previousExpiry)
+		digest := call(open(h), h, common.Address{}, "approvalDigest", common.Big1, id, operation, previous)
 		if operation == 2 {
-			return pack("renew", common.Big1, id, previous, until, digest)
+			return pack("renew", common.Big1, id, previous, digest)
 		}
-		return pack("activate", common.Big1, id, until, digest)
+		return pack("activate", common.Big1, id, digest)
+	}
+	// testAddr sends every ordinary transaction and, as coinbase, every
+	// system payout. Its parent-state nonce already accounts for payouts.
+	const txGas = 1_000_000
+	nonce := func(h *types.Header) uint64 { return open(h).GetNonce(testAddr) }
+	sign := func(n uint64, to common.Address, data []byte) *types.Transaction {
+		return types.MustSignNewTx(testKey, engine.signer, &types.LegacyTx{Nonce: n, To: &to, Gas: txGas, GasPrice: common.Big1, Data: data})
 	}
 	candidate := func(h *types.Header, timestamp uint64) *types.Header {
 		slot := h.Number.Uint64() + 1
@@ -242,7 +262,9 @@ func testQuietModeBlocks(t *testing.T, amsterdam bool) {
 		}
 		return header
 	}
-	assemble := func(h *types.Header, timestamp uint64, request []byte, ordinary ...*types.Transaction) (*types.Block, error) {
+	// build applies ordinary transactions without any quiet mode validation.
+	// Unfinalized blocks are intentionally invalid and only used for rejection.
+	build := func(h *types.Header, timestamp uint64, finalize bool, txs ...*types.Transaction) *types.Block {
 		t.Helper()
 		header := candidate(h, timestamp)
 		s := open(h)
@@ -251,7 +273,7 @@ func testQuietModeBlocks(t *testing.T, amsterdam bool) {
 		accessList := core.PreExecution(t.Context(), header.ParentBeaconRoot, h, &config, evm, header.Number, header.Time)
 		pool := core.NewGasPool(header.GasLimit)
 		var receipts []*types.Receipt
-		for i, tx := range ordinary {
+		for i, tx := range txs {
 			s.SetTxContext(tx.Hash(), i, uint32(i+1))
 			receipt, transactionBAL, err := core.ApplyTransaction(t.Context(), evm, pool, s, header, tx)
 			require.NoError(t, err)
@@ -259,27 +281,33 @@ func testQuietModeBlocks(t *testing.T, amsterdam bool) {
 			receipts = append(receipts, receipt)
 		}
 		header.GasUsed = pool.Used()
-		body := &types.Body{Transactions: ordinary, Withdrawals: make([]*types.Withdrawal, 0)}
-		block, _, err := engine.FinalizeAndAssembleQuietMode(chain, header, s, body, receipts, nil, request, accessList)
-		return block, err
+		body := &types.Body{Transactions: txs, Withdrawals: make([]*types.Withdrawal, 0)}
+		if !finalize {
+			block := types.NewBlock(header, body, receipts, trie.NewStackTrie(nil))
+			if amsterdam {
+				block = block.WithAccessList(accessList.ToEncodingObj())
+			}
+			return block
+		}
+		block, _, err := engine.FinalizeAndAssemble(chain, header, s, body, receipts, nil, accessList)
+		require.NoError(t, err)
+		return block
+	}
+	assemble := func(h *types.Header, timestamp uint64, txs ...*types.Transaction) *types.Block {
+		t.Helper()
+		return build(h, timestamp, true, txs...)
 	}
 	processor := peer.Processor()
-	rejectOrdinary := func(h *types.Header, block *types.Block, tx *types.Transaction) {
+	inQuiet := func(err error) { require.ErrorIs(t, err, core.ErrQuietModeOrdinaryTx) }
+	inParent := func(err error) { require.ErrorIs(t, err, core.ErrQuietModeTransition) }
+	reject := func(h *types.Header, timestamp uint64, check func(error), txs ...*types.Transaction) {
 		t.Helper()
-		body := block.Body()
-		body.Transactions = append([]*types.Transaction{tx}, body.Transactions...)
-		invalid := block.WithBody(*body)
-		s := open(h)
-		nonce := s.GetNonce(testAddr)
-		var cfg vm.Config
-		if !amsterdam {
-			cfg.Tracer = &tracing.Hooks{OnTxStart: func(*tracing.VMContext, *types.Transaction, common.Address) {
-				t.Fatal("transaction executed before quiet block rejection")
-			}}
+		block := build(h, timestamp, false, txs...)
+		for _, serial := range []bool{true, false} {
+			_, err := processor.Process(t.Context(), block, open(h), nil, nil, vm.Config{DisableParallelExecution: serial}, nil)
+			check(err)
+			require.False(t, core.IsStateUnavailable(err))
 		}
-		_, err := processor.Process(t.Context(), invalid, s, nil, nil, cfg, nil)
-		require.ErrorIs(t, err, core.ErrQuietModeOrdinaryTx)
-		require.Equal(t, nonce, s.GetNonce(testAddr))
 	}
 	importBlock := func(h *types.Header, block *types.Block) (*types.Header, *core.ProcessResult) {
 		t.Helper()
@@ -300,114 +328,92 @@ func testQuietModeBlocks(t *testing.T, amsterdam bool) {
 			require.NoError(t, err)
 			require.Equal(t, header.Root, root)
 		}
+		require.Equal(t, nonce(h)+uint64(len(block.Transactions())), nonce(header), "ordinary and payout nonces")
 		cacheHeader(header, validators)
 		return header, result
 	}
+	expirySlot := func(h *types.Header) common.Hash {
+		return open(h).GetState(controller, systemcontracts.QuietModeExpirySlot)
+	}
+	quiet := func(h *types.Header, timestamp uint64) bool { return timestamp < expirySlot(h).Big().Uint64() }
 
 	const start, duration, window = 1000, 7200, 1800
-	checkStatus := func(h *types.Header, timestamp uint64, data []byte, want QuietModeStatus) {
-		t.Helper()
-		header, s := candidate(h, timestamp), open(h)
-		got, err := engine.QuietModeRequestStatus(chain, header, s, data)
-		require.NoError(t, err)
-		require.Equal(t, want, got)
-		// The worker runs pre-execution before selection. RPC runs it on a copy.
-		evm := vm.NewEVM(core.NewEVMBlockContext(header, chain, nil), s, &config, vm.Config{})
-		core.PreExecution(t.Context(), header.ParentBeaconRoot, h, &config, evm, header.Number, header.Time)
-		evm.Release()
-		quiet, selected, err := engine.QuietModeBlock(chain, header, s, data)
-		require.NoError(t, err)
-		require.Equal(t, want == QuietPending || systemcontracts.InQuietSession(s, timestamp), quiet)
-		if want == QuietPending {
-			require.Equal(t, data, selected)
-		} else {
-			require.Empty(t, selected)
-		}
-	}
-	// An approval may predate the validator majority. The effective roster
-	// and standing grants at activation are decisive, including after reorgs.
+	// An approval may predate the validator majority. Only the grants in the
+	// parent state are decisive, not changes within the activation block.
 	t.Run("standingAuthorization", func(t *testing.T) {
+		setAuth := func(enabled bool) []byte { return pack("setAuthorization", enabled) }
 		grant := func(h *types.Header, timestamp uint64, enabled bool) *types.Header {
-			tx := types.MustSignNewTx(testKey, engine.signer, &types.LegacyTx{
-				Nonce: open(h).GetNonce(testAddr), To: &controller, Gas: 150_000, Data: pack("setAuthorization", enabled),
-			})
-			block, err := assemble(h, timestamp, nil, tx)
-			require.NoError(t, err)
-			header, _ := importBlock(h, block)
+			header, _ := importBlock(h, assemble(h, timestamp, sign(nonce(h), controller, setAuth(enabled))))
 			return header
 		}
-		revoked := grant(parent, start-3, false)
-		signed := request(revoked, 1, 0, start+10)
-		checkStatus(revoked, start, signed, QuietInsufficientAuthorization)
-		_, err := assemble(revoked, start, signed)
-		require.Error(t, err)
-		granted := grant(revoked, start-2, true)
-		checkStatus(granted, start, signed, QuietPending)
-		activated, err := assemble(granted, start, signed)
-		require.NoError(t, err)
-		importBlock(granted, activated)
-		checkStatus(grant(granted, start-1, false), start, signed, QuietInsufficientAuthorization)
+		revoked := grant(parent, start-2, false)
+		signed := request(revoked, 1, 0)
+		n := nonce(revoked)
+		reject(revoked, start, inParent, sign(n, controller, signed))
+		reject(revoked, start, inParent, sign(n, controller, setAuth(true)), sign(n+1, controller, signed))
+		granted := grant(revoked, start-1, true)
+		n = nonce(granted)
+		header, result := importBlock(granted, assemble(granted, start, sign(n, controller, setAuth(false)), sign(n+1, controller, signed)))
+		require.Equal(t, types.ReceiptStatusSuccessful, result.Receipts[1].Status)
+		require.Equal(t, common.Hash{}, open(header).GetState(controller, systemcontracts.QuietModeAuthorizationSlot(testAddr)))
+		require.True(t, quiet(header, start+1))
 	})
-	activation := request(parent, 1, 0, start+10)
-	t.Run("cancelQueuedApproval", func(t *testing.T) {
+	activation := request(parent, 1, 0)
+	require.True(t, bytes.HasPrefix(activation, systemcontracts.QuietModeActivateID[:]))
+	require.True(t, bytes.HasPrefix(request(parent, 1, start+duration), systemcontracts.QuietModeRenewID[:]))
+	bad := bytes.Clone(activation)
+	bad[len(bad)-1] ^= 1 // Corrupt the wallet approval.
+	t.Run("delegatedSender", func(t *testing.T) {
+		// A delegated sender calling itself can forward to the controller with
+		// msg.sender == tx.origin. Only the top-level call is eligible.
 		s := open(parent)
-		header := candidate(parent, start)
-		status, err := engine.QuietModeRequestStatus(chain, header, s, activation)
+		delegate := common.HexToAddress("0x7099")
+		code := program.New().Mstore(activation, 0).Call(nil, controller, 0, 0, len(activation), 0, 0).Bytes()
+		s.SetCode(delegate, code, tracing.CodeChangeUnspecified)
+		key, err := crypto.GenerateKey()
 		require.NoError(t, err)
-		require.Equal(t, QuietPending, status)
+		sender := crypto.PubkeyToAddress(key.PublicKey)
+		s.SetBalance(sender, uint256.NewInt(params.Ether), tracing.BalanceChangeUnspecified)
+		s.SetCode(sender, types.AddressToDelegation(delegate), tracing.CodeChangeUnspecified)
+		h := types.CopyHeader(parent)
+		h.Root, err = s.Commit(config.Rules(h.Number, false, h.Time), h.Number.Uint64())
+		require.NoError(t, err)
+		cacheHeader(h, validators)
+		tx := types.MustSignNewTx(key, engine.signer, &types.LegacyTx{To: &sender, Gas: txGas, GasPrice: common.Big1})
+		reject(h, start, inParent, tx)
+	})
+	t.Run("invalidateApprovals", func(t *testing.T) {
+		s := open(parent)
 		call(s, parent, wallet, "invalidateApprovals")
-		status, err = engine.QuietModeRequestStatus(chain, header, s, activation)
-		require.NoError(t, err)
-		require.Equal(t, QuietInvalidApproval, status)
+		_, err := exec(s, candidate(parent, start), testAddr, activation)
+		require.Error(t, err)
 		require.Equal(t, common.BigToHash(big.NewInt(2)), s.GetState(controller, systemcontracts.QuietModeApprovalEpochSlot))
 		for _, v := range validators[:2] {
 			require.Equal(t, common.BigToHash(common.Big1), s.GetState(controller, systemcontracts.QuietModeAuthorizationSlot(v)))
 		}
 		require.Equal(t, reserve, s.GetBalance(controller).ToBig())
 	})
-	checkStatus(parent, start, activation[:4], QuietInvalidRequest)
-	checkStatus(parent, start+10, activation, QuietExpired)
-	bad := bytes.Clone(activation)
-	bad[len(bad)-1] ^= 1 // Corrupt the wallet approval.
-	checkStatus(parent, start, bad, QuietInvalidApproval)
-	_, err = assemble(parent, start, bad)
-	require.ErrorContains(t, err, "quiet mode transition failed")
-	short := open(parent)
-	short.SetBalance(controller, uint256.NewInt(1), tracing.BalanceChangeUnspecified)
-	got, err := engine.QuietModeRequestStatus(chain, candidate(parent, start), short, activation)
-	require.NoError(t, err)
-	require.Equal(t, QuietInsufficientReserve, got)
-	got, err = engine.QuietModeRequestStatus(chain, candidate(parent, start), short, bad)
-	require.NoError(t, err)
-	require.Equal(t, QuietInvalidApproval, got)
+	// Exactly half of the validators is not a majority.
 	cacheHeader(parent, append(slices.Clone(validators), common.HexToAddress("0x6004")))
-	checkStatus(parent, start, bad, QuietInvalidApproval)
-	if _, err := assemble(parent, start, activation); err == nil {
-		t.Fatal("activation succeeded with exactly half the validators authorized")
-	}
+	reject(parent, start, inParent, sign(nonce(parent), controller, activation))
 	cacheHeader(parent, validators)
-	checkStatus(parent, start, activation, QuietPending)
-	activated, err := assemble(parent, start, activation)
-	require.NoError(t, err)
-	if txs := activated.Transactions(); len(txs) != 2 || !bytes.Equal(txs[0].Data(), activation) || *txs[1].To() != validatorSet {
-		t.Fatalf("activation block system transactions: %v", txs)
-	}
-	t.Run("activationAfterPayout", func(t *testing.T) {
-		// Use a valid payout and sign the next nonce so a nonce mismatch
-		// cannot mask acceptance of a misplaced activation.
-		payout, err := assemble(parent, start, nil)
-		require.NoError(t, err)
-		body := payout.Body()
-		require.Len(t, body.Transactions, 1)
-		body.Transactions = append(body.Transactions, types.MustSignNewTx(testKey, engine.signer, &types.LegacyTx{
-			Nonce: body.Transactions[0].Nonce() + 1, To: &controller, Gas: quietModeTxGas, Data: activation,
-		}))
-		invalid := activated.WithBody(*body)
-		for _, serial := range []bool{true, false} {
-			_, err := processor.Process(t.Context(), invalid, open(parent), nil, nil, vm.Config{DisableParallelExecution: serial}, nil)
-			require.ErrorContains(t, err, "length of systemTxs")
-		}
+	t.Run("failedActivation", func(t *testing.T) {
+		header, result := importBlock(parent, assemble(parent, start, sign(nonce(parent), controller, bad)))
+		require.Equal(t, types.ReceiptStatusFailed, result.Receipts[0].Status)
+		require.Equal(t, common.Hash{}, expirySlot(header))
+		require.Equal(t, reserve, open(header).GetBalance(controller).ToBig())
+		importBlock(header, assemble(header, start+1, sign(nonce(header), recipient, nil)))
 	})
+	// The activation is not the first transaction, and an ordinary
+	// transaction may follow it in the activation block.
+	n := nonce(parent)
+	activated := assemble(parent, start, sign(n, recipient, nil), sign(n+1, controller, activation), sign(n+2, recipient, nil))
+	reject(parent, start, inParent, sign(n, controller, append(bytes.Clone(activation), 0)))
+	activationTx := activated.Transactions()[1]
+	require.Equal(t, activation, activationTx.Data())
+	isSystem, err := engine.IsSystemTransaction(activationTx, activated.Header())
+	require.NoError(t, err)
+	require.False(t, isSystem)
 	t.Run("unrelatedReadFailure", func(t *testing.T) {
 		// A missing sender account must not mask the intrinsic gas error.
 		cause := errors.New("unavailable sender")
@@ -427,11 +433,37 @@ func testQuietModeBlocks(t *testing.T, amsterdam bool) {
 			require.NoError(t, s.Error())
 			s.GetBalance(testAddr)
 		}
-		// Assembly must stop on the original error before running the controller.
 		require.ErrorIs(t, s.Error(), cause)
 		_, _, err = engine.FinalizeAndAssemble(chain, candidate(parent, start), s, &types.Body{}, nil, nil, bal.NewConstructionBlockAccessList())
 		require.ErrorIs(t, err, cause)
 		require.NotErrorIs(t, err, core.ErrQuietModeStateUnavailable)
+	})
+	t.Run("statelessActivation", func(t *testing.T) {
+		for _, data := range [][]byte{bad, activation} {
+			tx := sign(nonce(parent), controller, data)
+			block := assemble(parent, start, tx)
+			witness, err := stateless.NewWitness(block.Header(), chain, false)
+			require.NoError(t, err)
+			s := open(parent)
+			s.StartPrefetcher("quiet", witness)
+			_, err = chain.Processor().Process(t.Context(), block, s, nil, nil, vm.Config{}, nil)
+			require.NoError(t, err)
+			require.Equal(t, block.Root(), s.IntermediateRoot(config.Rules(block.Number(), false, block.Time())))
+			s.StopPrefetcher()
+
+			// The stateless runner has no Parlia payouts or validator snapshot.
+			// Replay just the request. A revert is valid, a transition is not.
+			request := build(parent, start, false, tx)
+			header := request.Header()
+			header.ReceiptHash = common.Hash{}
+			_, receipts, err := core.ExecuteStateless(t.Context(), &config, vm.Config{DisableParallelExecution: true}, request.WithSeal(header), witness)
+			if bytes.Equal(data, bad) {
+				require.NoError(t, err)
+				require.Equal(t, request.ReceiptHash(), receipts)
+			} else {
+				require.ErrorIs(t, err, core.ErrQuietModeTransition)
+			}
+		}
 	})
 	t.Run("incompleteWitness", func(t *testing.T) {
 		// A witness containing just the root is missing the controller proof.
@@ -445,80 +477,25 @@ func testQuietModeBlocks(t *testing.T, amsterdam bool) {
 	})
 	t.Run("unavailableState", func(t *testing.T) {
 		cause := errors.New("failed controller state read")
-		// An empty installation block first reads the controller in PreExecution.
-		first := types.NewBlockWithHeader(candidate(genesis.Header(), 6))
-		if amsterdam {
-			first = first.WithAccessList(bal.NewConstructionBlockAccessList().ToEncodingObj())
-		}
-		for _, cfg := range []vm.Config{{}, {Tracer: &tracing.Hooks{}}} {
-			reader := quietModeFailingReader{Reader: open(genesis.Header()).Reader(), account: controller, err: cause}
-			s, err := state.NewWithReader(genesis.Root(), statedb, reader)
-			require.NoError(t, err)
-			_, err = processor.Process(t.Context(), first, s, nil, nil, cfg, nil)
-			require.ErrorIs(t, err, cause)
-			require.ErrorIs(t, err, core.ErrQuietModeStateUnavailable)
-		}
-		revoke := types.MustSignNewTx(testKey, engine.signer, &types.LegacyTx{
-			Nonce: open(parent).GetNonce(testAddr), To: &controller, Gas: 150_000, Data: pack("setAuthorization", false),
-		})
-		ordinary, err := assemble(parent, start, nil, revoke)
-		require.NoError(t, err)
-		faulty := func(reader state.Reader) *state.StateDB {
-			s, err := state.NewWithReader(parent.Root, statedb, reader)
-			require.NoError(t, err)
-			return s
-		}
-		check := func(err, want error) {
-			t.Helper()
-			require.ErrorIs(t, err, want)
-			require.ErrorIs(t, err, core.ErrQuietModeStateUnavailable)
-			require.True(t, core.IsStateUnavailable(err))
-		}
 		expiry := quietModeFailingReader{open(parent).Reader(), controller, systemcontracts.QuietModeExpirySlot, cause}
 		auth := quietModeFailingReader{open(parent).Reader(), controller, systemcontracts.QuietModeAuthorizationSlot(testAddr), cause}
 		for _, reader := range []state.Reader{expiry, auth} {
-			_, _, err := engine.QuietModeBlock(chain, activated.Header(), faulty(reader), activation)
-			check(err, cause)
-		}
-		// Expiry is checked before choosing an execution strategy.
-		_, err = processor.Process(t.Context(), activated, faulty(expiry), nil, nil, vm.Config{}, nil)
-		check(err, cause)
-
-		// A pre-execution failure must not be masked by a missing grant.
-		historyErr := errors.New("failed history read")
-		history := quietModeFailingReader{Reader: auth, account: params.HistoryStorageAddress, err: historyErr}
-		_, err = processor.Process(t.Context(), activated, faulty(history), nil, nil, vm.Config{}, nil)
-		check(err, historyErr)
-
-		for _, cfg := range []vm.Config{{}, {Tracer: &tracing.Hooks{}}} {
-			_, err := processor.Process(t.Context(), activated, faulty(auth), nil, nil, cfg, nil)
-			check(err, cause)
-			s := faulty(auth)
-			_, err = processor.Process(t.Context(), ordinary, s, nil, nil, cfg, nil)
-			check(err, cause)
-			if amsterdam && cfg.Tracer == nil {
-				// Parallel transactions read their own ephemeral state.
-				require.NoError(t, s.Error())
-			} else {
-				require.ErrorIs(t, s.Error(), cause)
+			for _, cfg := range []vm.Config{{}, {Tracer: &tracing.Hooks{}}} {
+				s, err := state.NewWithReader(parent.Root, statedb, reader)
+				require.NoError(t, err)
+				_, err = processor.Process(t.Context(), activated, s, nil, nil, cfg, nil)
+				require.ErrorIs(t, err, cause)
+				require.ErrorIs(t, err, core.ErrQuietModeStateUnavailable)
+				require.True(t, core.IsStateUnavailable(err))
 			}
 		}
-		// A healthy read showing exactly half the grants must still reject
-		// the block, even though the same approval was valid with three validators.
-		cacheHeader(parent, append(slices.Clone(validators), common.HexToAddress("0x6004")))
-		defer cacheHeader(parent, validators)
-		_, err = processor.Process(t.Context(), activated, open(parent), nil, nil, vm.Config{}, nil)
-		require.ErrorContains(t, err, "parent-state requirements")
-		require.False(t, core.IsStateUnavailable(err))
 	})
-	ordinary := types.MustSignNewTx(testKey, engine.signer, &types.LegacyTx{To: &burnAddr, Gas: 21_000})
-	_, err = assemble(parent, start, nil, activated.Transactions()[0])
-	require.ErrorContains(t, err, "system transaction in ordinary")
-	rejectOrdinary(parent, activated, ordinary)
 	beforeActivation := parent
 	parent, result := importBlock(parent, activated)
-	checkStatus(parent, start+1, activation, QuietConsumed)
-	checkStatus(beforeActivation, start+1, activation, QuietPending)
+	require.Equal(t, types.ReceiptStatusSuccessful, result.Receipts[1].Status)
+	require.Equal(t, common.BigToHash(big.NewInt(start+duration)), expirySlot(parent))
+	require.Equal(t, burnAmount, open(parent).GetBalance(burnAddr).ToBig())
+	require.True(t, quiet(parent, start+1))
 	t.Run("burnRPC", func(t *testing.T) {
 		require.NoError(t, tdb.Commit(beforeActivation.Root, false))
 		require.NoError(t, tdb.Commit(parent.Root, false))
@@ -532,21 +509,29 @@ func testQuietModeBlocks(t *testing.T, amsterdam bool) {
 			traces, err := tracers.NewAPI(backend).TraceBlockByNumber(t.Context(), rpc.BlockNumber(activated.NumberU64()), &tracers.TraceConfig{Tracer: &name})
 			require.NoError(t, err)
 			require.Len(t, traces, len(result.Receipts))
-			require.Equal(t, activated.Transactions()[0].Hash(), traces[0].TxHash)
-			require.Empty(t, traces[0].Error)
+			require.Equal(t, activationTx.Hash(), traces[1].TxHash)
+			require.Empty(t, traces[1].Error)
 			var trace struct {
 				From, To common.Address
 				GasUsed  hexutil.Uint64
 				Calls    []struct {
+					Type     string
 					From, To common.Address
 					Value    *hexutil.Big
 				}
 			}
-			require.NoError(t, json.Unmarshal(traces[0].Result.(json.RawMessage), &trace))
-			require.Equal(t, params.SystemAddress, trace.From)
+			require.NoError(t, json.Unmarshal(traces[1].Result.(json.RawMessage), &trace))
+			require.Equal(t, testAddr, trace.From)
 			require.Equal(t, controller, trace.To)
-			require.Equal(t, result.Receipts[0].GasUsed, uint64(trace.GasUsed))
+			require.Equal(t, result.Receipts[1].GasUsed, uint64(trace.GasUsed))
 			require.NotEmpty(t, trace.Calls)
+			var walletCalls []string
+			for _, c := range trace.Calls {
+				if c.To == wallet {
+					walletCalls = append(walletCalls, c.Type)
+				}
+			}
+			require.Equal(t, []string{"STATICCALL"}, walletCalls)
 			burn := trace.Calls[len(trace.Calls)-1]
 			require.Equal(t, controller, burn.From)
 			require.Equal(t, burnAddr, burn.To)
@@ -562,7 +547,7 @@ func testQuietModeBlocks(t *testing.T, amsterdam bool) {
 			require.NoError(t, err)
 			require.Len(t, diff.Transactions, 1)
 			tx := diff.Transactions[0]
-			require.Equal(t, activated.Transactions()[0].Hash(), tx.TxHash)
+			require.Equal(t, activationTx.Hash(), tx.TxHash)
 			require.Equal(t, burnAmount, tx.Accounts[burnAddr])
 			if len(scope) == 2 {
 				require.Equal(t, new(big.Int).Neg(burnAmount), tx.Accounts[controller])
@@ -573,58 +558,61 @@ func testQuietModeBlocks(t *testing.T, amsterdam bool) {
 		require.Contains(t, dirty, burnAddr)
 		require.Contains(t, dirty, controller)
 	})
+	// Quiet blocks admit no ordinary transaction except one successful renewal.
+	n = nonce(parent)
+	reject(parent, start+1, inQuiet, sign(n, recipient, nil))
+	reject(parent, start+1, inQuiet, sign(n, controller, request(parent, 2, 0)))
 	expiry := uint64(start + duration)
-	checkStatus(parent, start+1, request(parent, 1, expiry, start+1), QuietExpired)
-	badRenewal := request(parent, 1, expiry, expiry)
+	renewal := request(parent, 1, expiry)
+	badRenewal := bytes.Clone(renewal)
 	badRenewal[len(badRenewal)-1] ^= 1
-	checkStatus(parent, expiry-window, badRenewal, QuietInvalidApproval)
+	for name, tx := range map[string]*types.Transaction{
+		"badApproval":   sign(n, controller, badRenewal),
+		"trailingBytes": sign(n, controller, append(bytes.Clone(renewal), make([]byte, 32)...)),
+		"value": types.MustSignNewTx(testKey, engine.signer, &types.LegacyTx{
+			Nonce: n, To: &controller, Value: common.Big1, Gas: txGas, GasPrice: common.Big1, Data: renewal,
+		}),
+		"dynamicFee": types.MustSignNewTx(testKey, engine.signer, &types.DynamicFeeTx{
+			ChainID: config.ChainID, Nonce: n, To: &controller, Gas: txGas, GasTipCap: common.Big1, GasFeeCap: common.Big1, Data: renewal,
+		}),
+		"unprotected": types.MustSignNewTx(testKey, types.HomesteadSigner{}, &types.LegacyTx{
+			Nonce: n, To: &controller, Gas: txGas, GasPrice: common.Big1, Data: renewal,
+		}),
+	} {
+		t.Run(name, func(t *testing.T) { reject(parent, expiry-window, inQuiet, tx) })
+	}
+	reject(parent, expiry-window-1, inQuiet, sign(n, controller, renewal))
+	reject(parent, expiry-window, inQuiet, sign(n, controller, renewal), sign(n+1, recipient, nil))
+	reject(parent, expiry-window, inQuiet, sign(n, recipient, nil), sign(n+1, controller, renewal))
 	for i := 0; i < 3; i++ {
-		// A roster change leaves only two of four grants. Both the producer
-		// and the importing node must still accept a valid renewal.
+		// A roster change leaves only two of four grants. Renewals do not
+		// recheck the validator threshold.
 		if i == 0 {
 			cacheHeader(parent, append(slices.Clone(validators), common.HexToAddress("0x6004")))
 		}
-		renewal := request(parent, 1, expiry, expiry)
-		checkStatus(parent, expiry-window-1, renewal, QuietInvalidRequest)
-		checkStatus(parent, expiry-window, renewal, QuietPending)
-		checkStatus(parent, expiry, renewal, QuietExpired)
-		block, err := assemble(parent, expiry-window, renewal)
-		require.NoError(t, err)
-		parent, _ = importBlock(parent, block)
-		checkStatus(parent, parent.Time+1, renewal, QuietConsumed)
+		parent, _ = importBlock(parent, assemble(parent, expiry-window, sign(nonce(parent), controller, request(parent, 1, expiry))))
 		expiry += duration
-		require.Equal(t, common.BigToHash(new(big.Int).SetUint64(expiry)), open(parent).GetState(controller, systemcontracts.QuietModeExpirySlot))
+		require.Equal(t, common.BigToHash(new(big.Int).SetUint64(expiry)), expirySlot(parent))
 	}
-	fourth := request(parent, 1, expiry, expiry)
-	checkStatus(parent, expiry-window, fourth, QuietInvalidRequest)
-	_, err = assemble(parent, expiry-window, fourth)
-	require.Error(t, err, "fourth renewal was accepted")
+	require.Equal(t, uint64(start+4*duration), expiry)
+	reject(parent, expiry-window, inQuiet, sign(nonce(parent), controller, request(parent, 1, expiry)))
 	require.Equal(t, burnAmount, open(parent).GetBalance(burnAddr).ToBig())
-	ordinary = types.MustSignNewTx(testKey, engine.signer, &types.LegacyTx{To: &burnAddr, Gas: 21_000, Nonce: open(parent).GetNonce(testAddr)})
-	lastQuiet, err := assemble(parent, expiry-1, nil)
-	require.NoError(t, err)
-	rejectOrdinary(parent, lastQuiet, ordinary)
+	reject(parent, expiry-1, inQuiet, sign(nonce(parent), recipient, nil))
+	parent, _ = importBlock(parent, assemble(parent, expiry-1))
 	// The controller would allow the next session at expiry. Parlia must
 	// first admit a block in which ordinary transactions are eligible.
-	next := request(parent, 2, 0, expiry+10)
-	checkStatus(parent, expiry, next, QuietInvalidRequest)
-	_, err = assemble(parent, expiry, next)
-	require.ErrorContains(t, err, "parent-state requirements")
-	header := candidate(parent, expiry)
-	systemTxs := []*types.Transaction{types.MustSignNewTx(testKey, engine.signer, &types.LegacyTx{
-		Nonce: open(parent).GetNonce(testAddr), To: &controller, Gas: quietModeTxGas, Data: next,
-	})}
-	var receipts []*types.Receipt
-	err = follower.Finalize(peer, header, open(parent), &types.Body{}, &receipts, &systemTxs, &header.GasUsed, nil)
-	require.ErrorContains(t, err, "parent-state requirements")
-
-	expired, err := assemble(parent, expiry, nil, ordinary)
-	require.NoError(t, err)
-	parent, _ = importBlock(parent, expired)
-	checkStatus(parent, expiry+1, next, QuietPending)
-	restarted, err := assemble(parent, expiry+1, next)
-	require.NoError(t, err)
-	importBlock(parent, restarted)
+	next := request(parent, 2, 0)
+	n = nonce(parent)
+	reject(parent, expiry, inParent, sign(n, controller, next))
+	reject(parent, expiry, inParent, sign(n, recipient, nil), sign(n+1, controller, next))
+	// The consumed approval fails harmlessly once ordinary transactions resume.
+	parent, result = importBlock(parent, assemble(parent, expiry, sign(n, recipient, nil), sign(n+1, controller, activation)))
+	require.Equal(t, types.ReceiptStatusFailed, result.Receipts[1].Status)
+	require.False(t, quiet(parent, expiry+1))
+	parent, _ = importBlock(parent, assemble(parent, expiry+1, sign(nonce(parent), controller, next)))
+	require.Equal(t, common.BigToHash(new(big.Int).SetUint64(expiry+1+duration)), expirySlot(parent))
+	require.Equal(t, reserve, open(parent).GetBalance(burnAddr).ToBig())
+	require.Zero(t, open(parent).GetBalance(controller).Sign())
 }
 
 type quietRPCBackend interface {

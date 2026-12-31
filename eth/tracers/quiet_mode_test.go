@@ -32,11 +32,9 @@ func TestQuietModeTraceCallerAndGas(t *testing.T) {
 	header := &types.Header{Number: big.NewInt(2), Time: 100, GasLimit: 30_000_000, Difficulty: common.Big1, Coinbase: sender, BaseFee: common.Big0}
 	blockCtx := core.NewEVMBlockContext(header, nil, &sender)
 	blockCtx.BlobBaseFee = common.Big1
-	for _, mode := range []core.ParliaReplayTx{{}, {SystemPhase: true}, {SystemPhase: true, System: true, Quiet: true}} {
+	for _, mode := range []core.ParliaReplayTx{{}, {SystemPhase: true}} {
 		s, err := state.New(types.EmptyRootHash, state.NewDatabaseForTesting())
 		require.NoError(t, err)
-		// Record CALLER to distinguish the privileged transaction from an
-		// ordinary call with the very same input.
 		s.SetCode(address, []byte{byte(vm.CALLER), byte(vm.PUSH1), 0, byte(vm.SSTORE), byte(vm.STOP)}, tracing.CodeChangeUnspecified)
 		msg := &core.Message{From: sender, To: &address, Value: common.U2560, GasPrice: common.U2560, GasFeeCap: common.U2560, GasTipCap: common.U2560, GasLimit: tx.Gas(), Data: data}
 		result, err := api.traceTx(t.Context(), tx, msg, &Context{TxHash: tx.Hash()}, blockCtx, s, nil, mode, nil)
@@ -47,10 +45,6 @@ func TestQuietModeTraceCallerAndGas(t *testing.T) {
 		}
 		require.NoError(t, json.Unmarshal(result.(json.RawMessage), &trace))
 		require.False(t, trace.Failed)
-		want := sender
-		if mode.Quiet {
-			want = params.SystemAddress
-		}
 		// Legacy block tracers subtract intrinsic gas throughout the system
 		// phase. That correction is independent of the EVM caller.
 		if mode.SystemPhase {
@@ -58,7 +52,7 @@ func TestQuietModeTraceCallerAndGas(t *testing.T) {
 		} else {
 			require.Greater(t, trace.Gas, uint64(40_000))
 		}
-		require.Equal(t, common.BytesToHash(want.Bytes()), s.GetState(address, common.Hash{}))
+		require.Equal(t, common.BytesToHash(sender.Bytes()), s.GetState(address, common.Hash{}))
 		require.Equal(t, uint64(1), s.GetNonce(sender))
 	}
 }

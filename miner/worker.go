@@ -119,7 +119,6 @@ var (
 	errBlockInterruptedByOutOfGas  = errors.New("out of gas while building block")
 	errBlockInterruptedByBetterBid = errors.New("better bid arrived while building block")
 	errStateReadFailure            = errors.New("state read failed while building block")
-	errQuietModeSystemTx           = errors.New("quiet mode requests require local block production")
 	errQuietModeUpgrade            = errors.New("builder bids disabled on quiet mode upgrade block")
 )
 
@@ -161,9 +160,8 @@ type environment struct {
 
 	committed bool
 
-	quietMode        bool
-	quietModeRequest []byte
-	quietModeUpgrade bool // The controller installation block permits ordinary transactions, but no bids.
+	quietMode        *core.QuietMode // nil before Ptolemy; Active marks a quiet block.
+	quietModeUpgrade bool            // The controller installation block permits ordinary transactions, but no bids.
 
 	// fromBid marks an env owned by the bid simulator (retained in bidsToSim,
 	// discarded by its clearLoop). The worker must not discard it even when a
@@ -181,10 +179,15 @@ func (env *environment) quietModeBidError() error {
 	if env.quietModeUpgrade {
 		return errQuietModeUpgrade
 	}
-	if env.quietMode {
+	if env.quietActive() {
 		return core.ErrQuietModeOrdinaryTx
 	}
 	return nil
+}
+
+// quietActive reports whether ordinary transactions are paused in this block.
+func (env *environment) quietActive() bool {
+	return env.quietMode != nil && env.quietMode.Active
 }
 
 // discard terminates the background prefetcher go-routine. It should
@@ -311,9 +314,6 @@ type worker struct {
 	// atomic status counters
 	running atomic.Bool // The indicator whether the consensus engine is running or not.
 	syncing atomic.Bool // The indicator whether the node is still syncing.
-
-	// quietModeRequest holds a local Council-approved request for block production.
-	quietModeRequest atomic.Pointer[[]byte]
 
 	// recommit is the time interval to re-create sealing work or to re-build
 	// payload in proof-of-stake stage.
@@ -823,12 +823,9 @@ func (w *worker) makeEnv(parent *types.Header, header *types.Header, coinbase co
 	return env, nil
 }
 
+// commitTransaction is the single entry point for pool, forced and override
+// transactions, so the quiet mode policy in applyTransaction covers all of them.
 func (w *worker) commitTransaction(env *environment, tx *types.Transaction, receiptProcessors ...core.ReceiptProcessor) ([]*types.Log, error) {
-	// The importer executes these envelopes as privileged system calls, even
-	// if a reorg or a forced transaction list supplies one as ordinary input.
-	if core.IsQuietModeSystemTransaction(w.engine, env.header, tx) {
-		return nil, errQuietModeSystemTx
-	}
 	if tx.Type() == types.BlobTxType {
 		return w.commitBlobTransaction(env, tx, receiptProcessors...)
 	}
@@ -882,7 +879,12 @@ func (w *worker) applyTransaction(env *environment, tx *types.Transaction, recei
 		gp   = env.gasPool.Snapshot()
 	)
 
-	receipt, txBAL, err := core.ApplyTransaction(context.Background(), env.evm, env.gasPool, env.state, env.header, tx)
+	receipt, txBAL, err := env.quietMode.ApplyTransaction(context.Background(), env.evm, env.gasPool, env.state, env.header, tx)
+	// Finalise may already have cleared the snapshot. A failed database
+	// read invalidates the entire candidate.
+	if dbErr := env.state.Error(); env.quietMode != nil && dbErr != nil {
+		return nil, fmt.Errorf("%w: %w", errStateReadFailure, dbErr)
+	}
 	if err != nil {
 		env.state.RevertToSnapshot(snap)
 		env.gasPool.Set(gp)
@@ -1084,6 +1086,10 @@ LOOP:
 
 		_, err := w.commitTransaction(env, tx, bloomProcessors)
 		switch {
+		case errors.Is(err, errStateReadFailure):
+			// The environment can no longer be trusted, never skip past it.
+			return err
+
 		case errors.Is(err, core.ErrNonceTooLow):
 			// New head notification data race between the transaction pool and miner, shift
 			log.Trace("Skipping transaction with low nonce", "hash", ltx.Hash, "sender", from, "nonce", tx.Nonce())
@@ -1092,6 +1098,10 @@ LOOP:
 		case errors.Is(err, nil):
 			// Everything ok, shift in the next transaction from the same account
 			txs.Shift()
+			if env.quietActive() {
+				// A quiet block carries at most one successful renewal.
+				break LOOP
+			}
 
 		default:
 			// Transaction is regarded as invalid, drop all consecutive transactions from
@@ -1117,15 +1127,28 @@ type generateParams struct {
 	targetGasLimit    *uint64
 	slotNum           *uint64 // The slot number (amsterdam field).
 	noTxs             bool    // Flag whether an empty block without any transaction is expected
-	forBid            bool    // Bid simulations must not execute local controller requests.
+	forBid            bool
 	forceOverrides    bool
 	overrideExtraData []byte
 	overrideTxs       []*types.Transaction
 }
 
-// prepareHeader builds the candidate shared by sealing and request simulation.
-// The caller holds confMu and supplies the consensus preparation step.
-func (w *worker) prepareHeader(parent *types.Header, genParams *generateParams, prepare func(consensus.ChainHeaderReader, *types.Header) error) (*types.Header, error) {
+// prepareWork constructs the sealing task according to the given parameters,
+// either based on the last chain head or specified parent. In this function
+// the pending transactions are not filled yet, only the empty task returned.
+func (w *worker) prepareWork(genParams *generateParams, witness bool) (*environment, error) {
+	w.confMu.RLock()
+	defer w.confMu.RUnlock()
+
+	// Find the parent block for sealing task
+	parent := w.chain.CurrentBlock()
+	if genParams.parentHash != (common.Hash{}) {
+		block := w.chain.GetBlockByHash(genParams.parentHash)
+		if block == nil {
+			return nil, errors.New("missing parent")
+		}
+		parent = block.Header()
+	}
 	// Sanity check the timestamp correctness, recap the timestamp
 	// to parent+1 if the mutation is allowed.
 	timestamp := genParams.timestamp
@@ -1143,7 +1166,7 @@ func (w *worker) prepareHeader(parent *types.Header, genParams *generateParams, 
 	}
 	header := &types.Header{
 		ParentHash: parent.Hash(),
-		Number:     number,
+		Number:     new(big.Int).Add(parent.Number, common.Big1),
 		GasLimit:   core.CalcGasLimit(parent.GasLimit, gasCeil),
 		Time:       timestamp,
 		Coinbase:   genParams.coinbase,
@@ -1169,7 +1192,8 @@ func (w *worker) prepareHeader(parent *types.Header, genParams *generateParams, 
 	}
 	// Run the consensus preparation with the default or customized consensus engine.
 	// Note that the `header.Time` may be changed.
-	if err := prepare(w.chain, header); err != nil {
+	if err := w.engine.Prepare(w.chain, header); err != nil {
+		log.Error("Failed to prepare header for sealing", "err", err)
 		return nil, err
 	}
 	// Apply EIP-4844, EIP-4788.
@@ -1205,35 +1229,6 @@ func (w *worker) prepareHeader(parent *types.Header, genParams *generateParams, 
 			header.SlotNumber = genParams.slotNum
 		}
 	}
-	return header, nil
-}
-
-// prepareWork constructs the sealing task according to the given parameters,
-// either based on the last chain head or specified parent. In this function
-// the pending transactions are not filled yet, only the empty task returned.
-func (w *worker) prepareWork(genParams *generateParams, witness bool) (*environment, error) {
-	w.confMu.RLock()
-	defer w.confMu.RUnlock()
-
-	// Find the parent block for sealing task
-	parent := w.chain.CurrentBlock()
-	if genParams.parentHash != (common.Hash{}) {
-		block := w.chain.GetBlockByHash(genParams.parentHash)
-		if block == nil {
-			return nil, errors.New("missing parent")
-		}
-		parent = block.Header()
-	}
-	header, err := w.prepareHeader(parent, genParams, func(chain consensus.ChainHeaderReader, header *types.Header) error {
-		err := w.engine.Prepare(chain, header)
-		if err != nil {
-			log.Error("Failed to prepare header for sealing", "err", err)
-		}
-		return err
-	})
-	if err != nil {
-		return nil, err
-	}
 	// Could potentially happen if starting to mine in an odd state.
 	// Note genParams.coinbase can be different with header.Coinbase
 	// since clique algorithm can modify the coinbase field in header.
@@ -1243,27 +1238,39 @@ func (w *worker) prepareWork(genParams *generateParams, witness bool) (*environm
 		return nil, err
 	}
 
-	env.bal.Merge(core.PreExecution(context.Background(), header.ParentBeaconRoot, parent, w.chainConfig, env.evm, header.Number, header.Time))
-	// The Safe or one of its owners can read the results of protocol calls.
-	// Preflight must therefore follow the same pre-execution step as import.
-	if p, ok := w.engine.(*parlia.Parlia); ok {
-		env.quietModeUpgrade = systemcontracts.IsQuietModeInstallation(w.chainConfig, header.Number, parent.Time, header.Time)
-		var request []byte
-		// Only local production selects a request. commitWork prevents a
-		// simulated bid from replacing a selected activation or renewal.
-		if queued := w.quietModeRequest.Load(); !genParams.forBid && queued != nil {
-			request = *queued
-		}
-		env.quietMode, env.quietModeRequest, err = p.QuietModeBlock(w.chain, header, env.state, request)
-		if genParams.forBid && err == nil {
-			err = env.quietModeBidError()
-		}
-		if err != nil {
+	// Quiet mode is resolved from the parent state before pre-execution, in
+	// the same order as block import.
+	env.quietMode, err = core.ResolveQuietMode(w.chain, w.engine, parent, header, env.state, nil)
+	if err != nil {
+		env.discard()
+		return nil, err
+	}
+	env.quietModeUpgrade = systemcontracts.IsQuietModeInstallation(w.chainConfig, header.Number, parent.Time, header.Time)
+	if genParams.forBid {
+		if err := env.quietModeBidError(); err != nil {
 			env.discard()
 			return nil, err
 		}
 	}
+	env.bal.Merge(core.PreExecution(context.Background(), header.ParentBeaconRoot, parent, w.chainConfig, env.evm, header.Number, header.Time))
 	return env, nil
+}
+
+// filterQuietModeRenewals keeps, per sender, only an executable leading
+// renewal. A renewal behind another pending transaction cannot be included
+// without that transaction, so the whole sender is dropped.
+func filterQuietModeRenewals(pending map[common.Address][]*txpool.LazyTransaction) {
+	for acc, txs := range pending {
+		if len(txs) == 0 {
+			delete(pending, acc)
+			continue
+		}
+		if tx := txs[0].Resolve(); tx == nil || !systemcontracts.IsQuietModeRenewal(tx) {
+			delete(pending, acc)
+			continue
+		}
+		pending[acc] = txs[:1]
+	}
 }
 
 // fillTransactions retrieves the pending transactions from the txpool and fills them
@@ -1294,8 +1301,15 @@ func (w *worker) fillTransactions(interruptCh chan int32, env *environment, stop
 	pendingPlainTxs, _ := w.eth.TxPool().Pending(filter)
 	pendingPlainTxsTimer.UpdateSince(plainTxsStart)
 
+	quiet := env.quietActive()
+	if quiet {
+		// Drop ordinary traffic before prefetching so it is neither executed
+		// nor warmed. Nonce and fee ordering still apply to the renewals left.
+		filterQuietModeRenewals(pendingPlainTxs)
+	}
+
 	var pendingBlobTxs map[common.Address][]*txpool.LazyTransaction
-	if w.chainConfig.IsNotInBSC() || env.header.Number.Uint64()%params.BlobEligibleBlockInterval == 0 {
+	if !quiet && (w.chainConfig.IsNotInBSC() || env.header.Number.Uint64()%params.BlobEligibleBlockInterval == 0) {
 		filter.BlobTxs = true
 		filter.BlobVersion = types.BlobSidecarVersion0
 		if w.chainConfig.IsNotInBSC() && w.chainConfig.IsOsaka(env.header.Number, env.header.Time) {
@@ -1353,6 +1367,10 @@ func (w *worker) fillTransactions(interruptCh chan int32, env *environment, stop
 			return err
 		}
 	}
+	// A prioritised renewal already completes a quiet block.
+	if quiet && env.tcount > 0 {
+		return nil
+	}
 	if len(normalPlainTxs) > 0 || len(normalBlobTxs) > 0 {
 		plainTxs := txorder.NewTransactionsByPriceAndNonce(env.signer, normalPlainTxs, env.header.BaseFee)
 		blobTxs := txorder.NewTransactionsByPriceAndNonce(env.signer, normalBlobTxs, env.header.BaseFee)
@@ -1385,20 +1403,20 @@ func (w *worker) generateWork(genParam *generateParams, witness bool) *newPayloa
 
 	if !genParam.noTxs {
 		if genParam.forceOverrides && len(genParam.overrideTxs) > 0 {
-			if work.quietMode {
-				return &newPayloadResult{err: core.ErrQuietModeOrdinaryTx}
-			}
 			for _, tx := range genParam.overrideTxs {
 				work.state.SetTxContext(tx.Hash(), work.tcount, uint32(work.tcount+1))
 				if _, err := w.commitTransaction(work, tx); err != nil {
 					return &newPayloadResult{err: err}
 				}
 			}
-		} else if !work.quietMode {
+		} else {
 			timer := time.NewTimer(*w.config.Recommit)
 			defer timer.Stop()
 
 			err := w.fillTransactions(nil, work, timer, nil)
+			if errors.Is(err, errStateReadFailure) {
+				return &newPayloadResult{err: err}
+			}
 			if errors.Is(err, errBlockInterruptedByTimeout) {
 				log.Warn("Block building is interrupted", "allowance", common.PrettyDuration(w.recommit))
 			}
@@ -1435,7 +1453,7 @@ func (w *worker) generateWork(genParam *generateParams, witness bool) *newPayloa
 	}
 
 	fees := work.state.GetBalance(consensus.SystemAddress)
-	block, receipts, err := w.assembleBlock(work, work.header, &body)
+	block, receipts, err := core.AssembleBlock(w.engine, w.chain, work.header, work.state, &body, work.receipts, work.bal)
 	if err != nil {
 		return &newPayloadResult{err: err}
 	}
@@ -1572,10 +1590,6 @@ LOOP:
 			stopTimer.Reset(*delay)
 		}
 
-		if work.quietMode {
-			break
-		}
-
 		// subscribe before fillTransactions
 		txsCh := make(chan core.NewTxsEvent, txChanSize)
 		// Subscribe for transaction insertion events (whether from network or resurrects)
@@ -1604,6 +1618,13 @@ LOOP:
 			// break the loop to get the best work
 			log.Debug("commitWork finish", "reason", err)
 			break LOOP
+		case errors.Is(err, errStateReadFailure):
+			log.Error("commitWork abort on state failure", "err", err)
+			return
+		}
+
+		if work.quietActive() {
+			break
 		}
 
 		if interruptCh == nil || stopTimer == nil {
@@ -1666,7 +1687,7 @@ LOOP:
 	bestWork := workList[0]
 	bestReward := new(uint256.Int)
 	for i, wk := range workList {
-		if wk.quietMode {
+		if wk.quietActive() {
 			bestWork = wk
 			break
 		}
@@ -1800,60 +1821,6 @@ func (w *worker) inTurn() bool {
 	return validator != common.Address{} && validator == w.etherbase()
 }
 
-func (w *worker) assembleBlock(env *environment, header *types.Header, body *types.Body) (*types.Block, []*types.Receipt, error) {
-	// Never evaluate a request or retry against a state already known to be bad.
-	ptolemy := w.chainConfig.IsPtolemy(header.Number, header.Time)
-	if dbErr := env.state.Error(); ptolemy && dbErr != nil {
-		return nil, nil, fmt.Errorf("%w: %w", errStateReadFailure, dbErr)
-	}
-	block, receipts, err := w.assembleWithFallback(env, header, body)
-	// Preserve the engine error when it reports a new read failure. Unrelated
-	// validation errors keep their original classification.
-	if dbErr := env.state.Error(); ptolemy && dbErr != nil && errors.Is(err, dbErr) {
-		err = fmt.Errorf("%w: %w", errStateReadFailure, err)
-	}
-	return block, receipts, err
-}
-
-// assembleWithFallback only retries rejected local requests. The fallback
-// rebuilds from the same parent with no ordinary transactions and still runs
-// all protocol operations, including the quiet session checks.
-func (w *worker) assembleWithFallback(env *environment, header *types.Header, body *types.Body) (*types.Block, []*types.Receipt, error) {
-	if len(env.quietModeRequest) > 0 {
-		p := w.engine.(*parlia.Parlia)
-		if len(body.Transactions) != 0 {
-			return nil, nil, core.ErrQuietModeOrdinaryTx
-		}
-		attempt := *body
-		block, receipts, err := p.FinalizeAndAssembleQuietMode(w.chain, types.CopyHeader(header), env.state, &attempt, env.receipts, nil, env.quietModeRequest, env.bal)
-		if err == nil {
-			*body = attempt
-			return block, receipts, nil
-		}
-		if !errors.Is(err, parlia.ErrQuietModeTransition) || env.state.Error() != nil {
-			return nil, nil, err
-		}
-		log.Warn("Retrying block without rejected local quiet mode request", "number", header.Number, "err", err)
-		// Never reuse tentative writes, nonce, witness, or block access list.
-		parent := w.chain.GetHeaderByHash(header.ParentHash)
-		if parent == nil {
-			return nil, nil, consensus.ErrUnknownAncestor
-		}
-		fresh, err := w.makeEnv(parent, header, env.coinbase, nil, env.witness != nil)
-		if err != nil {
-			return nil, nil, err
-		}
-		env.discard()
-		*env = *fresh
-		env.bal.Merge(core.PreExecution(context.Background(), header.ParentBeaconRoot, parent, w.chainConfig, env.evm, header.Number, header.Time))
-		env.quietMode, _, err = p.QuietModeBlock(w.chain, header, env.state, nil)
-		if err != nil {
-			return nil, nil, err
-		}
-	}
-	return core.AssembleBlock(w.engine, w.chain, header, env.state, body, env.receipts, env.bal)
-}
-
 // commit runs any post-transaction state modifications, assembles the final block
 // and commits new work if consensus engine is running.
 func (w *worker) commit(env *environment, interval func(), start time.Time) error {
@@ -1873,7 +1840,7 @@ func (w *worker) commit(env *environment, interval func(), start time.Time) erro
 		if env.header.EmptyWithdrawalsHash() {
 			body.Withdrawals = make([]*types.Withdrawal, 0)
 		}
-		block, receipts, err := w.assembleBlock(env, types.CopyHeader(env.header), &body)
+		block, receipts, err := core.AssembleBlock(w.engine, w.chain, types.CopyHeader(env.header), env.state, &body, env.receipts, env.bal)
 		env.committed = true
 		if err != nil {
 			return err
