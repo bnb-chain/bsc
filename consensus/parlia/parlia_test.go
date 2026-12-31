@@ -1257,6 +1257,10 @@ func TestPrepareOnUnimportedParent(t *testing.T) {
 		return types.SignTx(tx, engine.signer, testKey)
 	})
 	parentState, epochExtra := validatorParentState(t, engine)
+	parentRoot, err := parentState.Copy().Commit(params.Rules{}, 0)
+	require.NoError(t, err)
+	imported, err := state.New(parentRoot, parentState.Database())
+	require.NoError(t, err)
 
 	for _, tc := range []struct {
 		name         string
@@ -1271,6 +1275,7 @@ func TestPrepareOnUnimportedParent(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			parent := &types.Header{Number: new(big.Int).SetUint64(tc.parentNumber), Time: tc.parentTime, Difficulty: diffInTurn, BaseFee: common.Big0, GasLimit: 30_000_000}
+			parent.Root = parentRoot
 			parent.ExcessBlobGas, parent.BlobGasUsed = new(uint64), new(uint64)
 			backend.header, backend.imported, backend.lookups = parent, nil, 0
 			parentHash := parent.Hash()
@@ -1292,18 +1297,23 @@ func TestPrepareOnUnimportedParent(t *testing.T) {
 			if child.Number.Uint64() == snap.EpochLength {
 				require.Equal(t, epochExtra, child.Extra[extraVanity:len(child.Extra)-extraSeal])
 			}
-			// A child-side change to StakeHub must not affect either election query.
-			childState := candidate.Copy()
-			childState.SetCode(common.HexToAddress(systemcontracts.StakeHubContract), nil, tracing.CodeChangeUnspecified)
 			rules := config.Rules(child.Number, false, child.Time)
-			childState.Finalise(rules)
-			normalState := childState.Copy()
+			addr := common.HexToAddress(systemcontracts.ValidatorContract)
+			if tc.election {
+				// Test query isolation separately. This child-side change is not in the BAL.
+				isolated := candidate.Copy()
+				isolated.SetCode(common.HexToAddress(systemcontracts.StakeHubContract), nil, tracing.CodeChangeUnspecified)
+				isolated.Finalise(rules)
+				_, _, err := engine.FinalizeAndAssembleWithoutStateRoot(view, types.CopyHeader(child), isolated, &types.Body{}, nil, nil, bal.NewConstructionBlockAccessList())
+				require.NoError(t, err)
+				require.Equal(t, common.Hash{31: 99}, isolated.GetState(addr, common.Hash{}))
+			}
+			childState := candidate.Copy()
 			block, receipts, err := engine.FinalizeAndAssembleWithoutStateRoot(view, child, childState, &types.Body{}, nil, nil, bal.NewConstructionBlockAccessList())
 			require.NoError(t, err)
 			require.Zero(t, backend.lookups)
 			require.Zero(t, block.Root())
 			require.NotNil(t, block.AccessList())
-			addr := common.HexToAddress(systemcontracts.ValidatorContract)
 			require.Equal(t, common.Hash{31: 3}, candidate.GetState(addr, common.Hash{}))
 			if tc.election {
 				require.Len(t, block.Transactions(), 1)
@@ -1312,12 +1322,20 @@ func TestPrepareOnUnimportedParent(t *testing.T) {
 				require.Empty(t, *block.AccessList(), "parent queries must not enter the child BAL")
 			}
 
-			backend.imported = parentState
+			backend.imported = imported
 			require.NoError(t, engine.Prepare(chain, normal))
-			want, wantReceipts, err := engine.FinalizeAndAssemble(chain, normal, normalState, &types.Body{}, nil, nil, bal.NewConstructionBlockAccessList())
+			want, wantReceipts, err := engine.FinalizeAndAssemble(chain, normal, imported.Copy(), &types.Body{}, nil, nil, bal.NewConstructionBlockAccessList())
 			require.NoError(t, err)
+			replayed := imported.Copy()
+			require.NoError(t, replayed.ApplyBlockAccessList(block.AccessList()))
 			completed := block.Header()
-			completed.Root = childState.IntermediateRoot(rules)
+			completed.Root = replayed.IntermediateRoot(rules)
+			require.NoError(t, replayed.Error())
+			require.Equal(t, childState.IntermediateRoot(rules), completed.Root)
+			require.NoError(t, childState.Error())
+			if tc.election {
+				require.Equal(t, common.Hash{31: 99}, replayed.GetState(addr, common.Hash{}))
+			}
 			require.Equal(t, want.Header(), completed)
 			require.Equal(t, wantReceipts, receipts)
 			require.Equal(t, want.AccessList(), block.AccessList())
