@@ -479,7 +479,8 @@ func (tc unimportedParentBuildTest) run(t *testing.T) {
 			child = seal(t, early)
 			return
 		}
-		require.Equal(t, int64(w.current.laneBudget().PaymentLaneQuota), paymentLaneQuotaGauge.Snapshot().Value())
+		require.Nil(t, w.current)
+		earlyQuota := paymentLaneQuotaGauge.Snapshot().Value()
 		require.Equal(t, parent.Hash(), early.state.GetState(contract, common.Hash{}))
 		require.Equal(t, parent.ParentHash(), early.state.GetState(contract, common.Hash{31: 1}))
 
@@ -489,6 +490,7 @@ func (tc unimportedParentBuildTest) run(t *testing.T) {
 		w.commitWork(&newWorkReq{})
 		require.Len(t, w.taskCh, 1)
 		require.Equal(t, int64(w.current.laneBudget().PaymentLaneQuota), paymentLaneQuotaGauge.Snapshot().Value())
+		require.Equal(t, earlyQuota, paymentLaneQuotaGauge.Snapshot().Value())
 		normal := <-w.taskCh
 		require.Len(t, early.block.Transactions(), 2)
 		require.Equal(t, tx.Hash(), early.block.Transactions()[0].Hash())

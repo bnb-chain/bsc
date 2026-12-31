@@ -1844,6 +1844,9 @@ LOOP:
 			log.Debug("Discarding candidate block", "parent", parentHash, "err", err)
 			return false
 		}
+		// The queued task owns the rebuilt state. Leave w.current nil
+		// so workList releases the speculative environment.
+		bestWork = nil
 	} else {
 		if err := w.commit(bestWork, w.fullTaskHook, start); err != nil {
 			return false
