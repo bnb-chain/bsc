@@ -15,9 +15,10 @@ import (
 	"github.com/holiman/uint256"
 
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/consensus"
 	"github.com/ethereum/go-ethereum/consensus/parlia"
 	"github.com/ethereum/go-ethereum/core"
-	"github.com/ethereum/go-ethereum/core/paymentlane"
+	"github.com/ethereum/go-ethereum/core/systemcontracts"
 	"github.com/ethereum/go-ethereum/core/txpool"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/core/types/bal"
@@ -152,6 +153,43 @@ func (w *worker) prepareBidBlockTask(
 	}
 
 	p := w.engine.(*parlia.Parlia)
+
+	// Check the cached bid's own timestamp before signing it. It may differ
+	// from the local candidate near session expiry or a fork boundary.
+	if w.chainConfig.IsPtolemy(decoded.Header.Number, decoded.Header.Time) {
+		parent := w.chain.GetHeaderByHash(decoded.Header.ParentHash)
+		if parent == nil {
+			return nil, consensus.ErrUnknownAncestor
+		}
+		if systemcontracts.IsQuietModeInstallation(w.chainConfig, decoded.Header.Number, parent.Time, decoded.Header.Time) {
+			return nil, errQuietModeUpgrade
+		}
+		parentState, err := w.chain.StateWithCacheAt(parent.Root)
+		if err != nil {
+			return nil, err
+		}
+		quiet := systemcontracts.InQuietSession(parentState, decoded.Header.Time)
+		council := systemcontracts.QuietModeCouncil(parentState)
+		if err := core.QuietModeStateError(parentState); err != nil {
+			return nil, err
+		}
+		if quiet {
+			return nil, core.ErrQuietModeOrdinaryTx
+		}
+		// Cached bids are signed before execution. A wrapper can reach the Safe
+		// indirectly, so also screen for controller events in the claimed bloom.
+		// False positives fall back locally. Import always verifies the actual logs.
+		bloom := decoded.Header.Bloom
+		if bloom.Test(systemcontracts.QuietModeControllerAddr[:]) &&
+			(bloom.Test(systemcontracts.QuietModeActivatedTopic[:]) || bloom.Test(systemcontracts.QuietModeRenewedTopic[:])) {
+			return nil, errors.New("quiet mode transition in unexecuted bid")
+		}
+		for _, tx := range decoded.Txs {
+			if systemcontracts.IsCouncilExecution(tx, council) {
+				return nil, errors.New("quiet mode transition in unexecuted bid")
+			}
+		}
+	}
 
 	// Copy the tx slice so bind-signing does not mutate the cached BidBlock.
 	allTxs := make([]*types.Transaction, len(decoded.Txs))
@@ -392,7 +430,7 @@ func (w *worker) handleBidBlockResult(block *types.Block, task *task) {
 		bidBlockVerifyFailedGauge.Inc(1)
 		// A failed local state read left the block unjudged, so it says nothing about the builder.
 		var violationCount int
-		if !errors.Is(insertErr, paymentlane.ErrStateUnavailable) {
+		if !core.IsStateUnavailable(insertErr) {
 			reason := fmt.Sprintf("InsertChain err: %v", insertErr)
 			violationCount = w.permMgr.RevokeForViolation(task.bidBlockInfo.builder, reason, hash, block.NumberU64())
 			w.afterBidBlockRevoke()

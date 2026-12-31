@@ -30,7 +30,6 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/lru"
 	"github.com/ethereum/go-ethereum/core"
-	"github.com/ethereum/go-ethereum/core/paymentlane"
 	"github.com/ethereum/go-ethereum/core/rawdb"
 	"github.com/ethereum/go-ethereum/core/state/snapshot"
 	"github.com/ethereum/go-ethereum/core/types"
@@ -1549,7 +1548,7 @@ func (d *Downloader) importBlockResults(results []*fetchResult) error {
 			log.Debug("Downloaded item processing failed on sidechain import", "index", index, "err", err)
 		}
 		// Local faults must not be laundered into errInvalidChain: that is what drops the peer.
-		if errors.Is(err, core.ErrAncestorHasNotBeenVerified) || errors.Is(err, paymentlane.ErrStateUnavailable) {
+		if errors.Is(err, core.ErrAncestorHasNotBeenVerified) || core.IsStateUnavailable(err) {
 			return err
 		}
 		return fmt.Errorf("%w: %v", errInvalidChain, err)

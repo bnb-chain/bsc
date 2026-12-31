@@ -29,6 +29,7 @@ import (
 	"github.com/ethereum/go-ethereum/consensus"
 	"github.com/ethereum/go-ethereum/core/paymentlane"
 	"github.com/ethereum/go-ethereum/core/state"
+	"github.com/ethereum/go-ethereum/core/systemcontracts"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/core/types/bal"
 	"github.com/ethereum/go-ethereum/core/vm"
@@ -134,10 +135,9 @@ func (e *parallelExecution) abort() {
 
 // processParallel executes the block's transactions concurrently using the
 // block-level access list.
-func (p *StateProcessor) processParallel(ctx context.Context, block *types.Block, statedb *state.StateDB, jumpDestCache vm.JumpDestCache, precompileCache *vm.PrecompileCache, cfg vm.Config) (*ProcessResult, error) {
+func (p *StateProcessor) processParallel(ctx context.Context, block *types.Block, parent, header *types.Header, statedb *state.StateDB, jumpDestCache vm.JumpDestCache, precompileCache *vm.PrecompileCache, cfg vm.Config, quiet *QuietMode) (*ProcessResult, error) {
 	var (
 		config = p.chainConfig()
-		header = block.Header()
 		txs    = block.Transactions()
 		start  = time.Now()
 
@@ -152,11 +152,6 @@ func (p *StateProcessor) processParallel(ctx context.Context, block *types.Block
 		// blockAccessList is the access list rebuilt from the actual execution.
 		blockAccessList = bal.NewConstructionBlockAccessList()
 	)
-	// Resolve the parent state root, the point all execution reads from.
-	parent := p.chain.GetHeader(block.ParentHash(), block.NumberU64()-1)
-	if parent == nil {
-		return nil, fmt.Errorf("parent header %x not found", block.ParentHash())
-	}
 	parentRoot := parent.Root
 	var systemTxs []*types.Transaction
 	if config.IsInBSC() {
@@ -235,6 +230,9 @@ func (p *StateProcessor) processParallel(ctx context.Context, block *types.Block
 	blockAccessList.Merge(PreExecution(ctx, block.BeaconRoot(), parent, config, preEVM, header.Number, header.Time))
 	preEVM.Release()
 	if err := preState.Error(); err != nil {
+		if systemcontracts.IsQuietModeInstallation(config, header.Number, parent.Time, header.Time) {
+			return nil, quietReadError(p.chain.Engine(), preState)
+		}
 		return nil, fmt.Errorf("database error in pre-execution system calls: %w", err)
 	}
 	systemExec += time.Since(preStart)
@@ -243,7 +241,7 @@ func (p *StateProcessor) processParallel(ctx context.Context, block *types.Block
 	// own ephemeral state instance, whose reads are served from the block-level
 	// access list overlaid on the parent state.
 	txStart := time.Now()
-	exec := p.executeTransactionsParallel(ctx, block, txs, parentRoot, db, base, lookup, signer, jumpDestCache, precompileCache, cfg, lane)
+	exec := p.executeTransactionsParallel(ctx, block, txs, parentRoot, db, base, lookup, signer, jumpDestCache, precompileCache, cfg, lane, quiet)
 	defer exec.abort()
 
 	// Gather the per-transaction results in block order and charge their gas into
@@ -429,7 +427,7 @@ func (c *cumulativeGas) load() (uint64, uint64) {
 // access-list-backed state instances using a pool of workers. It returns once
 // the workers are running, the caller picks the results up in block order as
 // they land.
-func (p *StateProcessor) executeTransactionsParallel(ctx context.Context, block *types.Block, txs types.Transactions, parentRoot common.Hash, db state.Database, base state.Reader, lookup *bal.Lookup, signer types.Signer, jumpDestCache vm.JumpDestCache, precompileCache *vm.PrecompileCache, cfg vm.Config, lane *LaneState) *parallelExecution {
+func (p *StateProcessor) executeTransactionsParallel(ctx context.Context, block *types.Block, txs types.Transactions, parentRoot common.Hash, db state.Database, base state.Reader, lookup *bal.Lookup, signer types.Signer, jumpDestCache vm.JumpDestCache, precompileCache *vm.PrecompileCache, cfg vm.Config, lane *LaneState, quiet *QuietMode) *parallelExecution {
 	var (
 		config      = p.chainConfig()
 		header      = block.Header()
@@ -508,11 +506,14 @@ func (p *StateProcessor) executeTransactionsParallel(ctx context.Context, block 
 				// A transaction-local gas pool, sized to the block gas limit so
 				// that an oversized transaction is rejected before it runs.
 				gp := NewGasPool(gasLimit)
-				receipt, accessList, err := ApplyTransactionWithEVM(ctx, msg, gp, sdb, blockNumber, blockHash, context.Time, tx, evm)
+				receipt, accessList, err := applyTransactionWithEVM(ctx, msg, gp, sdb, blockNumber, blockHash, context.Time, tx, evm, true, quiet)
 				if err != nil {
 					return fmt.Errorf("could not apply tx %d [%v]: %w", i, tx.Hash().Hex(), err)
 				}
 				if dbErr := sdb.Error(); dbErr != nil {
+					if quiet != nil {
+						dbErr = quiet.readError(sdb, msg.To, nil)
+					}
 					return fmt.Errorf("database error while applying tx %d [%v]: %w", i, tx.Hash().Hex(), dbErr)
 				}
 				results[i] = txExecResult{

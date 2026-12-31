@@ -40,7 +40,6 @@ import (
 	"github.com/ethereum/go-ethereum/consensus/misc/eip4844"
 	"github.com/ethereum/go-ethereum/core/history"
 	"github.com/ethereum/go-ethereum/core/monitor"
-	"github.com/ethereum/go-ethereum/core/paymentlane"
 	"github.com/ethereum/go-ethereum/core/rawdb"
 	"github.com/ethereum/go-ethereum/core/state"
 	"github.com/ethereum/go-ethereum/core/state/snapshot"
@@ -670,13 +669,22 @@ func NewBlockChain(db ethdb.Database, genesis *Genesis, engine consensus.Engine,
 
 	// Rewind the chain in case of an incompatible config upgrade.
 	if compatErr != nil {
+		toStore := chainConfig
+		if genesis == nil && params.GetBuiltInChainConfig(genesisHash) == nil {
+			// Only the Ptolemy override is persisted on a private restart.
+			toStore = rawdb.ReadChainConfig(db, genesisHash)
+			if toStore == nil {
+				return nil, errors.New("missing chain configuration before rewind")
+			}
+			toStore.PtolemyTime = chainConfig.PtolemyTime
+		}
 		log.Warn("Rewinding chain to upgrade configuration", "err", compatErr)
 		if compatErr.RewindToTime > 0 {
 			bc.SetHeadWithTimestamp(compatErr.RewindToTime)
 		} else {
 			bc.SetHead(compatErr.RewindToBlock)
 		}
-		rawdb.WriteChainConfig(db, genesisHash, chainConfig)
+		rawdb.WriteChainConfig(db, genesisHash, toStore)
 	}
 
 	// Start tx indexer if it's enabled.
@@ -3568,7 +3576,7 @@ func (bc *BlockChain) skipBlock(err error, it *insertIterator) bool {
 
 // reportBadBlock logs a bad block error.
 func (bc *BlockChain) reportBadBlock(block *types.Block, res *ProcessResult, err error) {
-	if errors.Is(err, paymentlane.ErrStateUnavailable) {
+	if IsStateUnavailable(err) {
 		var parentRoot common.Hash
 		if parent := bc.GetHeaderByHash(block.ParentHash()); parent != nil {
 			parentRoot = parent.Root
@@ -3577,7 +3585,7 @@ func (bc *BlockChain) reportBadBlock(block *types.Block, res *ProcessResult, err
 		if head := bc.CurrentBlock(); head != nil {
 			headNumber = head.Number.Uint64()
 		}
-		log.Error("Payment lane state unavailable, block left unjudged",
+		log.Error("Local state unavailable, block left unjudged",
 			"number", block.NumberU64(), "hash", block.Hash(), "parent", block.ParentHash(),
 			"parentroot", parentRoot, "root", block.Root(), "head", headNumber,
 			"scheme", bc.triedb.Scheme(), "notries", bc.NoTries(), "snapshots", bc.snaps != nil,
@@ -3626,7 +3634,7 @@ func (bc *BlockChain) publishBadBidBlockEvidence() {
 // about the sealer and would let any peer frame a builder.
 func (bc *BlockChain) reportBadBidBlockEvidence(block *types.Block, err error) {
 	// A block this node could not judge is no evidence against the builder.
-	if errors.Is(err, paymentlane.ErrStateUnavailable) {
+	if IsStateUnavailable(err) {
 		return
 	}
 	builder, ok := badBidBlockBuilder(block)

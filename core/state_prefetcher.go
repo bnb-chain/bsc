@@ -24,6 +24,7 @@ import (
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/state"
+	"github.com/ethereum/go-ethereum/core/systemcontracts"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/core/vm"
 	"github.com/ethereum/go-ethereum/params"
@@ -69,6 +70,11 @@ func (p *statePrefetcher) Prefetch(block *types.Block, statedb *state.StateDB, j
 		reader  = statedb.Reader()
 		txs     = block.Transactions()
 	)
+	if p.config.IsPtolemy(header.Number, header.Time) {
+		if systemcontracts.InQuietSession(statedb, header.Time) || statedb.Error() != nil {
+			return
+		}
+	}
 	workers.SetLimit(max(1, 3*runtime.NumCPU()/5)) // Aggressively run the prefetching
 
 	// Iterate over and process the individual transactions

@@ -349,6 +349,8 @@ func (p *Parlia) Author(header *types.Header) (common.Address, error) {
 
 // ConsensusAddress returns the consensus address of the validator
 func (p *Parlia) ConsensusAddress() common.Address {
+	p.lock.RLock()
+	defer p.lock.RUnlock()
 	return p.val
 }
 
@@ -1186,7 +1188,7 @@ func (p *Parlia) NextInTurnValidator(chain consensus.ChainHeaderReader, header *
 // Prepare implements consensus.Engine, preparing all the consensus fields of the
 // header for running the transactions on top.
 func (p *Parlia) Prepare(chain consensus.ChainHeaderReader, header *types.Header) error {
-	header.Coinbase = p.val
+	header.Coinbase = p.ConsensusAddress()
 	return p.prepare(chain, header)
 }
 
@@ -1549,6 +1551,9 @@ func (p *Parlia) FinalizeAndAssemble(chain consensus.ChainHeaderReader, header *
 
 func (p *Parlia) finalizeAndAssemble(chain consensus.ChainHeaderReader, header *types.Header, state *state.StateDB,
 	body *types.Body, receipts []*types.Receipt, tracer *tracing.Hooks, mode systemTxMode, blockAccessLists ...*bal.ConstructionBlockAccessList) (*types.Block, []*types.Receipt, error) {
+	if err := state.Error(); err != nil && p.chainConfig.IsPtolemy(header.Number, header.Time) {
+		return nil, nil, err
+	}
 	// No block rewards in PoA, so the state remains as is and uncles are dropped
 	cx := chainContext{ChainHeaderReader: chain, parlia: p}
 	var (
@@ -2284,6 +2289,9 @@ func (p *Parlia) applyTransaction(
 
 	// Set the receipt logs and create a bloom for filtering
 	tracingReceipt.Logs = state.GetLogs(expectedTx.Hash(), header.Number.Uint64(), header.Hash(), header.Time)
+	if p.chainConfig.IsPtolemy(header.Number, header.Time) && systemcontracts.QuietModeTransition(tracingReceipt.Logs) != (common.Hash{}) {
+		return core.ErrQuietModeTransition
+	}
 	tracingReceipt.Bloom = types.CreateBloom(tracingReceipt)
 	tracingReceipt.BlockHash = header.Hash()
 	tracingReceipt.BlockNumber = header.Number

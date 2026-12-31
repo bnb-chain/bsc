@@ -39,6 +39,7 @@ import (
 	"github.com/ethereum/go-ethereum/core/paymentlane"
 	"github.com/ethereum/go-ethereum/core/state"
 	"github.com/ethereum/go-ethereum/core/stateless"
+	"github.com/ethereum/go-ethereum/core/systemcontracts"
 	"github.com/ethereum/go-ethereum/core/txpool"
 	"github.com/ethereum/go-ethereum/core/txpool/txorder"
 	"github.com/ethereum/go-ethereum/core/types"
@@ -118,6 +119,7 @@ var (
 	errBlockInterruptedByOutOfGas  = errors.New("out of gas while building block")
 	errBlockInterruptedByBetterBid = errors.New("better bid arrived while building block")
 	errStateReadFailure            = errors.New("state read failed while building block")
+	errQuietModeUpgrade            = errors.New("builder bids disabled on quiet mode upgrade block")
 )
 
 // maxBlobsPerBlock returns the maximum number of blobs per block.
@@ -158,6 +160,9 @@ type environment struct {
 
 	committed bool
 
+	quietMode        *core.QuietMode // nil before Ptolemy; Active marks a quiet block.
+	quietModeUpgrade bool            // The controller installation block permits ordinary transactions, but no bids.
+
 	// fromBid marks an env owned by the bid simulator (retained in bidsToSim,
 	// discarded by its clearLoop). The worker must not discard it even when a
 	// winning bid's env becomes w.current, or the EVM arena is released twice.
@@ -167,6 +172,22 @@ type environment struct {
 	lane *core.LaneState
 	// generalLaneYielded counts drops this env made for the quota.
 	generalLaneYielded int
+}
+
+// quietModeBidError gates both simulation and selection of cached bids.
+func (env *environment) quietModeBidError() error {
+	if env.quietModeUpgrade {
+		return errQuietModeUpgrade
+	}
+	if env.quietActive() {
+		return core.ErrQuietModeOrdinaryTx
+	}
+	return nil
+}
+
+// quietActive reports whether ordinary transactions are paused in this block.
+func (env *environment) quietActive() bool {
+	return env.quietMode.Active()
 }
 
 // discard terminates the background prefetcher go-routine. It should
@@ -802,6 +823,8 @@ func (w *worker) makeEnv(parent *types.Header, header *types.Header, coinbase co
 	return env, nil
 }
 
+// commitTransaction is the single entry point for pool, forced and override
+// transactions, so the quiet mode policy in applyTransaction covers all of them.
 func (w *worker) commitTransaction(env *environment, tx *types.Transaction, receiptProcessors ...core.ReceiptProcessor) ([]*types.Log, error) {
 	if tx.Type() == types.BlobTxType {
 		return w.commitBlobTransaction(env, tx, receiptProcessors...)
@@ -856,7 +879,12 @@ func (w *worker) applyTransaction(env *environment, tx *types.Transaction, recei
 		gp   = env.gasPool.Snapshot()
 	)
 
-	receipt, txBAL, err := core.ApplyTransaction(context.Background(), env.evm, env.gasPool, env.state, env.header, tx)
+	receipt, txBAL, err := env.quietMode.ApplyTransaction(context.Background(), env.evm, env.gasPool, env.state, env.header, tx)
+	// Finalise may already have cleared the snapshot. A failed database
+	// read invalidates the entire candidate.
+	if dbErr := env.state.Error(); env.quietMode != nil && dbErr != nil {
+		return nil, fmt.Errorf("%w: %w", errStateReadFailure, dbErr)
+	}
 	if err != nil {
 		env.state.RevertToSnapshot(snap)
 		env.gasPool.Set(gp)
@@ -1058,6 +1086,10 @@ LOOP:
 
 		_, err := w.commitTransaction(env, tx, bloomProcessors)
 		switch {
+		case errors.Is(err, errStateReadFailure):
+			// The environment can no longer be trusted, never skip past it.
+			return err
+
 		case errors.Is(err, core.ErrNonceTooLow):
 			// New head notification data race between the transaction pool and miner, shift
 			log.Trace("Skipping transaction with low nonce", "hash", ltx.Hash, "sender", from, "nonce", tx.Nonce())
@@ -1066,6 +1098,10 @@ LOOP:
 		case errors.Is(err, nil):
 			// Everything ok, shift in the next transaction from the same account
 			txs.Shift()
+			if env.quietActive() {
+				// A quiet block carries at most one successful renewal.
+				break LOOP
+			}
 
 		default:
 			// Transaction is regarded as invalid, drop all consecutive transactions from
@@ -1091,6 +1127,7 @@ type generateParams struct {
 	targetGasLimit    *uint64
 	slotNum           *uint64 // The slot number (amsterdam field).
 	noTxs             bool    // Flag whether an empty block without any transaction is expected
+	forBid            bool
 	forceOverrides    bool
 	overrideExtraData []byte
 	overrideTxs       []*types.Transaction
@@ -1201,8 +1238,38 @@ func (w *worker) prepareWork(genParams *generateParams, witness bool) (*environm
 		return nil, err
 	}
 
+	// Quiet mode is resolved from the parent state before pre-execution, in
+	// the same order as block import.
+	env.quietMode, err = core.ResolveQuietMode(w.chain, w.engine, parent, header, env.state, nil)
+	if err != nil {
+		env.discard()
+		return nil, err
+	}
+	env.quietModeUpgrade = systemcontracts.IsQuietModeInstallation(w.chainConfig, header.Number, parent.Time, header.Time)
+	if genParams.forBid {
+		if err := env.quietModeBidError(); err != nil {
+			env.discard()
+			return nil, err
+		}
+	}
 	env.bal.Merge(core.PreExecution(context.Background(), header.ParentBeaconRoot, parent, w.chainConfig, env.evm, header.Number, header.Time))
 	return env, nil
+}
+
+// filterQuietModeRenewals keeps, per sender, only a leading Safe call
+// that could renew the session. A lower pending nonce blocks renewal.
+func filterQuietModeRenewals(pending map[common.Address][]*txpool.LazyTransaction, quiet *core.QuietMode) {
+	for acc, txs := range pending {
+		if len(txs) == 0 {
+			delete(pending, acc)
+			continue
+		}
+		if tx := txs[0].Resolve(); tx == nil || !quiet.IsCouncilExecution(tx) {
+			delete(pending, acc)
+			continue
+		}
+		pending[acc] = txs[:1]
+	}
 }
 
 // fillTransactions retrieves the pending transactions from the txpool and fills them
@@ -1233,8 +1300,15 @@ func (w *worker) fillTransactions(interruptCh chan int32, env *environment, stop
 	pendingPlainTxs, _ := w.eth.TxPool().Pending(filter)
 	pendingPlainTxsTimer.UpdateSince(plainTxsStart)
 
+	quiet := env.quietActive()
+	if quiet {
+		// Drop ordinary traffic before prefetching so it is neither executed
+		// nor warmed. Nonce and fee ordering still apply to the renewals left.
+		filterQuietModeRenewals(pendingPlainTxs, env.quietMode)
+	}
+
 	var pendingBlobTxs map[common.Address][]*txpool.LazyTransaction
-	if w.chainConfig.IsNotInBSC() || env.header.Number.Uint64()%params.BlobEligibleBlockInterval == 0 {
+	if !quiet && (w.chainConfig.IsNotInBSC() || env.header.Number.Uint64()%params.BlobEligibleBlockInterval == 0) {
 		filter.BlobTxs = true
 		filter.BlobVersion = types.BlobSidecarVersion0
 		if w.chainConfig.IsNotInBSC() && w.chainConfig.IsOsaka(env.header.Number, env.header.Time) {
@@ -1292,6 +1366,10 @@ func (w *worker) fillTransactions(interruptCh chan int32, env *environment, stop
 			return err
 		}
 	}
+	// A prioritised renewal already completes a quiet block.
+	if quiet && env.tcount > 0 {
+		return nil
+	}
 	if len(normalPlainTxs) > 0 || len(normalBlobTxs) > 0 {
 		plainTxs := txorder.NewTransactionsByPriceAndNonce(env.signer, normalPlainTxs, env.header.BaseFee)
 		blobTxs := txorder.NewTransactionsByPriceAndNonce(env.signer, normalBlobTxs, env.header.BaseFee)
@@ -1335,6 +1413,9 @@ func (w *worker) generateWork(genParam *generateParams, witness bool) *newPayloa
 			defer timer.Stop()
 
 			err := w.fillTransactions(nil, work, timer, nil)
+			if errors.Is(err, errStateReadFailure) {
+				return &newPayloadResult{err: err}
+			}
 			if errors.Is(err, errBlockInterruptedByTimeout) {
 				log.Warn("Block building is interrupted", "allowance", common.PrettyDuration(w.recommit))
 			}
@@ -1536,6 +1617,13 @@ LOOP:
 			// break the loop to get the best work
 			log.Debug("commitWork finish", "reason", err)
 			break LOOP
+		case errors.Is(err, errStateReadFailure):
+			log.Error("commitWork abort on state failure", "err", err)
+			return
+		}
+
+		if work.quietActive() {
+			break
 		}
 
 		if interruptCh == nil || stopTimer == nil {
@@ -1598,6 +1686,10 @@ LOOP:
 	bestWork := workList[0]
 	bestReward := new(uint256.Int)
 	for i, wk := range workList {
+		if wk.quietActive() {
+			bestWork = wk
+			break
+		}
 		balance := wk.state.GetBalance(consensus.SystemAddress)
 		log.Debug("Get the most profitable work", "index", i, "balance", balance, "bestReward", bestReward)
 		if balance.Cmp(bestReward) > 0 {
@@ -1616,7 +1708,8 @@ LOOP:
 	var simBidValidatorReward *uint256.Int
 	var localValidatorReward *uint256.Int
 	// Cached builder bids must not replace the validator's Amsterdam activation block.
-	if w.bidFetcher != nil && bestWork.header.Difficulty.Cmp(diffInTurn) == 0 &&
+	if bestWork.quietModeBidError() == nil &&
+		w.bidFetcher != nil && bestWork.header.Difficulty.Cmp(diffInTurn) == 0 &&
 		!w.chainConfig.IsOnAmsterdam(bestWork.header.Number, parent.Time, bestWork.header.Time) {
 		inturnBlocksGauge.Inc(1)
 		localValidatorReward = new(uint256.Int).Mul(bestReward, uint256.NewInt(*w.config.Mev.ValidatorCommission))
@@ -1709,7 +1802,9 @@ LOOP:
 		}
 	}
 
-	w.commit(bestWork, w.fullTaskHook, start)
+	if err := w.commit(bestWork, w.fullTaskHook, start); err != nil {
+		log.Error("Failed to commit sealing work", "number", bestWork.header.Number, "err", err)
+	}
 
 	// Swap out the old work with the new one, terminating any leftover
 	// prefetcher processes in the mean time and starting a new one.

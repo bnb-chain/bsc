@@ -18,6 +18,7 @@ package downloader
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"math/big"
 	"strings"
@@ -32,6 +33,7 @@ import (
 	"github.com/ethereum/go-ethereum/consensus/beacon"
 	"github.com/ethereum/go-ethereum/consensus/ethash"
 	"github.com/ethereum/go-ethereum/core"
+	"github.com/ethereum/go-ethereum/core/paymentlane"
 	"github.com/ethereum/go-ethereum/core/rawdb"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/crypto"
@@ -44,6 +46,27 @@ import (
 	"github.com/ethereum/go-ethereum/rlp"
 	"github.com/ethereum/go-ethereum/trie"
 )
+
+type importErrorChain struct {
+	BlockChain
+	err error
+}
+
+func (c importErrorChain) InsertChain(types.Blocks) (int, error) { return 0, c.err }
+
+func TestQuietModeImportError(t *testing.T) {
+	for _, cause := range []error{core.ErrQuietModeStateUnavailable, paymentlane.ErrStateUnavailable, paymentlane.ErrViolated} {
+		d := &Downloader{blockchain: importErrorChain{err: fmt.Errorf("block execution: %w", cause)}}
+		err := d.importBlockResults([]*fetchResult{{Header: &types.Header{Number: common.Big1}}})
+		if cause == paymentlane.ErrViolated {
+			if !errors.Is(err, errInvalidChain) {
+				t.Fatalf("consensus violation classified as %v", err)
+			}
+		} else if errors.Is(err, errInvalidChain) || !errors.Is(err, cause) {
+			t.Fatalf("local failure %v classified as %v", cause, err)
+		}
+	}
+}
 
 // downloadTester is a test simulator for mocking out local block chain.
 type downloadTester struct {

@@ -27,11 +27,13 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/consensus/ethash"
 	"github.com/ethereum/go-ethereum/core/rawdb"
+	"github.com/ethereum/go-ethereum/core/systemcontracts"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/ethdb"
 	"github.com/ethereum/go-ethereum/params"
 	"github.com/ethereum/go-ethereum/triedb"
 	"github.com/ethereum/go-ethereum/triedb/pathdb"
+	"github.com/stretchr/testify/require"
 )
 
 func TestSetupGenesis(t *testing.T) {
@@ -361,5 +363,119 @@ func TestChainOverridesHooke(t *testing.T) {
 	}
 	if err := (&ChainOverrides{OverrideHooke: config.JennerTime}).apply(config); err == nil {
 		t.Fatal("apply must reject a Hooke override at Jenner")
+	}
+}
+
+func TestQuietModeGenesisAllocation(t *testing.T) {
+	cfg := jennerTestChainConfig(0)
+	timestamp := uint64(100)
+	cfg.PtolemyTime = &timestamp
+	account := systemcontracts.QuietModeControllerAddr
+	genesis := Genesis{Config: cfg, Timestamp: timestamp, Alloc: types.GenesisAlloc{account: {Balance: common.Big1}}}
+	require.NoError(t, genesis.checkQuietModeAllocation(cfg))
+
+	storage := map[common.Hash]common.Hash{{1}: {2}}
+	genesis.Alloc[account] = types.Account{Code: []byte{0x01}}
+	require.Error(t, genesis.checkQuietModeAllocation(cfg))
+	genesis.Alloc[account] = types.Account{Storage: storage}
+	require.Error(t, genesis.checkQuietModeAllocation(cfg))
+	genesis.Alloc[account] = types.Account{Code: systemcontracts.QuietModeControllerCode(), Storage: storage}
+	require.NoError(t, genesis.checkQuietModeAllocation(cfg))
+	genesis.Timestamp--
+	require.Error(t, genesis.checkQuietModeAllocation(cfg))
+}
+
+func TestQuietModePtolemyAtBlockOne(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		genesis    uint64
+		activation uint64
+	}{
+		{"zero", 100, 0},
+		{"before genesis", 100, 99},
+		{"at genesis", 100, 100},
+		{"after genesis", 100, 101},
+		{"first second", 0, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := jennerTestChainConfig(0)
+			genesis := Genesis{Config: cfg, Timestamp: tc.genesis, Difficulty: big.NewInt(1), Alloc: make(types.GenesisAlloc)}
+			db := rawdb.NewMemoryDatabase()
+			defer db.Close()
+			tdb := triedb.NewDatabase(db, nil)
+			defer tdb.Close()
+			block := genesis.MustCommit(db, tdb)
+
+			// Scheduling the installation at block one is compatible while the head is genesis.
+			cfg.PtolemyTime = &tc.activation
+			_, _, compat, err := SetupGenesisBlock(db, tdb, &genesis)
+			require.NoError(t, err)
+			require.Nil(t, compat)
+			header := block.Header()
+			header.Number = big.NewInt(1)
+			header.Time++
+			header.ParentHash = block.Hash()
+			rawdb.WriteHeader(db, header)
+			rawdb.WriteHeadHeaderHash(db, header.Hash())
+			cfg.PtolemyTime = nil
+			_, _, compat, err = SetupGenesisBlock(db, tdb, &genesis)
+			require.ErrorContains(t, err, "requires replay from genesis")
+			require.Nil(t, compat)
+			require.Equal(t, &tc.activation, rawdb.ReadChainConfig(db, block.Hash()).PtolemyTime)
+		})
+	}
+}
+
+func TestQuietModeStoredGenesisOverride(t *testing.T) {
+	for _, tc := range []struct {
+		name               string
+		activation, jenner uint64
+		conflict, legacy   bool
+	}{
+		{name: "retroactive"},
+		{name: "legacy", activation: 1, legacy: true},
+		{name: "before first block", activation: 103},
+		{name: "address conflict", conflict: true},
+		{name: "future", activation: 105, jenner: 102},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			genesis := Genesis{Config: jennerTestChainConfig(0), Timestamp: 100, Difficulty: big.NewInt(1), Alloc: make(types.GenesisAlloc)}
+			if tc.conflict {
+				genesis.Alloc[systemcontracts.QuietModeControllerAddr] = types.Account{Balance: common.Big0, Code: []byte{0x01}}
+			}
+			db := rawdb.NewMemoryDatabase()
+			defer db.Close()
+			tdb := triedb.NewDatabase(db, nil)
+			defer tdb.Close()
+			block := genesis.MustCommit(db, tdb)
+			header := block.Header()
+			header.ParentHash, header.Number, header.Time = block.Hash(), big.NewInt(1), 104
+			rawdb.WriteHeader(db, header)
+			rawdb.WriteCanonicalHash(db, header.Hash(), 1)
+			rawdb.WriteHeadHeaderHash(db, header.Hash())
+
+			// Restart with only overrides. Legacy databases lack an allocation.
+			if tc.legacy {
+				rawdb.WriteGenesisStateSpec(db, block.Hash(), nil)
+			}
+			override := &ChainOverrides{OverridePtolemy: &tc.activation, OverrideJenner: &tc.jenner}
+			cfg, _, compat, err := SetupGenesisBlockWithOverride(db, tdb, nil, override, nil)
+			saved := rawdb.ReadChainConfig(db, block.Hash())
+			require.Zero(t, *saved.JennerTime)
+			require.Nil(t, compat)
+			if tc.activation > header.Time {
+				require.NoError(t, err)
+				require.Equal(t, &tc.activation, saved.PtolemyTime)
+				require.Equal(t, &tc.jenner, cfg.JennerTime)
+				return
+			}
+			if tc.conflict {
+				require.ErrorContains(t, err, "already has genesis code or storage")
+			} else {
+				require.ErrorContains(t, err, "requires replay from genesis")
+			}
+			require.Nil(t, saved.PtolemyTime)
+			require.Equal(t, header.Hash(), rawdb.ReadHeadHeaderHash(db))
+		})
 	}
 }

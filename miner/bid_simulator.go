@@ -1043,7 +1043,10 @@ func (b *bidSimulator) simBid(interruptCh chan int32, bidRuntime *BidRuntime) {
 		if err != nil {
 			logCtx = append(logCtx, "err", err)
 			log.Info("BidSimulator: simulation failed", logCtx...)
-			if !errors.Is(errBetterBid, err) && !errors.Is(errNoTimeLeft, err) {
+			// Local state failures and protocol restrictions are not builder faults.
+			if err != errBetterBid && err != errNoTimeLeft && !core.IsStateUnavailable(err) &&
+				!errors.Is(err, errStateReadFailure) &&
+				!errors.Is(err, errQuietModeUpgrade) && !errors.Is(err, core.ErrQuietModeOrdinaryTx) {
 				go b.reportIssue(bidRuntime, err)
 			}
 		}
@@ -1079,6 +1082,7 @@ func (b *bidSimulator) simBid(interruptCh chan int32, bidRuntime *BidRuntime) {
 	if bidRuntime.env, err = b.bidWorker.prepareWork(&generateParams{
 		parentHash: bidRuntime.bid.ParentHash,
 		coinbase:   b.bidWorker.etherbase(),
+		forBid:     true,
 	}, false); err != nil {
 		return
 	}
@@ -1162,7 +1166,7 @@ func (b *bidSimulator) simBid(interruptCh chan int32, bidRuntime *BidRuntime) {
 		err = bidRuntime.commitTransaction(b.chain, b.chainConfig, tx, bidRuntime.bid.UnRevertible.Contains(tx.Hash()))
 		if err != nil {
 			log.Error("BidSimulator: failed to commit tx", "bidHash", bidRuntime.bid.Hash(), "tx", tx.Hash(), "err", err)
-			err = fmt.Errorf("invalid tx in bid, %v", err)
+			err = fmt.Errorf("invalid tx in bid, %w", err)
 			return
 		}
 	}
@@ -1241,6 +1245,10 @@ func (b *bidSimulator) simBid(interruptCh chan int32, bidRuntime *BidRuntime) {
 			stopTimer := time.NewTimer(*delay)
 			defer stopTimer.Stop()
 			fillErr := b.bidWorker.fillTransactions(interruptCh, bidRuntime.env, stopTimer, bidTxsSet)
+			if errors.Is(fillErr, errStateReadFailure) || core.IsStateUnavailable(fillErr) {
+				err = fillErr
+				return
+			}
 
 			// recalculate the packed reward
 			bidRuntime.packReward(*b.config.ValidatorCommission)
@@ -1267,7 +1275,7 @@ func (b *bidSimulator) simBid(interruptCh chan int32, bidRuntime *BidRuntime) {
 	if err != nil {
 		log.Error("BidSimulator: failed to commit tx", "builder", bidRuntime.bid.Builder,
 			"bidHash", bidRuntime.bid.Hash(), "tx", payBidTx.Hash(), "err", err)
-		err = fmt.Errorf("invalid tx in bid, %v", err)
+		err = fmt.Errorf("invalid tx in bid, %w", err)
 		return
 	}
 
@@ -1497,7 +1505,10 @@ func (r *BidRuntime) commitTransaction(chain *core.BlockChain, chainConfig *para
 	laneType := env.lane.Classify(tx)
 	usedBefore := env.gasPool.Snapshot()
 
-	receipt, txBAL, err := core.ApplyTransaction(context.Background(), env.evm, env.gasPool, env.state, env.header, tx)
+	receipt, txBAL, err := env.quietMode.ApplyTransaction(context.Background(), env.evm, env.gasPool, env.state, env.header, tx)
+	if dbErr := env.state.Error(); env.quietMode != nil && dbErr != nil {
+		return fmt.Errorf("%w: %w", errStateReadFailure, dbErr)
+	}
 	if err != nil {
 		return err
 	} else if unRevertible && receipt.Status == types.ReceiptStatusFailed {

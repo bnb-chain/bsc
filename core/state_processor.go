@@ -72,18 +72,31 @@ func (p *StateProcessor) chainConfig() *params.ChainConfig {
 // returns the amount of gas that was used in the process. If any of the
 // transactions failed to execute due to insufficient gas it will return an error.
 func (p *StateProcessor) Process(ctx context.Context, block *types.Block, statedb *state.StateDB, jumpDestCache vm.JumpDestCache, precompileCache *vm.PrecompileCache, cfg vm.Config, execIndex *atomic.Int64) (*ProcessResult, error) {
+	parent := p.chain.GetHeader(block.ParentHash(), block.NumberU64()-1)
+	if parent == nil {
+		return nil, fmt.Errorf("missing parent %#x", block.ParentHash())
+	}
+	// Resolve once, before pre-execution or parallel application of the BAL.
+	// An empty body cannot contain a controller transition.
+	header := block.Header()
+	var quiet *QuietMode
+	var err error
+	if len(block.Transactions()) > 0 {
+		quiet, err = ResolveQuietMode(p.chain, p.chain.Engine(), parent, header, statedb, block.Transactions())
+		if err != nil {
+			return nil, err
+		}
+	}
 	if supportsParallelExecution(block, p.chainConfig(), statedb.Witness() != nil, cfg.Tracer != nil, cfg.DisableParallelExecution) {
-		return p.processParallel(ctx, block, statedb, jumpDestCache, precompileCache, cfg)
+		return p.processParallel(ctx, block, parent, header, statedb, jumpDestCache, precompileCache, cfg, quiet)
 	}
 	var (
 		config      = p.chainConfig()
 		receipts    = make([]*types.Receipt, 0, len(block.Transactions()))
-		header      = block.Header()
 		blockHash   = block.Hash()
 		blockNumber = block.Number()
 		allLogs     []*types.Log
 		gp          = NewGasPool(block.GasLimit())
-		err         error
 
 		// The receipts are digested on a pipeline of their own, fed as the
 		// transactions finish, so the block bloom and the receipt root are
@@ -103,11 +116,6 @@ func (p *StateProcessor) Process(ctx context.Context, block *types.Block, stated
 	if config.DAOForkSupport && config.DAOForkBlock != nil && config.DAOForkBlock.Cmp(block.Number()) == 0 {
 		misc.ApplyDAOHardFork(tracingStateDB)
 	}
-	parent := p.chain.GetHeader(block.ParentHash(), block.NumberU64()-1)
-	if parent == nil {
-		return nil, fmt.Errorf("missing parent %#x", block.ParentHash())
-	}
-
 	// BEP-703 payment-lane, fastnode skip the payment-lane check.
 	lane := &LaneState{}
 	if !statedb.NoTries() {
@@ -135,6 +143,9 @@ func (p *StateProcessor) Process(ctx context.Context, block *types.Block, stated
 	}
 	// Run the pre-execution system calls
 	blockAccessList.Merge(PreExecution(ctx, block.BeaconRoot(), parent, config, evm, block.Number(), block.Time()))
+	if statedb.Error() != nil && systemcontracts.IsQuietModeInstallation(config, header.Number, parent.Time, header.Time) {
+		return nil, quietReadError(p.chain.Engine(), statedb)
+	}
 
 	// Iterate over and process the individual transactions
 	posa, isPoSA := p.chain.Engine().(consensus.PoSA)
@@ -170,7 +181,7 @@ func (p *StateProcessor) Process(ctx context.Context, block *types.Block, stated
 		laneType := lane.Classify(tx)
 		usedBefore := gp.Snapshot()
 		statedb.SetTxContext(tx.Hash(), i, uint32(i+1))
-		receipt, bal, err := applyTransactionWithEVM(ctx, msg, gp, statedb, blockNumber, blockHash, context.Time, tx, evm, eagerBloom)
+		receipt, bal, err := applyTransactionWithEVM(ctx, msg, gp, statedb, blockNumber, blockHash, context.Time, tx, evm, eagerBloom, quiet)
 		if err != nil {
 			return nil, fmt.Errorf("could not apply tx %d [%v]: %w", i, tx.Hash().Hex(), err)
 		}
@@ -374,13 +385,13 @@ func ProcessWithdrawals(withdrawals types.Withdrawals, evm *vm.EVM, blockAccessI
 // and uses the input parameters for its environment similar to ApplyTransaction. However,
 // this method takes an already created EVM instance as input.
 func ApplyTransactionWithEVM(ctx context.Context, msg *Message, gp *GasPool, statedb *state.StateDB, blockNumber *big.Int, blockHash common.Hash, blockTime uint64, tx *types.Transaction, evm *vm.EVM) (*types.Receipt, *bal.ConstructionBlockAccessList, error) {
-	return applyTransactionWithEVM(ctx, msg, gp, statedb, blockNumber, blockHash, blockTime, tx, evm, true)
+	return applyTransactionWithEVM(ctx, msg, gp, statedb, blockNumber, blockHash, blockTime, tx, evm, true, nil)
 }
 
 // applyTransactionWithEVM is ApplyTransactionWithEVM with the receipt bloom
 // filter optional. The block processor leaves it out and lets its receipt
 // pipeline hash the logs instead.
-func applyTransactionWithEVM(ctx context.Context, msg *Message, gp *GasPool, statedb *state.StateDB, blockNumber *big.Int, blockHash common.Hash, blockTime uint64, tx *types.Transaction, evm *vm.EVM, withBloom bool) (receipt *types.Receipt, bal *bal.ConstructionBlockAccessList, err error) {
+func applyTransactionWithEVM(ctx context.Context, msg *Message, gp *GasPool, statedb *state.StateDB, blockNumber *big.Int, blockHash common.Hash, blockTime uint64, tx *types.Transaction, evm *vm.EVM, withBloom bool, quiet *QuietMode) (receipt *types.Receipt, bal *bal.ConstructionBlockAccessList, err error) {
 	_, _, spanEnd := telemetry.StartSpan(ctx, "core.ApplyTransactionWithEVM",
 		telemetry.StringAttribute("tx.hash", tx.Hash().Hex()),
 		telemetry.IntAttribute("tx.index", statedb.TxIndex()),
@@ -399,6 +410,9 @@ func applyTransactionWithEVM(ctx context.Context, msg *Message, gp *GasPool, sta
 		}()
 	}
 
+	if err := quiet.checkTx(tx, statedb.TxIndex()); err != nil {
+		return nil, nil, err
+	}
 	if hooks := evm.Config.Tracer; hooks != nil {
 		if hooks.OnTxStart != nil {
 			hooks.OnTxStart(evm.GetVMContext(), tx, msg.From)
@@ -407,10 +421,22 @@ func applyTransactionWithEVM(ctx context.Context, msg *Message, gp *GasPool, sta
 			defer func() { hooks.OnTxEnd(receipt, err) }()
 		}
 	}
+	if quiet != nil && statedb.Error() != nil {
+		return nil, nil, statedb.Error()
+	}
 	// Apply the transaction to the current state (included in the env).
 	result, err = ApplyMessage(evm, msg, gp)
+	if quiet != nil && statedb.Error() != nil {
+		return nil, nil, quiet.readError(statedb, msg.To, err)
+	}
 	if err != nil {
 		return nil, nil, err
+	}
+	// Check the actual transition before Finalise clears the miner's rollback journal.
+	if quiet != nil {
+		if err := quiet.checkResult(tx, result.Failed(), statedb.GetLogs(tx.Hash(), blockNumber.Uint64(), blockHash, blockTime)); err != nil {
+			return nil, nil, err
+		}
 	}
 	// Update the state with pending changes.
 	var root []byte
@@ -484,12 +510,17 @@ func makeReceipt(evm *vm.EVM, result *ExecutionResult, statedb *state.StateDB, b
 // for the transaction and an error if the transaction failed,
 // indicating the block was invalid.
 func ApplyTransaction(ctx context.Context, evm *vm.EVM, gp *GasPool, statedb *state.StateDB, header *types.Header, tx *types.Transaction) (*types.Receipt, *bal.ConstructionBlockAccessList, error) {
+	return (*QuietMode)(nil).ApplyTransaction(ctx, evm, gp, statedb, header, tx)
+}
+
+// ApplyTransaction executes an ordinary transaction with the candidate's parent-state rules.
+func (quiet *QuietMode) ApplyTransaction(ctx context.Context, evm *vm.EVM, gp *GasPool, statedb *state.StateDB, header *types.Header, tx *types.Transaction) (*types.Receipt, *bal.ConstructionBlockAccessList, error) {
 	msg, err := TransactionToMessage(tx, types.MakeSigner(evm.ChainConfig(), header.Number, header.Time), header.BaseFee)
 	if err != nil {
 		return nil, nil, err
 	}
 	// Create a new context to be used in the EVM environment
-	return ApplyTransactionWithEVM(ctx, msg, gp, statedb, header.Number, header.Hash(), header.Time, tx, evm)
+	return applyTransactionWithEVM(ctx, msg, gp, statedb, header.Number, header.Hash(), header.Time, tx, evm, true, quiet)
 }
 
 // systemCallGasBudget returns the gas budget for system calls.
