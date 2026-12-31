@@ -1014,7 +1014,8 @@ func (p *Parlia) prepareValidators(chain consensus.ChainHeaderReader, header *ty
 		return nil
 	}
 
-	newValidators, voteAddressMap, err := p.getCurrentValidators(header.ParentHash, new(big.Int).Sub(header.Number, big.NewInt(1)))
+	parent := buildQueryParent(chain, chain.GetHeaderByHash(header.ParentHash))
+	newValidators, voteAddressMap, err := p.getCurrentValidators(parent)
 	if err != nil {
 		return err
 	}
@@ -1184,8 +1185,6 @@ func (p *Parlia) Prepare(chain consensus.ChainHeaderReader, header *types.Header
 
 // prepare is shared by Prepare and PrepareForBidBlock; caller sets Coinbase/Number/ParentHash.
 func (p *Parlia) prepare(chain consensus.ChainHeaderReader, header *types.Header) error {
-	// TODO(BEP-732): Resolve snapshots, turn, time, and BLOCKHASH on the candidate
-	// parent's branch. Use its read-only state for epoch and breathe-block queries.
 	header.Nonce = types.BlockNonce{}
 
 	number := header.Number.Uint64()
@@ -1246,7 +1245,7 @@ func (p *Parlia) verifyValidators(chain consensus.ChainHeaderReader, header *typ
 		return nil
 	}
 
-	newValidators, voteAddressMap, err := p.getCurrentValidators(header.ParentHash, new(big.Int).Sub(header.Number, big.NewInt(1)))
+	newValidators, voteAddressMap, err := p.getCurrentValidators(queryParent{header: chain.GetHeaderByHash(header.ParentHash)})
 	if err != nil {
 		return err
 	}
@@ -1428,6 +1427,9 @@ func (p *Parlia) EstimateGasReservedForSystemTxs(chain consensus.ChainHeaderRead
 // rewards given.
 func (p *Parlia) Finalize(chain consensus.ChainHeaderReader, header *types.Header, state vm.StateDB, body *types.Body,
 	receipts *[]*types.Receipt, systemTxs *[]*types.Transaction, usedGas *uint64, tracer *tracing.Hooks) error {
+	if _, ok := chain.(consensus.ParentStateReader); ok {
+		return errCandidateViewInFinalize
+	}
 	txs := &body.Transactions
 	// warn if not in majority fork
 	p.detectNewVersionWithFork(chain, header, state)
@@ -1516,7 +1518,7 @@ func (p *Parlia) Finalize(chain consensus.ChainHeaderReader, header *types.Heade
 	if p.chainConfig.IsFeynman(header.Number, header.Time) && isBreatheBlock(parent.Time, header.Time) {
 		// we should avoid update validators in the Feynman upgrade block
 		if !p.chainConfig.IsOnFeynman(header.Number, parent.Time, header.Time) {
-			if err := p.updateValidatorSetV2(state, header, cx, txs, receipts, systemTxs, usedGas, systemTxImporting, tracer); err != nil {
+			if err := p.updateValidatorSetV2(state, header, queryParent{header: parent}, cx, txs, receipts, systemTxs, usedGas, systemTxImporting, tracer); err != nil {
 				return err
 			}
 		}
@@ -1538,11 +1540,11 @@ const (
 
 func (p *Parlia) FinalizeAndAssemble(chain consensus.ChainHeaderReader, header *types.Header, state *state.StateDB,
 	body *types.Body, receipts []*types.Receipt, tracer *tracing.Hooks, blockAccessLists ...*bal.ConstructionBlockAccessList) (*types.Block, []*types.Receipt, error) {
-	return p.finalizeAndAssemble(chain, header, state, body, receipts, tracer, systemTxMining, blockAccessLists...)
+	return p.finalizeAndAssemble(chain, header, state, body, receipts, tracer, systemTxMining, false, blockAccessLists...)
 }
 
 func (p *Parlia) finalizeAndAssemble(chain consensus.ChainHeaderReader, header *types.Header, state *state.StateDB,
-	body *types.Body, receipts []*types.Receipt, tracer *tracing.Hooks, mode systemTxMode, blockAccessLists ...*bal.ConstructionBlockAccessList) (*types.Block, []*types.Receipt, error) {
+	body *types.Body, receipts []*types.Receipt, tracer *tracing.Hooks, mode systemTxMode, deferStateRoot bool, blockAccessLists ...*bal.ConstructionBlockAccessList) (*types.Block, []*types.Receipt, error) {
 	// No block rewards in PoA, so the state remains as is and uncles are dropped
 	cx := chainContext{ChainHeaderReader: chain, parlia: p}
 	var (
@@ -1626,7 +1628,9 @@ func (p *Parlia) finalizeAndAssemble(chain consensus.ChainHeaderReader, header *
 	if p.chainConfig.IsFeynman(header.Number, header.Time) && isBreatheBlock(parent.Time, header.Time) {
 		// we should avoid update validators in the Feynman upgrade block
 		if !p.chainConfig.IsOnFeynman(header.Number, parent.Time, header.Time) {
-			if err := p.updateValidatorSetV2(finalizeState, header, cx, &body.Transactions, &receipts, nil, &header.GasUsed, mode, tracer); err != nil {
+			// Election inputs must exclude changes made by the child transactions.
+			electionParent := buildQueryParent(chain, parent)
+			if err := p.updateValidatorSetV2(finalizeState, header, electionParent, cx, &body.Transactions, &receipts, nil, &header.GasUsed, mode, tracer); err != nil {
 				return nil, nil, err
 			}
 		}
@@ -1661,11 +1665,16 @@ func (p *Parlia) finalizeAndAssemble(chain consensus.ChainHeaderReader, header *
 	var blk *types.Block
 	var rootHash common.Hash
 	wg := sync.WaitGroup{}
-	wg.Add(2)
-	go func() {
-		rootHash = state.IntermediateRoot(chain.Config().Rules(header.Number, false, header.Time))
-		wg.Done()
-	}()
+	if !deferStateRoot {
+		wg.Add(1)
+		go func() {
+			rootHash = state.IntermediateRoot(chain.Config().Rules(header.Number, false, header.Time))
+			wg.Done()
+		}()
+	} else if err := state.Error(); err != nil {
+		return nil, nil, err
+	}
+	wg.Add(1)
 	go func() {
 		blk = types.NewBlock(header, body, receipts, trie.NewStackTrie(nil))
 		wg.Done()
@@ -1793,6 +1802,9 @@ func (p *Parlia) Seal(chain consensus.ChainHeaderReader, block *types.Block, res
 	if number == 0 {
 		return errUnknownBlock
 	}
+	if p.chainConfig.IsBALEnabled(header.Number, header.Time) && header.Root == (common.Hash{}) {
+		return errors.New("cannot seal block without state root")
+	}
 	// Don't hold the val fields for the entire sealing procedure
 	p.lock.RLock()
 	val, signFn := p.val, p.signFn
@@ -1840,9 +1852,16 @@ func (p *Parlia) Seal(chain consensus.ChainHeaderReader, block *types.Block, res
 			log.Warn("Assemble vote attestation failed when sealing", "err", err)
 		}
 
-		// TODO(BEP-732): Seal reused work only after parent import and root verification.
-		// Recheck canonical head and signer eligibility here; discard stale work.
-		// Sign all the things!
+		// The head may have changed while waiting for the slot or assembling votes.
+		select {
+		case <-stop:
+			return
+		default:
+		}
+		if head := chain.CurrentHeader(); head == nil || head.Hash() != header.ParentHash {
+			log.Debug("Discarding sealing work on a stale parent", "number", number, "parent", header.ParentHash)
+			return
+		}
 		sig, err := signFn(accounts.Account{Address: val}, accounts.MimetypeParlia, ParliaRLP(header, p.chainConfig.ChainID))
 		if err != nil {
 			log.Error("Sign for the block header failed when sealing", "err", err)
@@ -1991,36 +2010,48 @@ func (p *Parlia) Close() error {
 
 // ==========================  interaction with contract/account =========
 
-// getCurrentValidators get current validators
-func (p *Parlia) getCurrentValidators(blockHash common.Hash, blockNum *big.Int) ([]common.Address, map[common.Address]*types.BLSPublicKey, error) {
-	// block
-	blockNr := rpc.BlockNumberOrHashWithHash(blockHash, false)
+// queryParent binds system contract reads to the parent of the block being built.
+// A nil reader selects the imported state by hash.
+type queryParent struct {
+	header *types.Header
+	reader consensus.ParentStateReader
+}
 
-	if !p.chainConfig.IsLuban(blockNum) {
-		validators, err := p.getCurrentValidatorsBeforeLuban(blockHash, blockNum)
+func buildQueryParent(chain consensus.ChainHeaderReader, header *types.Header) queryParent {
+	reader, _ := chain.(consensus.ParentStateReader)
+	return queryParent{header: header, reader: reader}
+}
+
+func (p *Parlia) callSystemContract(parent queryParent, contract string, data hexutil.Bytes) ([]byte, error) {
+	to := common.HexToAddress(contract)
+	if parent.reader != nil {
+		return p.callCandidateSystemContract(parent, to, data)
+	}
+	gas := hexutil.Uint64(math.MaxUint64 / 2)
+	args := ethapi.TransactionArgs{Gas: &gas, To: &to, Data: &data}
+	block := rpc.BlockNumberOrHashWithHash(parent.header.Hash(), false)
+	return p.ethAPI.Call(context.Background(), args, &block, nil, nil)
+}
+
+func (p *Parlia) getCurrentValidators(parent queryParent) ([]common.Address, map[common.Address]*types.BLSPublicKey, error) {
+	if parent.header == nil {
+		return nil, nil, consensus.ErrUnknownAncestor
+	}
+	if !p.chainConfig.IsLuban(parent.header.Number) {
+		if err := parent.checkPreLubanQuery(); err != nil {
+			return nil, nil, err
+		}
+		validators, err := p.getCurrentValidatorsBeforeLuban(parent.header.Hash(), parent.header.Number)
 		return validators, nil, err
 	}
 
-	// method
 	method := "getMiningValidators"
-
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel() // cancel when we are finished consuming integers
-
 	data, err := p.validatorSetABI.Pack(method)
 	if err != nil {
 		log.Error("Unable to pack tx for getMiningValidators", "error", err)
 		return nil, nil, err
 	}
-	// call
-	msgData := (hexutil.Bytes)(data)
-	toAddress := common.HexToAddress(systemcontracts.ValidatorContract)
-	gas := (hexutil.Uint64)(uint64(math.MaxUint64 / 2))
-	result, err := p.ethAPI.Call(ctx, ethapi.TransactionArgs{
-		Gas:  &gas,
-		To:   &toAddress,
-		Data: &msgData,
-	}, &blockNr, nil, nil)
+	result, err := p.callSystemContract(parent, systemcontracts.ValidatorContract, data)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -2031,6 +2062,9 @@ func (p *Parlia) getCurrentValidators(blockHash common.Hash, blockNum *big.Int) 
 		return nil, nil, err
 	}
 
+	if err := parent.checkCandidateValidatorCounts(len(valSet), len(voteAddrSet)); err != nil {
+		return nil, nil, err
+	}
 	voteAddrMap := make(map[common.Address]*types.BLSPublicKey, len(valSet))
 	for i := 0; i < len(valSet); i++ {
 		voteAddrMap[valSet[i]] = &(voteAddrSet)[i]

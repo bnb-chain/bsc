@@ -384,12 +384,11 @@ func (w *worker) handleBidBlockResult(block *types.Block, task *task) {
 	//   - ReceiptHash   (post-execution receipts trie root)
 	//   - Bloom         (post-execution logs bloom)
 	//   - GasUsed       (cumulative gas consumed)
+	//   - BlockAccessListHash (hash of the BAL rebuilt during execution)
 	//   - Tx precheck failures (nonce, balance, signature, intrinsic gas, ...)
 	//   - System tx value / params (e.g. deposit value vs. SystemAddress balance)
 	//   - Blob sidecar checks (KZG proofs, blob hashes)
 	//   - BEP-703's payment lane rule
-	// TODO(BEP-732): Prefetch from a validated BAL within a fixed budget. Revoke
-	// only for confirmed invalid execution; classify attachment and local state errors.
 	verifyStart := time.Now()
 	_, insertErr := w.chain.InsertChain(types.Blocks{block})
 	bidBlockVerifyTimer.UpdateSince(verifyStart)

@@ -13,6 +13,7 @@ import (
 	"github.com/ethereum/go-ethereum/core/systemcontracts/jenner"
 	"github.com/ethereum/go-ethereum/core/tracing"
 	"github.com/ethereum/go-ethereum/core/types"
+	"github.com/ethereum/go-ethereum/core/types/bal"
 	"github.com/ethereum/go-ethereum/core/vm"
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/params"
@@ -103,6 +104,32 @@ func TestLoadMetaReusesCachedMeta(t *testing.T) {
 	got2, err := LoadMeta(params.BSCChainConfig, laneHeader(60_000_001), statedb)
 	require.NoError(t, err)
 	require.Same(t, got1, got2)
+}
+
+func TestLoadMetaBypassesCacheForBALStorageChanges(t *testing.T) {
+	loadMetaCache = metaCache{}
+	initial := deployedContractState(t)
+	db := initial.Database()
+	root, err := initial.Commit(params.Rules{}, 1)
+	require.NoError(t, err)
+	base, err := state.New(root, db)
+	require.NoError(t, err)
+
+	candidate := base.Copy()
+	list := bal.NewConstructionBlockAccessList()
+	list.StorageWrite(1, paymentlane.ContractAddress, slot(ratioSlot), word(800))
+	require.NoError(t, candidate.ApplyBlockAccessList(list.ToEncodingObj()))
+	require.Equal(t, metaCacheKeyFromStateDB(base), metaCacheKeyFromStateDB(candidate))
+
+	checkRatio := func(statedb *state.StateDB, want uint64) {
+		t.Helper()
+		meta, err := LoadMeta(params.BSCChainConfig, laneHeader(60_000_000), statedb)
+		require.NoError(t, err)
+		require.Equal(t, want, meta.ratio)
+	}
+	checkRatio(candidate.Copy(), 800)
+	checkRatio(base, 500)             // The candidate must not populate the old key.
+	checkRatio(candidate.Copy(), 800) // Nor reuse it once warm.
 }
 
 func TestLoadMetaReloadsWhenStateRootChanges(t *testing.T) {

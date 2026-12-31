@@ -18,10 +18,12 @@
 package consensus
 
 import (
+	"context"
 	"math/big"
 	"time"
 
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/core/state"
 	"github.com/ethereum/go-ethereum/core/tracing"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/core/vm"
@@ -61,6 +63,15 @@ type ChainHeaderReader interface {
 
 	// GetVerifiedBlockByHash retrieves the highest verified block.
 	GetVerifiedBlockByHash(hash common.Hash) *types.Header
+}
+
+// ParentStateReader is an optional capability of parallel block building views.
+// Each successful lookup returns a disposable copy of the candidate parent's
+// post-state. Import validation must never use this unverified state.
+type ParentStateReader interface {
+	// ParentQueryContext is canceled when the candidate build is abandoned.
+	ParentQueryContext() context.Context
+	CandidateParentState(parentHash common.Hash) (*state.StateDB, bool)
 }
 
 type VotePool interface {
