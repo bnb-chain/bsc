@@ -49,7 +49,8 @@ type quietModeAuthorizer interface {
 
 // QuietMode is immutable. Parallel executors share the same parent-state decision.
 type QuietMode struct {
-	Active   bool
+	active   bool
+	council  common.Address
 	eligible bool
 	engine   consensus.Engine
 }
@@ -66,12 +67,16 @@ func ResolveQuietMode(chain consensus.ChainHeaderReader, engine consensus.Engine
 	if err := s.Error(); err != nil {
 		return nil, err
 	}
-	q := &QuietMode{Active: systemcontracts.InQuietSession(s, header.Time), engine: engine}
+	q := &QuietMode{
+		active:  systemcontracts.InQuietSession(s, header.Time),
+		council: systemcontracts.QuietModeCouncil(s),
+		engine:  engine,
+	}
 	if err := quietReadError(engine, s); err != nil {
 		return nil, err
 	}
 	// The first open block after expiry cannot activate another session.
-	if q.Active || !chain.Config().IsPtolemy(parent.Number, parent.Time) || !wantsQuietActivation(txs) {
+	if q.active || !chain.Config().IsPtolemy(parent.Number, parent.Time) || !q.wantsQuietActivation(txs) {
 		return q, nil
 	}
 	if systemcontracts.InQuietSession(s, parent.Time) || s.GetCodeSize(systemcontracts.QuietModeControllerAddr) == 0 {
@@ -88,15 +93,41 @@ func ResolveQuietMode(chain consensus.ChainHeaderReader, engine consensus.Engine
 	return q, err
 }
 
+// Active reports whether the block is subject to quiet transaction rules.
+func (q *QuietMode) Active() bool {
+	return q != nil && q.active
+}
+
+// IsCouncilExecution checks the transaction against the Safe in the parent state.
+func (q *QuietMode) IsCouncilExecution(tx *types.Transaction) bool {
+	return systemcontracts.IsCouncilExecution(tx, q.council)
+}
+
+// Classify a failed database read separately from a bad block. Check the
+// destination even on precheck failures (e.g. a missing sender balance).
+// Only consult warm addresses after execution: a precheck failure can leave
+// the previous transaction's access list in place.
+func (q *QuietMode) readError(s *state.StateDB, to *common.Address, txErr error) error {
+	for _, addr := range [...]common.Address{systemcontracts.QuietModeControllerAddr, q.council} {
+		if addr != (common.Address{}) && ((to != nil && *to == addr) || (txErr == nil && s.AddressInAccessList(addr))) {
+			return quietReadError(q.engine, s)
+		}
+	}
+	if txErr != nil {
+		return txErr
+	}
+	return s.Error()
+}
+
 // wantsQuietActivation reports whether eligibility must be computed. Mining
 // (nil txs) needs it for any candidate. Noncanonical or indirect activations
 // are rejected regardless of eligibility, so import ignores them here.
-func wantsQuietActivation(txs types.Transactions) bool {
+func (q *QuietMode) wantsQuietActivation(txs types.Transactions) bool {
 	if txs == nil {
 		return true
 	}
 	for _, tx := range txs {
-		if systemcontracts.IsQuietModeActivation(tx) {
+		if q.IsCouncilExecution(tx) {
 			return true
 		}
 	}
@@ -105,22 +136,22 @@ func wantsQuietActivation(txs types.Transactions) bool {
 
 // checkTx runs before an ordinary transaction is applied. index is the
 // position of tx among the block's ordinary transactions. A quiet block admits
-// only a canonical renewal as its first ordinary transaction.
+// only one potential renewal. The controller event must confirm it.
 func (q *QuietMode) checkTx(tx *types.Transaction, index int) error {
-	if q == nil || !q.Active {
+	if !q.Active() {
 		return nil
 	}
-	if index != 0 || !systemcontracts.IsQuietModeRenewal(tx) {
+	if index != 0 || !q.IsCouncilExecution(tx) {
 		return ErrQuietModeOrdinaryTx
 	}
 	return nil
 }
 
-// checkResult ties each controller event to the top-level transaction. With
-// EIP-7702 even msg.sender == tx.origin does not rule out a nested call.
+// The Safe can return false without reverting. Check the controller event
+// and bind a successful activation to a top-level call to the parent Safe.
 func (q *QuietMode) checkResult(tx *types.Transaction, failed bool, logs []*types.Log) error {
 	transition := systemcontracts.QuietModeTransition(logs)
-	if q.Active {
+	if q.active {
 		if failed || transition != systemcontracts.QuietModeRenewedTopic {
 			return ErrQuietModeOrdinaryTx
 		}
@@ -129,7 +160,7 @@ func (q *QuietMode) checkResult(tx *types.Transaction, failed bool, logs []*type
 	if transition == (common.Hash{}) {
 		return nil
 	}
-	if failed || transition != systemcontracts.QuietModeActivatedTopic || !q.eligible || !systemcontracts.IsQuietModeActivation(tx) {
+	if failed || transition != systemcontracts.QuietModeActivatedTopic || !q.eligible || !q.IsCouncilExecution(tx) {
 		return ErrQuietModeTransition
 	}
 	return nil

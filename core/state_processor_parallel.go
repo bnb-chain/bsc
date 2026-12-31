@@ -511,8 +511,8 @@ func (p *StateProcessor) executeTransactionsParallel(ctx context.Context, block 
 					return fmt.Errorf("could not apply tx %d [%v]: %w", i, tx.Hash().Hex(), err)
 				}
 				if dbErr := sdb.Error(); dbErr != nil {
-					if msg.To != nil && *msg.To == systemcontracts.QuietModeControllerAddr && config.IsPtolemy(header.Number, header.Time) {
-						return quietReadError(p.chain.Engine(), sdb)
+					if quiet != nil {
+						dbErr = quiet.readError(sdb, msg.To, nil)
 					}
 					return fmt.Errorf("database error while applying tx %d [%v]: %w", i, tx.Hash().Hex(), dbErr)
 				}

@@ -9,7 +9,9 @@ runtime in that block, or in block 1 if Ptolemy is active at genesis.
 On private chains, set the Ptolemy schedule before producing block 1.
 If changing only Ptolemy requires replay from genesis, startup stops and
 preserves the existing head. Restore the previous schedule or explicitly
-initialize a separate data directory and replay from genesis. Legacy databases
+initialize a separate data directory and replay from genesis. Private networks
+that installed a previous controller must replay from before Ptolemy with the
+matching client and contract on all nodes. Legacy databases
 without a saved allocation cannot check for a controller address conflict.
 
 Use the matching [controller source and build settings](https://github.com/bnb-chain/bsc-genesis-contract/pull/710)
@@ -24,27 +26,24 @@ jq -r '.deployedBytecode.object | sub("^0x"; "")' out/QuietModeController.sol/Qu
 
 ## Appoint and monitor the Guardian Council
 
-Governance appoints a dedicated 3-of-5 ERC-1271 wallet, separate from the Protector.
-The controller checks for code at appointment and validates each approval by
-`STATICCALL`. Governance must verify the wallet's signer set and policy.
-
-Before appointment and regularly afterwards, verify the five expected owners,
-the threshold of three, the implementation and the ERC-1271 fallback handler.
-Review all enabled modules and guards.
-Test that at least three owners can sign a new message off-chain and complete
-a renewal in a single ordinary transaction. A check of owner addresses alone
-cannot establish that operational capability.
+Governance appoints a dedicated 3-of-5 Safe, separate from the Protector.
+The controller rejects addresses without code and EIP-7702 delegations.
+Governance must verify the Safe proxy, implementation, five owners, threshold
+and absence of modules and guards. Monitor owner, threshold, module and guard
+changes. Recheck the implementation after any delegatecall, which can change
+the proxy's singleton without a configuration event.
+The Safe enforces its current configuration. A guard can run external code
+before and after a call even when the transaction targets only the controller.
 
 Governance uses the timelock to call
 `GovHub.updateParam("quietModeCouncil", abi.encode(wallet), controller)`.
-Encode the signer address as a 32-byte ABI word. Packed 20-byte addresses are rejected.
+Encode the Safe address as a 32-byte ABI word. Packed 20-byte addresses are rejected.
 GovHub can catch a target revert and emit `failReasonWithStr` or
 `failReasonWithBytes`. Verify the controller's `CouncilAppointed` event and read
 back `council()` and `approvalEpoch()`.
 
-The Safe enforces its current signing policy. Changes to owners, threshold or
-handler can invalidate or restore an unused approval. The Safe transaction
-nonce does not cancel a Safe message.
+The Safe must already be appointed in the parent state. Wait until the next
+block after changing the Council address before activating.
 
 The current Council can call `invalidateApprovals()` by ordinary transaction before a
 pause or after ordinary transactions resume. Check the `ApprovalsInvalidated` event
@@ -78,28 +77,22 @@ eligible at expiry. At least one eligible block must separate consecutive sessio
 
 ## Signing
 
-Use EIP-712 domain name `QuietModeController`, version `1`, the chain ID and
-controller address. For the exact action, read `approvalDigest` with the
-following arguments in order.
-
-| QuietModeApproval field | Type | Meaning |
-| --- | --- | --- |
-| `approvalEpoch` | uint256 | Current epoch from `approvalEpoch()` |
-| `sessionID` | uint256 | Next session for activation, current session for renewal |
-| `operation` | uint8 | 1 for activation, 2 for renewal |
-| `previousExpiry` | uint256 | Zero for activation, current expiry for renewal |
-
-1. Verify the domain and all fields before signing. Unused activation approvals
-   have no deadline. Revoke a cancelled approval on chain with `invalidateApprovals()`.
-2. For Safe v1.4.1 with the compatibility fallback handler, call
-   `getMessageHash(abi.encode(digest))` on the Safe. Collect signatures
-   for that Safe message in Safe format, ordered by owner address.
-3. Verify that `isValidSignature(digest, signatures)` returns `0x1626ba7e`.
-   The controller accepts 1 to 4,096 signature bytes.
-4. Submit a zero-value, EIP-155 protected legacy transaction directly to the
-   controller via `eth_sendRawTransaction`. Use canonical ABI encoding without
-   trailing bytes for `activate(approvalEpoch, sessionID, signatures)` or
-   `renew(approvalEpoch, sessionID, previousExpiry, signatures)`.
+1. Read the controller's `approvalEpoch()`, `sessionID()` and `expiry()`.
+   Encode `activate(epoch, sessionID + 1)` or `renew(epoch, sessionID, expiry)`.
+2. Create a standard Safe transaction for the current Safe nonce. Set `to` to
+   the controller, `value` to zero, `operation` to CALL (0) and the Safe's
+   refund `gasPrice` to zero. Also set `safeTxGas` to zero so that Safe v1.4.1
+   reverts the entire transaction on inner failure. Sign the single call
+   without batching.
+3. Collect three owner signatures and submit `execTransaction` directly to
+   the appointed Safe in a zero-value, EIP-155 protected legacy or EIP-1559
+   transaction. The executor pays the network fee. Check both the Safe nonce
+   and executor nonce before a pause. Earlier pending transactions can block
+   a renewal.
+4. Verify the controller's `QuietModeActivated` or `QuietModeRenewed` event.
+   With a nonzero `safeTxGas`, Safe v1.4.1 can report an inner failure
+   without reverting the outer transaction. Inclusion in an open block
+   then consumes the Safe nonce even though the controller did not act.
 
 ## Block production
 

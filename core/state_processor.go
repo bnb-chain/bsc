@@ -421,20 +421,19 @@ func applyTransactionWithEVM(ctx context.Context, msg *Message, gp *GasPool, sta
 			defer func() { hooks.OnTxEnd(receipt, err) }()
 		}
 	}
-	controllerCall := quiet != nil && msg.To != nil && *msg.To == systemcontracts.QuietModeControllerAddr
-	if controllerCall && statedb.Error() != nil {
+	if quiet != nil && statedb.Error() != nil {
 		return nil, nil, statedb.Error()
 	}
 	// Apply the transaction to the current state (included in the env).
 	result, err = ApplyMessage(evm, msg, gp)
+	if quiet != nil && statedb.Error() != nil {
+		return nil, nil, quiet.readError(statedb, msg.To, err)
+	}
 	if err != nil {
 		return nil, nil, err
 	}
 	// Check the actual transition before Finalise clears the miner's rollback journal.
 	if quiet != nil {
-		if controllerCall && statedb.Error() != nil {
-			return nil, nil, quietReadError(quiet.engine, statedb)
-		}
 		if err := quiet.checkResult(tx, result.Failed(), statedb.GetLogs(tx.Hash(), blockNumber.Uint64(), blockHash, blockTime)); err != nil {
 			return nil, nil, err
 		}

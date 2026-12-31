@@ -30,6 +30,7 @@ import (
 	"github.com/ethereum/go-ethereum/core/systemcontracts/quietmode"
 	"github.com/ethereum/go-ethereum/core/tracing"
 	"github.com/ethereum/go-ethereum/core/types"
+	"github.com/ethereum/go-ethereum/core/vm"
 	"github.com/ethereum/go-ethereum/core/vm/runtime"
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/params"
@@ -116,7 +117,7 @@ func TestQuietModeGovernance(t *testing.T) {
 	}
 
 	first := common.HexToAddress("0x6001")
-	s.SetCode(first, testWalletCode(), tracing.CodeChangeUnspecified)
+	s.SetCode(first, []byte{byte(vm.STOP)}, tracing.CodeChangeUnspecified)
 	appoint(first, 1)
 
 	// A failed appointment must leave the active wallet and approval epoch unchanged.
@@ -128,6 +129,6 @@ func TestQuietModeGovernance(t *testing.T) {
 	require.False(t, slices.ContainsFunc(logs, func(l *types.Log) bool { return l.Address == controller }))
 	check(first, 1)
 	second := common.HexToAddress("0x6002")
-	s.SetCode(second, testWalletCode(), tracing.CodeChangeUnspecified)
+	s.SetCode(second, []byte{byte(vm.STOP)}, tracing.CodeChangeUnspecified)
 	appoint(second, 2)
 }

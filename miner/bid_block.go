@@ -169,16 +169,23 @@ func (w *worker) prepareBidBlockTask(
 			return nil, err
 		}
 		quiet := systemcontracts.InQuietSession(parentState, decoded.Header.Time)
+		council := systemcontracts.QuietModeCouncil(parentState)
 		if err := core.QuietModeStateError(parentState); err != nil {
 			return nil, err
 		}
 		if quiet {
 			return nil, core.ErrQuietModeOrdinaryTx
 		}
-		// Cached bids are signed before execution. Leave controller transitions
-		// to the local worker or a fully simulated bid.
+		// Cached bids are signed before execution. A wrapper can reach the Safe
+		// indirectly, so also screen for controller events in the claimed bloom.
+		// False positives fall back locally. Import always verifies the actual logs.
+		bloom := decoded.Header.Bloom
+		if bloom.Test(systemcontracts.QuietModeControllerAddr[:]) &&
+			(bloom.Test(systemcontracts.QuietModeActivatedTopic[:]) || bloom.Test(systemcontracts.QuietModeRenewedTopic[:])) {
+			return nil, errors.New("quiet mode transition in unexecuted bid")
+		}
 		for _, tx := range decoded.Txs {
-			if systemcontracts.IsQuietModeRequestTx(tx) {
+			if systemcontracts.IsCouncilExecution(tx, council) {
 				return nil, errors.New("quiet mode transition in unexecuted bid")
 			}
 		}

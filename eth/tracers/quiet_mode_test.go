@@ -25,9 +25,9 @@ func TestQuietModeTraceCallerAndGas(t *testing.T) {
 	cfg.LondonBlock = new(big.Int)
 	cfg.PtolemyTime = new(uint64)
 	api := NewAPI(&testBackend{chainConfig: &cfg})
-	address := systemcontracts.QuietModeControllerAddr
+	address := common.HexToAddress("0x6000")
 	sender := common.HexToAddress("0x1234")
-	data := systemcontracts.QuietModeActivateID[:]
+	data := systemcontracts.SafeExecID[:]
 	tx := types.NewTransaction(0, address, common.Big0, 1_000_000, common.Big0, data)
 	header := &types.Header{Number: big.NewInt(2), Time: 100, GasLimit: 30_000_000, Difficulty: common.Big1, Coinbase: sender, BaseFee: common.Big0}
 	blockCtx := core.NewEVMBlockContext(header, nil, &sender)

@@ -28,7 +28,7 @@ func TestQuietModeReplayOrder(t *testing.T) {
 	s.SetBalance(consensus.SystemAddress, uint256.NewInt(11), tracing.BalanceChangeUnspecified)
 	payment := common.HexToAddress(systemcontracts.PaymentLaneContract)
 	tx := func(n uint64) *types.Transaction {
-		return types.NewTransaction(n, systemcontracts.QuietModeControllerAddr, common.Big0, 1_000_000, common.Big0, systemcontracts.QuietModeActivateID[:])
+		return types.NewTransaction(n, common.HexToAddress("0x6000"), common.Big0, 1_000_000, common.Big0, systemcontracts.SafeExecID[:])
 	}
 	ordinary := tx(0)
 	payout := types.NewTransaction(2, common.HexToAddress(systemcontracts.ValidatorContract), big.NewInt(11), 100_000, common.Big0, nil)

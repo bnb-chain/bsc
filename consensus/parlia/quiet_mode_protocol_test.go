@@ -45,15 +45,15 @@ func TestQuietModePtolemyBoundary(t *testing.T) {
 		chain := &finalizedHeaderChain{cfg: &cfg, current: parent}
 		quiet, err := core.ResolveQuietMode(chain, engine, parent, header, statedb, types.Transactions{})
 		require.NoError(t, err)
-		require.Equal(t, now == fork, quiet != nil && quiet.Active)
-		for _, selector := range [][4]byte{systemcontracts.QuietModeActivateID, systemcontracts.QuietModeRenewID} {
-			tx := types.MustSignNewTx(testKey, engine.signer, &types.LegacyTx{
-				To: &controller, Gas: 1_000_000, Data: selector[:],
-			})
-			system, err := engine.IsSystemTransaction(tx, header)
-			require.NoError(t, err)
-			require.False(t, system)
-		}
+		require.Equal(t, now == fork, quiet.Active())
+		// Council wallet calls are ordinary transactions on either side of the fork.
+		wallet := common.HexToAddress("0x6000")
+		tx := types.MustSignNewTx(testKey, engine.signer, &types.LegacyTx{
+			To: &wallet, Gas: 1_000_000, Data: systemcontracts.SafeExecID[:],
+		})
+		system, err := engine.IsSystemTransaction(tx, header)
+		require.NoError(t, err)
+		require.False(t, system)
 	}
 }
 

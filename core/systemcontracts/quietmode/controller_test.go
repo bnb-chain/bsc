@@ -17,24 +17,20 @@
 package quietmode_test
 
 import (
-	"bytes"
 	"math/big"
 	"strings"
 	"testing"
 
 	"github.com/ethereum/go-ethereum/accounts/abi"
 	"github.com/ethereum/go-ethereum/common"
-	"github.com/ethereum/go-ethereum/common/math"
 	"github.com/ethereum/go-ethereum/core/state"
 	"github.com/ethereum/go-ethereum/core/systemcontracts"
 	"github.com/ethereum/go-ethereum/core/tracing"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/core/vm"
-	"github.com/ethereum/go-ethereum/core/vm/program"
 	"github.com/ethereum/go-ethereum/core/vm/runtime"
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/params"
-	"github.com/ethereum/go-ethereum/signer/core/apitypes"
 	"github.com/holiman/uint256"
 	"github.com/stretchr/testify/require"
 )
@@ -58,19 +54,7 @@ func callData(t *testing.T, method string, names []string, values ...any) []byte
 	return append(selector, encode(t, names, values...)...)
 }
 
-// The test wallet returns the ABI-encoded ERC-1271 magic value only when the
-// entire isValidSignature call matches the calldata hash approved in slot 0.
-func testWalletCode() []byte {
-	return program.New().
-		Op(vm.CALLDATASIZE).Push(0).Push(0).Op(vm.CALLDATACOPY).
-		Op(vm.CALLDATASIZE).Push(0).Op(vm.KECCAK256).
-		Push(0).Op(vm.SLOAD, vm.EQ).
-		Push(common.Hash{0x16, 0x26, 0xba, 0x7e}).Op(vm.MUL).
-		Push(0).Op(vm.MSTORE).Return(0, 32).Bytes()
-}
-
-// Test the interface between Go and the embedded runtime. Parlia reads the
-// storage directly, and the wallet receives approvals encoded by an off-chain signer.
+// Parlia reads the council, session and validator grants directly from storage.
 func TestQuietModeController(t *testing.T) {
 	controller := systemcontracts.QuietModeControllerAddr
 	validator := common.HexToAddress("0x6000")
@@ -78,7 +62,7 @@ func TestQuietModeController(t *testing.T) {
 	s, err := state.New(types.EmptyRootHash, state.NewDatabaseForTesting())
 	require.NoError(t, err)
 	s.SetCode(controller, systemcontracts.QuietModeControllerCode(), tracing.CodeChangeUnspecified)
-	s.SetCode(wallet, testWalletCode(), tracing.CodeChangeUnspecified)
+	s.SetCode(wallet, []byte{byte(vm.STOP)}, tracing.CodeChangeUnspecified)
 	reserve := new(big.Int).Mul(big.NewInt(100_000), big.NewInt(params.Ether))
 	s.SetBalance(controller, uint256.MustFromBig(reserve), tracing.BalanceChangeUnspecified)
 	call := func(sender common.Address, now int64, data []byte) {
@@ -96,50 +80,19 @@ func TestQuietModeController(t *testing.T) {
 		[]string{"string", "bytes"}, "quietModeCouncil", encode(t, []string{"address"}, wallet)))
 	require.Equal(t, common.Hash{31: 1}, s.GetState(controller, systemcontracts.QuietModeApprovalEpochSlot))
 
-	// Compute the digest independently. The test wallet only accepts the exact
-	// ERC-1271 calldata, including the shortest and longest valid signatures.
-	approve := func(operation uint8, expiry int64, signature []byte) {
-		t.Helper()
-		digest, _, err := apitypes.TypedDataAndHash(apitypes.TypedData{
-			Types: apitypes.Types{
-				"EIP712Domain": {
-					{Name: "name", Type: "string"}, {Name: "version", Type: "string"},
-					{Name: "chainId", Type: "uint256"}, {Name: "verifyingContract", Type: "address"},
-				},
-				"QuietModeApproval": {
-					{Name: "approvalEpoch", Type: "uint256"}, {Name: "sessionID", Type: "uint256"},
-					{Name: "operation", Type: "uint8"}, {Name: "previousExpiry", Type: "uint256"},
-				},
-			},
-			PrimaryType: "QuietModeApproval",
-			Domain: apitypes.TypedDataDomain{
-				Name: "QuietModeController", Version: "1", ChainId: math.NewHexOrDecimal256(1),
-				VerifyingContract: controller.Hex(),
-			},
-			Message: apitypes.TypedDataMessage{
-				"approvalEpoch": common.Big1, "sessionID": common.Big1,
-				"operation": big.NewInt(int64(operation)), "previousExpiry": big.NewInt(expiry),
-			},
-		})
-		require.NoError(t, err)
-		input := callData(t, "isValidSignature", []string{"bytes32", "bytes"}, common.BytesToHash(digest), signature)
-		s.SetState(wallet, common.Hash{}, crypto.Keccak256Hash(input))
-	}
-
-	sig := []byte{0xa5}
-	approve(1, 0, sig)
-	call(validator, start, callData(t, "activate",
-		[]string{"uint256", "uint256", "bytes"},
-		common.Big1, common.Big1, sig))
+	require.Equal(t, wallet, systemcontracts.QuietModeCouncil(s))
+	activation := callData(t, "activate", []string{"uint256", "uint256"}, common.Big1, common.Big1)
+	_, _, err = runtime.Call(controller, activation, &runtime.Config{
+		State: s, Origin: validator, GasLimit: 1_000_000, Time: start,
+	})
+	require.ErrorIs(t, err, vm.ErrExecutionReverted)
+	call(wallet, start, activation)
 	require.Equal(t, common.Hash{31: 1}, s.GetState(controller, systemcontracts.QuietModeSessionSlot))
 	const expiry = start + 7200
 	require.True(t, systemcontracts.InQuietSession(s, expiry-1))
 	require.False(t, systemcontracts.InQuietSession(s, expiry))
 
-	sig = bytes.Repeat([]byte{0x12, 0x34}, 2048)
-	approve(2, expiry, sig)
-	call(validator, expiry-1800, callData(t, "renew",
-		[]string{"uint256", "uint256", "uint256", "bytes"},
-		common.Big1, common.Big1, big.NewInt(expiry), sig))
+	call(wallet, expiry-1800, callData(t, "renew",
+		[]string{"uint256", "uint256", "uint256"}, common.Big1, common.Big1, big.NewInt(expiry)))
 	require.Equal(t, common.BigToHash(big.NewInt(expiry+7200)), s.GetState(controller, systemcontracts.QuietModeExpirySlot))
 }

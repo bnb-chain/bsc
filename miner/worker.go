@@ -187,7 +187,7 @@ func (env *environment) quietModeBidError() error {
 
 // quietActive reports whether ordinary transactions are paused in this block.
 func (env *environment) quietActive() bool {
-	return env.quietMode != nil && env.quietMode.Active
+	return env.quietMode.Active()
 }
 
 // discard terminates the background prefetcher go-routine. It should
@@ -1256,16 +1256,15 @@ func (w *worker) prepareWork(genParams *generateParams, witness bool) (*environm
 	return env, nil
 }
 
-// filterQuietModeRenewals keeps, per sender, only an executable leading
-// renewal. A renewal behind another pending transaction cannot be included
-// without that transaction, so the whole sender is dropped.
-func filterQuietModeRenewals(pending map[common.Address][]*txpool.LazyTransaction) {
+// filterQuietModeRenewals keeps, per sender, only a leading Safe call
+// that could renew the session. A lower pending nonce blocks renewal.
+func filterQuietModeRenewals(pending map[common.Address][]*txpool.LazyTransaction, quiet *core.QuietMode) {
 	for acc, txs := range pending {
 		if len(txs) == 0 {
 			delete(pending, acc)
 			continue
 		}
-		if tx := txs[0].Resolve(); tx == nil || !systemcontracts.IsQuietModeRenewal(tx) {
+		if tx := txs[0].Resolve(); tx == nil || !quiet.IsCouncilExecution(tx) {
 			delete(pending, acc)
 			continue
 		}
@@ -1305,7 +1304,7 @@ func (w *worker) fillTransactions(interruptCh chan int32, env *environment, stop
 	if quiet {
 		// Drop ordinary traffic before prefetching so it is neither executed
 		// nor warmed. Nonce and fee ordering still apply to the renewals left.
-		filterQuietModeRenewals(pendingPlainTxs)
+		filterQuietModeRenewals(pendingPlainTxs, env.quietMode)
 	}
 
 	var pendingBlobTxs map[common.Address][]*txpool.LazyTransaction

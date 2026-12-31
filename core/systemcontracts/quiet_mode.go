@@ -1,7 +1,6 @@
 package systemcontracts
 
 import (
-	"encoding/binary"
 	"math/big"
 
 	"github.com/ethereum/go-ethereum/common"
@@ -17,14 +16,10 @@ var (
 	QuietModeSessionSlot       = common.Hash{31: 2}
 	QuietModeExpirySlot        = common.Hash{31: 3}
 	QuietModeApprovalEpochSlot = common.Hash{31: 6}
-	QuietModeActivateID        = [4]byte(crypto.Keccak256([]byte("activate(uint256,uint256,bytes)")))
-	QuietModeRenewID           = [4]byte(crypto.Keccak256([]byte("renew(uint256,uint256,uint256,bytes)")))
+	SafeExecID                 = [4]byte(crypto.Keccak256([]byte("execTransaction(address,uint256,bytes,uint8,uint256,uint256,uint256,address,address,bytes)")))
 	QuietModeActivatedTopic    = crypto.Keccak256Hash([]byte("QuietModeActivated(uint256,uint256,uint256,uint256)"))
 	QuietModeRenewedTopic      = crypto.Keccak256Hash([]byte("QuietModeRenewed(uint256,uint256,uint256)"))
 )
-
-// maxQuietModeSignatures bounds the signatures argument in bytes.
-const maxQuietModeSignatures = 4096
 
 // IsQuietModeInstallation identifies the Ptolemy block that installs the controller.
 // If Ptolemy is active at genesis, the first execution opportunity is block one.
@@ -53,60 +48,29 @@ func InQuietSession(state vm.StateDB, timestamp uint64) bool {
 	return expiry.Cmp(uint256.NewInt(timestamp).Bytes32()) > 0
 }
 
-// IsQuietModeRequestTx reports whether the transaction calls a controller transition.
-// It does not verify the envelope, the encoding or the authorization.
-func IsQuietModeRequestTx(tx *types.Transaction) bool {
-	if tx.To() == nil || *tx.To() != QuietModeControllerAddr || len(tx.Data()) < 4 {
-		return false
-	}
-	selector := [4]byte(tx.Data())
-	return selector == QuietModeActivateID || selector == QuietModeRenewID
+// QuietModeCouncil reads the appointed Safe from controller slot zero.
+func QuietModeCouncil(state vm.StateDB) common.Address {
+	slot := state.GetState(QuietModeControllerAddr, common.Hash{})
+	return common.BytesToAddress(slot[12:])
 }
 
-// IsQuietModeActivation reports a direct canonical activation request: an
-// EIP-155 protected legacy transaction to the controller with zero value and
-// the strict ABI encoding of activate. Approval and eligibility are not checked.
-func IsQuietModeActivation(tx *types.Transaction) bool {
-	return isQuietModeCall(tx, QuietModeActivateID)
-}
-
-// IsQuietModeRenewal reports a direct canonical renewal request with the same
-// envelope rules as IsQuietModeActivation. It is cheap enough for tx filtering.
-func IsQuietModeRenewal(tx *types.Transaction) bool {
-	return isQuietModeCall(tx, QuietModeRenewID)
-}
-
-func isQuietModeCall(tx *types.Transaction, selector [4]byte) bool {
+// IsCouncilExecution checks the outer transaction and the fixed fields of
+// Safe.execTransaction. The Safe decodes data and signatures. Only a controller
+// event from this transaction proves that a transition actually succeeded.
+func IsCouncilExecution(tx *types.Transaction, council common.Address) bool {
 	to, data := tx.To(), tx.Data()
-	if to == nil || *to != QuietModeControllerAddr || len(data) < 4 || [4]byte(data) != selector {
+	if council == (common.Address{}) || to == nil || *to != council || tx.Value().Sign() != 0 ||
+		(tx.Type() != types.LegacyTxType && tx.Type() != types.DynamicFeeTxType) || !tx.Protected() ||
+		len(data) < 4+10*32 || [4]byte(data) != SafeExecID {
 		return false
 	}
-	return tx.Type() == types.LegacyTxType && tx.Protected() && tx.Value().Sign() == 0 &&
-		canonicalQuietModeCalldata(data)
-}
-
-// canonicalQuietModeCalldata checks the strict ABI encoding after a known
-// selector: static head words, a bytes offset equal to the head size, a length
-// of 1-4096, zero padding and no trailing data.
-func canonicalQuietModeCalldata(data []byte) bool {
-	head := 3 * 32
-	if [4]byte(data) == QuietModeRenewID {
-		head = 4 * 32
-	}
+	// Require a zero-value CALL to the controller without a Safe gas refund.
+	// Compare whole ABI words, including the address and operation padding.
 	args := data[4:]
-	if len(args) < head+32 || common.Hash(args[head-32:head]) != (common.Hash{31: byte(head)}) {
-		return false
-	}
-	word := args[head : head+32]
-	if [30]byte(word) != [30]byte{} {
-		return false
-	}
-	size := int(binary.BigEndian.Uint16(word[30:]))
-	payload := args[head+32:]
-	if size == 0 || size > maxQuietModeSignatures || len(payload) != (size+31)/32*32 {
-		return false
-	}
-	return len(common.TrimLeftZeroes(payload[size:])) == 0
+	return common.Hash(args[:32]) == common.BytesToHash(QuietModeControllerAddr[:]) && // to
+		common.Hash(args[32:64]) == (common.Hash{}) && // value
+		common.Hash(args[96:128]) == (common.Hash{}) && // operation
+		common.Hash(args[192:224]) == (common.Hash{}) // gasPrice
 }
 
 // QuietModeTransition identifies a transition emitted by the installed controller.

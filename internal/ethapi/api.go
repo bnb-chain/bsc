@@ -1398,6 +1398,13 @@ func (api *BlockChainAPI) replay(ctx context.Context, block *types.Block, accoun
 	// Block level pre-execution, in the same order as core.StateProcessor.Process. Without it the
 	// system contracts touched here keep their parent values and transactions reading them diverge.
 	config := api.b.ChainConfig()
+	var council common.Address
+	if config.IsPtolemy(block.Number(), block.Time()) {
+		council = systemcontracts.QuietModeCouncil(statedb)
+		if err := statedb.Error(); err != nil {
+			return nil, nil, err
+		}
+	}
 	evm := vm.NewEVM(core.NewEVMBlockContext(block.Header(), api.b.Chain(), nil), statedb, config, vm.Config{})
 	defer evm.Release()
 	core.PreExecution(ctx, block.BeaconRoot(), parent.Header(), config, evm, block.Number(), block.Time())
@@ -1407,14 +1414,13 @@ func (api *BlockChainAPI) replay(ctx context.Context, block *types.Block, accoun
 	engine, header := api.b.Engine(), block.Header()
 	replay := core.NewParliaReplay(engine, config, header, parent.Time())
 	for _, tx := range block.Transactions() {
-		// A quiet activation transfers funds out of its target contract, so
-		// include the internal burn even when the controller is in scope.
+		// Include the internal activation burn even when the Safe is in scope.
 		skip := false
 		if len(tx.Data()) == 0 {
 			skip = true
 		} else if to := tx.To(); to != nil {
 			if _, exists := accountSet[*to]; exists {
-				skip = !config.IsPtolemy(header.Number, header.Time) || !systemcontracts.IsQuietModeActivation(tx)
+				skip = !systemcontracts.IsCouncilExecution(tx, council)
 			}
 		}
 

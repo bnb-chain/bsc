@@ -29,6 +29,7 @@ const quietModeStart = 4_000_000_000
 const quietModeExpiry = quietModeStart + 900
 
 var (
+	quietModeSafe     = common.HexToAddress("0x6000")
 	quietModeFunds    = new(big.Int).Mul(big.NewInt(10), big.NewInt(params.Ether))
 	quietModeGasPrice = big.NewInt(params.GWei)
 )
@@ -44,15 +45,16 @@ func newQuietModeWorker(t *testing.T, amsterdam bool) *worker {
 	if amsterdam {
 		config.AmsterdamTime = new(uint64)
 	}
-	// The ERC-1271 stub checks the local proposer, block zero's EIP-2935
-	// history entry and a leading signature byte of 1 (offset 100).
-	wallet := common.HexToAddress("0x6000")
+	// Model a Safe that increments its nonce and returns the inner call result
+	// without reverting on failure. Forward the 100-byte renewal at offset 356
+	// only if the proposer and block zero's EIP-2935 history entry are correct.
 	code := program.New().
+		Push(0).Op(vm.SLOAD).Push(1).Op(vm.ADD).Push(0).Op(vm.SSTORE).
 		StaticCall(nil, params.HistoryStorageAddress, 0, 32, 0, 32).
 		Push(0).Op(vm.MLOAD, vm.ISZERO, vm.ISZERO, vm.AND).
 		Push(testBankAddress).Op(vm.COINBASE, vm.EQ, vm.AND).
-		Push(100).Op(vm.CALLDATALOAD).Push(0).Op(vm.BYTE, vm.MUL).
-		Push(common.Hash{0x16, 0x26, 0xba, 0x7e}).Op(vm.MUL).
+		Push(100).Op(vm.MUL).Push(356).Push(0).Op(vm.CALLDATACOPY).
+		Call(nil, systemcontracts.QuietModeControllerAddr, 0, 0, 100, 0, 0).
 		Push(0).Op(vm.MSTORE).Return(0, 32).Bytes()
 	// Genesis validator count, address, vote key, turn length and seal.
 	extra := append(make([]byte, 32), 1)
@@ -61,12 +63,12 @@ func newQuietModeWorker(t *testing.T, amsterdam bool) *worker {
 	extra = append(extra, 1)
 	extra = append(extra, make([]byte, crypto.SignatureLength)...)
 	g := &core.Genesis{Config: &config, GasLimit: 55_000_000, Timestamp: quietModeStart, ExtraData: extra, Alloc: types.GenesisAlloc{
-		wallet:                       {Code: code, Nonce: 1},
+		quietModeSafe:                {Code: code, Nonce: 1},
 		testUserAddress:              {Balance: quietModeFunds},
 		testBankAddress:              {Balance: quietModeFunds},
 		params.HistoryStorageAddress: {Code: params.HistoryStorageCode, Nonce: 1},
 		systemcontracts.QuietModeControllerAddr: {Code: systemcontracts.QuietModeControllerCode(), Nonce: 1, Storage: map[common.Hash]common.Hash{
-			{}: common.BytesToHash(wallet.Bytes()),
+			{}: common.BytesToHash(quietModeSafe.Bytes()),
 			systemcontracts.QuietModeApprovalEpochSlot: common.BigToHash(common.Big1),
 			systemcontracts.QuietModeSessionSlot:       common.BigToHash(common.Big1),
 			systemcontracts.QuietModeExpirySlot:        common.BigToHash(big.NewInt(quietModeExpiry)),
@@ -85,17 +87,25 @@ func newQuietModeWorker(t *testing.T, amsterdam bool) *worker {
 	return &worker{chain: chain, chainConfig: &config, engine: engine, config: testConfig, coinbase: testBankAddress}
 }
 
-// quietModeRenewal encodes renew(epoch, session, previousExpiry, bytes).
-func quietModeRenewal(t *testing.T, previousExpiry int64, signature byte) []byte {
+func quietModeRenewal(t *testing.T, previousExpiry int64) []byte {
 	t.Helper()
-	word, err := abi.NewType("uint256", "", nil)
-	require.NoError(t, err)
-	sigs, err := abi.NewType("bytes", "", nil)
-	require.NoError(t, err)
-	args := abi.Arguments{{Type: word}, {Type: word}, {Type: word}, {Type: sigs}}
-	data, err := args.Pack(common.Big1, common.Big1, big.NewInt(previousExpiry), []byte{signature})
-	require.NoError(t, err)
-	return append(systemcontracts.QuietModeRenewID[:], data...)
+	pack := func(names []string, values ...any) []byte {
+		t.Helper()
+		var args abi.Arguments
+		for _, name := range names {
+			typ, err := abi.NewType(name, "", nil)
+			require.NoError(t, err)
+			args = append(args, abi.Argument{Type: typ})
+		}
+		data, err := args.Pack(values...)
+		require.NoError(t, err)
+		return data
+	}
+	selector := crypto.Keccak256([]byte("renew(uint256,uint256,uint256)"))[:4]
+	renewal := append(selector, pack([]string{"uint256", "uint256", "uint256"}, common.Big1, common.Big1, big.NewInt(previousExpiry))...)
+	args := pack([]string{"address", "uint256", "bytes", "uint8", "uint256", "uint256", "uint256", "address", "address", "bytes"},
+		systemcontracts.QuietModeControllerAddr, common.Big0, renewal, uint8(0), big.NewInt(300_000), common.Big0, common.Big0, common.Address{}, common.Address{}, []byte{1})
+	return append(systemcontracts.SafeExecID[:], args...)
 }
 
 // quietModeTx signs an ordinary, EIP-155 protected legacy transaction that
@@ -127,10 +137,9 @@ func TestQuietModeWorkerTransactions(t *testing.T) {
 		require.NoError(t, err)
 		defer env.discard()
 		require.NotNil(t, env.quietMode)
-		require.True(t, env.quietMode.Active)
+		require.True(t, env.quietMode.Active())
 		require.True(t, env.quietActive())
 
-		controller := systemcontracts.QuietModeControllerAddr
 		recipient := common.Address{0x77}
 		requireRolledBack := func(tx *types.Transaction, err error, nonce uint64, balance *big.Int, gasUsed uint64, txs int, expiry common.Hash) {
 			t.Helper()
@@ -160,16 +169,19 @@ func TestQuietModeWorkerTransactions(t *testing.T) {
 		require.ErrorIs(t, err, core.ErrQuietModeOrdinaryTx)
 		requireRolledBack(transfer, err, 0, startBalance, 0, 0, startExpiry)
 
-		// A rejected wallet approval fails on chain, and the failure is rolled
-		// back including the sender's nonce and gas payment.
-		rejected := quietModeTx(t, w, 0, controller, common.Big0, quietModeRenewal(t, quietModeExpiry, 0))
-		require.True(t, systemcontracts.IsQuietModeRenewal(rejected))
+		// A stale expiry produces a successful outer call with no renewal event.
+		// Roll back both the Safe nonce and the sender's nonce and gas payment.
+		rejected := quietModeTx(t, w, 0, quietModeSafe, common.Big0, quietModeRenewal(t, quietModeExpiry-1))
+		require.True(t, systemcontracts.IsCouncilExecution(rejected, quietModeSafe))
 		err = quietModeCommit(w, env, rejected)
+		require.ErrorIs(t, err, core.ErrQuietModeOrdinaryTx)
+		require.Equal(t, common.Hash{}, env.state.GetState(quietModeSafe, common.Hash{}))
 		requireRolledBack(rejected, err, 0, startBalance, 0, 0, startExpiry)
 
-		// The canonical renewal executes as an ordinary paying transaction.
-		renewal := quietModeTx(t, w, 0, controller, common.Big0, quietModeRenewal(t, quietModeExpiry, 1))
+		// A successful renewal consumes both nonces.
+		renewal := quietModeTx(t, w, 0, quietModeSafe, common.Big0, quietModeRenewal(t, quietModeExpiry))
 		require.NoError(t, quietModeCommit(w, env, renewal))
+		require.Equal(t, common.Hash{31: 1}, env.state.GetState(quietModeSafe, common.Hash{}))
 		require.Len(t, env.txs, 1)
 		require.Equal(t, renewal.Hash(), env.txs[0].Hash())
 		receipt := env.receipts[0]
@@ -191,7 +203,7 @@ func TestQuietModeWorkerTransactions(t *testing.T) {
 		expiry := quietModeExpirySlot(env)
 
 		// No second transaction joins the quiet block, renewal or otherwise.
-		second := quietModeTx(t, w, 1, controller, common.Big0, quietModeRenewal(t, quietModeExpiry+7200, 1))
+		second := quietModeTx(t, w, 1, quietModeSafe, common.Big0, quietModeRenewal(t, quietModeExpiry+7200))
 		err = quietModeCommit(w, env, second)
 		requireRolledBack(second, err, 1, balance, gasUsed, 1, expiry)
 		late := quietModeTx(t, w, 1, recipient, common.Big1, nil)
@@ -205,14 +217,13 @@ func TestQuietModeForcedTransactions(t *testing.T) {
 	for _, amsterdam := range []bool{false, true} {
 		w := newQuietModeWorker(t, amsterdam)
 		w.running.Store(true)
-		controller := systemcontracts.QuietModeControllerAddr
 		build := func(txs ...*types.Transaction) *newPayloadResult {
 			return w.generateWork(&generateParams{coinbase: testBankAddress, forceOverrides: true, overrideTxs: txs}, false)
 		}
 		transfer := quietModeTx(t, w, 0, common.Address{0x77}, common.Big1, nil)
-		rejected := quietModeTx(t, w, 0, controller, common.Big0, quietModeRenewal(t, quietModeExpiry, 0))
-		renewal := quietModeTx(t, w, 0, controller, common.Big0, quietModeRenewal(t, quietModeExpiry, 1))
-		second := quietModeTx(t, w, 1, controller, common.Big0, quietModeRenewal(t, quietModeExpiry+7200, 1))
+		rejected := quietModeTx(t, w, 0, quietModeSafe, common.Big0, quietModeRenewal(t, quietModeExpiry-1))
+		renewal := quietModeTx(t, w, 0, quietModeSafe, common.Big0, quietModeRenewal(t, quietModeExpiry))
+		second := quietModeTx(t, w, 1, quietModeSafe, common.Big0, quietModeRenewal(t, quietModeExpiry+7200))
 		ordinary := quietModeTx(t, w, 1, common.Address{0x77}, common.Big1, nil)
 
 		require.ErrorIs(t, build(transfer).err, core.ErrQuietModeOrdinaryTx)
@@ -246,11 +257,10 @@ func TestQuietModePendingRenewal(t *testing.T) {
 		defer pool.Close()
 		w.eth = &testWorkerBackend{chain: w.chain, txPool: pool}
 		w.prefetcher = core.NewStatePrefetcher(w.chainConfig, w.chain.HeadChain())
-		controller := systemcontracts.QuietModeControllerAddr
 		bad := types.MustSignNewTx(testBankKey, types.LatestSigner(w.chainConfig), &types.LegacyTx{
-			To: &controller, Gas: 500_000, GasPrice: big.NewInt(2 * params.GWei), Data: quietModeRenewal(t, quietModeExpiry, 0),
+			To: &quietModeSafe, Gas: 500_000, GasPrice: big.NewInt(2 * params.GWei), Data: quietModeRenewal(t, quietModeExpiry-1),
 		})
-		good := quietModeTx(t, w, 0, controller, common.Big0, quietModeRenewal(t, quietModeExpiry, 1))
+		good := quietModeTx(t, w, 0, quietModeSafe, common.Big0, quietModeRenewal(t, quietModeExpiry))
 		// A rejected higher-priced renewal must not leave fees, nonce or BAL entries.
 		for _, tx := range []*types.Transaction{bad, good} {
 			require.NoError(t, pool.Add([]*types.Transaction{tx}, true)[0])
@@ -279,13 +289,12 @@ func TestQuietModePendingRenewal(t *testing.T) {
 
 func TestQuietModeRenewalFilter(t *testing.T) {
 	w := newQuietModeWorker(t, false)
-	controller := systemcontracts.QuietModeControllerAddr
-	renewal := quietModeTx(t, w, 0, controller, common.Big0, quietModeRenewal(t, quietModeExpiry, 1))
-	next := quietModeTx(t, w, 1, controller, common.Big0, quietModeRenewal(t, quietModeExpiry, 1))
+	renewal := quietModeTx(t, w, 0, quietModeSafe, common.Big0, quietModeRenewal(t, quietModeExpiry))
+	next := quietModeTx(t, w, 1, quietModeSafe, common.Big0, quietModeRenewal(t, quietModeExpiry))
 	transfer := quietModeTx(t, w, 0, common.Address{0x77}, common.Big1, nil)
 	following := quietModeTx(t, w, 1, common.Address{0x77}, common.Big1, nil)
-	require.True(t, systemcontracts.IsQuietModeRenewal(renewal))
-	require.False(t, systemcontracts.IsQuietModeRenewal(transfer))
+	require.True(t, systemcontracts.IsCouncilExecution(renewal, quietModeSafe))
+	require.False(t, systemcontracts.IsCouncilExecution(transfer, quietModeSafe))
 	lazy := func(tx *types.Transaction) *txpool.LazyTransaction {
 		return &txpool.LazyTransaction{Hash: tx.Hash(), Tx: tx, Gas: tx.Gas()}
 	}
@@ -296,7 +305,10 @@ func TestQuietModeRenewalFilter(t *testing.T) {
 		plain:   {lazy(transfer), lazy(following)},
 		empty:   {},
 	}
-	filterQuietModeRenewals(pending)
+	env, err := w.prepareWork(&generateParams{coinbase: testBankAddress}, false)
+	require.NoError(t, err)
+	defer env.discard()
+	filterQuietModeRenewals(pending, env.quietMode)
 	require.Len(t, pending, 1)
 	require.Len(t, pending[leading], 1)
 	require.Equal(t, renewal.Hash(), pending[leading][0].Hash)
@@ -342,15 +354,26 @@ func TestQuietModeBids(t *testing.T) {
 
 	// At expiry the block is open, but a cached bid has not been executed.
 	bid.Header.Time = quietModeExpiry
-	for _, selector := range [][4]byte{systemcontracts.QuietModeActivateID, systemcontracts.QuietModeRenewID} {
-		tx := quietModeTx(t, w, 0, systemcontracts.QuietModeControllerAddr, common.Big0, selector[:])
-		bid.Txs, bid.SystemTxStart = types.Transactions{tx}, 1
+	bid.Txs, bid.SystemTxStart = types.Transactions{quietModeTx(t, w, 0, quietModeSafe, common.Big0, quietModeRenewal(t, quietModeExpiry))}, 1
+	_, err = w.prepareBidBlockTask(bid, time.Now())
+	require.ErrorContains(t, err, "quiet mode transition in unexecuted bid")
+
+	// An unrelated transfer to the Safe should not suppress an open bid.
+	bid.Txs = types.Transactions{quietModeTx(t, w, 0, quietModeSafe, common.Big1, nil)}
+	_, err = w.prepareBidBlockTask(bid, time.Now())
+	require.NoError(t, err)
+
+	// A wrapper can forward a signed Safe call without targeting the Safe directly.
+	bid.Txs = types.Transactions{quietModeTx(t, w, 0, common.Address{0x77}, common.Big1, nil)}
+	for _, topic := range []common.Hash{systemcontracts.QuietModeActivatedTopic, systemcontracts.QuietModeRenewedTopic} {
+		bid.Header.Bloom = types.CreateBloom(&types.Receipt{Logs: []*types.Log{{Address: systemcontracts.QuietModeControllerAddr, Topics: []common.Hash{topic}}}})
 		_, err = w.prepareBidBlockTask(bid, time.Now())
 		require.ErrorContains(t, err, "quiet mode transition in unexecuted bid")
 	}
 
-	// Ordinary bids are eligible again from the first block at expiry.
-	bid.Txs, bid.SystemTxStart = types.Transactions{quietModeTx(t, w, 0, common.Address{0x77}, common.Big1, nil)}, 1
+	// A topic without the controller address is insufficient to exclude a bid.
+	bid.Header.Bloom = types.EmptyBloom
+	bid.Header.Bloom.Add(systemcontracts.QuietModeActivatedTopic[:])
 	_, err = w.prepareBidBlockTask(bid, time.Now())
 	require.NoError(t, err)
 }
